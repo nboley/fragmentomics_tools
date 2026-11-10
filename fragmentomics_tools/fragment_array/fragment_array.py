@@ -4,7 +4,7 @@ import warnings
 from copy import deepcopy
 from functools import wraps
 from pathlib import Path
-from typing import List, Union, Optional, Tuple
+from typing import ClassVar, List, Union, Optional, Tuple
 
 import h5py
 import numpy
@@ -1299,6 +1299,11 @@ class FragmentArray:
 
 
 class RegionFragmentArray(FragmentArray):
+    # Satisfies `fragmentomics_tools.annotation.PositionalAnnotation`
+    # structurally; nothing here imports it. `subset_by_region` can only
+    # narrow -- widening needs the fragments h5 -- hence shrink_only.
+    shrink_only: ClassVar[bool] = True
+
     @property
     def plot_region(self):
         """The Region instance to use for plotting
@@ -1450,6 +1455,13 @@ class RegionFragmentArray(FragmentArray):
         assert right_amt >= 0 and right_amt < self.region.length
 
         return self.truncate(left_amt=left_amt, right_amt=right_amt)
+
+    def on_resize(self, region):
+        """`PositionalAnnotation` hook: this array subset onto `region`.
+
+        `region` must lie within `self.region`; see `shrink_only`.
+        """
+        return self.subset_by_region(region)
 
     def mask_overlapping_fragments(self, mask_regions, expansion=0):
         # fast path when we don't have anuy regions to mask

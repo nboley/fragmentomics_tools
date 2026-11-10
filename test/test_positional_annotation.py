@@ -1,0 +1,162 @@
+"""`PositionalAnnotation` protocol and `RegionFragmentArray`'s conformance.
+
+Phase 4a-i of the dataframe layering refactor: the protocol exists and
+`RegionFragmentArray` satisfies it, while the SRDF geometry overrides are
+still the code that runs. The real-data differential test (hook path vs
+override path) lives in `test_orientation_real_data.py`; these tests need no
+data.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from fragmentomics_tools.annotation import PositionalAnnotation
+from fragmentomics_tools.fragment_array.fragment_array import (
+    FragmentArray,
+    RegionFragmentArray,
+)
+from fragmentomics_tools.region import Region
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def _rfa(strand=None):
+    region = Region("chr1", 1000, 1100, strand, ref="hg38")
+    starts = np.array([0, 5, 20, 40, 60, 90])
+    stops = np.array([30, 50, 70, 95, 99, 100])
+    return RegionFragmentArray(
+        starts, stops, region, max_frag_len=100,
+        fragment_strands=np.array(["+", "-", "+", "-", "+", "-"]),
+        weights=np.array([0.5, 1.0, 1.5, 2.0, 2.5, 3.0]),
+    )
+
+
+def _fields(rfa):
+    return (
+        rfa.starts_0.tolist(), rfa.stops_0.tolist(),
+        rfa.fragment_strands.tolist(), rfa.weights.tolist(),
+        rfa.is_flipped, rfa.max_frag_len,
+        (rfa.region.chrom, rfa.region.start, rfa.region.stop, rfa.region.strand),
+    )
+
+
+class TestDiscovery:
+    """The discovery rule: `isinstance(value, PositionalAnnotation)`."""
+
+    @pytest.mark.parametrize("strand", [None, "+", "-"])
+    def test_region_fragment_array_satisfies_protocol(self, strand):
+        assert isinstance(_rfa(strand), PositionalAnnotation)
+
+    def test_shrink_only_is_readable_on_the_class(self):
+        # Rule 2 reads it before any row is touched, so it must be a class
+        # attribute, not something set per instance.
+        assert RegionFragmentArray.shrink_only is True
+        assert "shrink_only" in vars(RegionFragmentArray)
+
+    def test_unpositioned_fragment_array_does_not_satisfy_protocol(self):
+        # A FragmentArray has no region, so it cannot follow one.
+        fa = FragmentArray(np.array([0, 5]), np.array([10, 20]), 100, 50)
+        assert not isinstance(fa, PositionalAnnotation)
+
+    @pytest.mark.parametrize(
+        "value",
+        [None, 1.5, "chr1", np.arange(4), [1, 2], {"a": 1},
+         Region("chr1", 0, 10, ref="hg38")],
+        ids=lambda v: type(v).__name__,
+    )
+    def test_ordinary_column_values_do_not_satisfy_protocol(self, value):
+        assert not isinstance(value, PositionalAnnotation)
+
+    def test_both_members_are_required(self):
+        class OnlyHook:
+            def on_resize(self, region):
+                return self
+
+        class OnlyFlag:
+            shrink_only = True
+
+        class Both(OnlyHook):
+            shrink_only = False
+
+        assert not isinstance(OnlyHook(), PositionalAnnotation)
+        assert not isinstance(OnlyFlag(), PositionalAnnotation)
+        assert isinstance(Both(), PositionalAnnotation)
+
+    def test_issubclass_is_refused(self):
+        # A protocol with a non-method member cannot be used with issubclass.
+        # Pinned so 4a-ii's discovery uses isinstance on values, as designed.
+        with pytest.raises(TypeError):
+            issubclass(RegionFragmentArray, PositionalAnnotation)
+
+    def test_annotation_module_is_layer_2_importable(self):
+        # Layer 2 must import the protocol without the fragment-array stack.
+        code = (
+            "import sys, fragmentomics_tools.annotation\n"
+            "heavy = [m for m in ('pysam', 'h5py', 'torch', 'pybedtools',\n"
+            "    'fragmentomics_tools.fragment_array',\n"
+            "    'fragmentomics_tools.dataframe') if m in sys.modules]\n"
+            "print(heavy)\n"
+        )
+        r = subprocess.run(
+            [sys.executable, "-c", code], cwd=REPO,
+            capture_output=True, text=True, timeout=120,
+        )
+        assert r.returncode == 0, r.stderr
+        # `fragmentomics_tools/__init__.py` may import heavy modules itself;
+        # what matters is that annotation.py adds nothing beyond the package.
+        r0 = subprocess.run(
+            [sys.executable, "-c", code.replace(".annotation", "")], cwd=REPO,
+            capture_output=True, text=True, timeout=120,
+        )
+        assert r0.returncode == 0, r0.stderr
+        assert r.stdout == r0.stdout
+
+
+class TestOnResize:
+    @pytest.mark.parametrize("strand", [None, "+", "-"])
+    @pytest.mark.parametrize("bounds", [(1000, 1100), (1010, 1100), (1000, 1080), (1025, 1075)])
+    def test_on_resize_equals_subset_by_region(self, strand, bounds):
+        rfa = _rfa(strand)
+        new = Region("chr1", *bounds, ref="hg38")
+        assert _fields(rfa.on_resize(new)) == _fields(rfa.subset_by_region(new))
+
+    def test_on_resize_narrows_to_the_new_region(self):
+        rfa = _rfa("-")
+        out = rfa.on_resize(Region("chr1", 1010, 1080, ref="hg38"))
+        assert (out.region.start, out.region.stop) == (1010, 1080)
+        # Strand survives an intersection with a strandless new region.
+        assert out.region.strand == "-"
+        # Fragments OVERLAPPING [10, 80) survive (see `valid_idxs`), rebased
+        # by 10 and not clipped; only (90, 100) lies wholly outside.
+        assert out.starts_0.tolist() == [-10, -5, 10, 30, 50]
+        assert out.stops_0.tolist() == [20, 40, 60, 85, 89]
+        assert out.weights.tolist() == [0.5, 1.0, 1.5, 2.0, 2.5]
+        assert out.fragment_strands.tolist() == ["+", "-", "+", "-", "+"]
+        assert out.is_flipped is False
+
+    def test_on_resize_does_not_mutate_self(self):
+        rfa = _rfa("+")
+        before = _fields(rfa)
+        out = rfa.on_resize(Region("chr1", 1025, 1075, ref="hg38"))
+        assert out is not rfa
+        assert _fields(rfa) == before
+
+    def test_result_still_satisfies_protocol(self):
+        out = _rfa().on_resize(Region("chr1", 1025, 1075, ref="hg38"))
+        assert isinstance(out, PositionalAnnotation)
+
+    @pytest.mark.parametrize("bounds", [(990, 1100), (1000, 1110), (990, 1110)])
+    def test_widening_is_refused(self, bounds):
+        # shrink_only=True: widening cannot be served from memory. Today it
+        # surfaces as subset_by_region's AssertionError, not a clean error;
+        # 4a-ii's up-front refusal is what must stop it reaching here.
+        with pytest.raises(AssertionError):
+            _rfa().on_resize(Region("chr1", *bounds, ref="hg38"))
+
+    def test_disjoint_region_is_refused(self):
+        with pytest.raises(ValueError):
+            _rfa().on_resize(Region("chr1", 2000, 2100, ref="hg38"))

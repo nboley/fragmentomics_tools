@@ -24,6 +24,7 @@ import importlib.util
 import os
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -194,6 +195,155 @@ class TestWeightsSymmetryInvariant:
                 f"Weights symmetry broken for {len(failures)} regions:\n"
                 + failures[["dataset", "note"]].to_string(index=False)
             )
+
+
+def _position_weights(starts, stops, supp_data):
+    """Position-dependent weights, so a misordered weights array is visible."""
+    import numpy as np
+    if len(starts) == 0:
+        return np.array([], dtype=np.float64)
+    mids = (starts.astype(np.float64) + stops.astype(np.float64)) / 2.0
+    return 1.0 + mids / 1e9
+
+
+def _rfa_fields(rfa):
+    import numpy as np
+    return {
+        "starts_0": np.asarray(rfa.starts_0),
+        "stops_0": np.asarray(rfa.stops_0),
+        "weights": np.asarray(rfa.weights),
+        "fragment_strands": (
+            None if rfa.fragment_strands is None
+            else np.asarray(rfa.fragment_strands)
+        ),
+        "is_flipped": rfa.is_flipped,
+        "max_frag_len": rfa.max_frag_len,
+        "region": (rfa.region.chrom, rfa.region.start, rfa.region.stop,
+                   rfa.region.strand),
+        "dense": rfa.dense_array,
+    }
+
+
+def _assert_rfa_equal(got, want, where):
+    import numpy as np
+    g, w = _rfa_fields(got), _rfa_fields(want)
+    for key in w:
+        if isinstance(w[key], np.ndarray):
+            assert g[key].dtype == w[key].dtype, f"{where}: {key} dtype"
+            assert np.array_equal(g[key], w[key]), f"{where}: {key} differs"
+        else:
+            assert g[key] == w[key], f"{where}: {key} {g[key]!r} != {w[key]!r}"
+
+
+@pytest.mark.requires_real_data
+class TestOnResizeMatchesSrdfOverrides:
+    """Differential: the `PositionalAnnotation` hook path against the four
+    SRDF geometry overrides, on real data.
+
+    Phase 4a-i only. While the overrides still run they are the reference
+    implementation; 4a-ii deletes them, after which this comparison cannot be
+    written. The hook path is what 4a-ii must reproduce: the layer-2 free
+    function moves the coordinates (and, for binning, duplicates each parent
+    row's annotation onto its windows), then `on_resize` runs per row with
+    that row's new region from `iter_regions` -- strand and ref included,
+    unlike the overrides' `iter_region_row`.
+    """
+
+    @pytest.fixture(scope="class")
+    def srdfs(self, request):
+        _require_real_data(request)
+        from fragments_h5 import FragmentsH5
+        from fragmentomics_tools.dataframe import SampleAndRegionDataFrame
+
+        cap = _load_capture_module()
+        regions = cap.select_regions(cap.CTCF_SRC)[:10]
+        h5 = FragmentsH5(str(cap.H5_PATH), cache_pointers=False)
+        frame = pd.DataFrame({
+            "contig": [r[0] for r in regions],
+            "start": [r[1] for r in regions],
+            "stop": [r[2] for r in regions],
+            # +, -, . cycle so every strand path is exercised.
+            "strand": [("+", "-", ".")[i % 3] for i in range(len(regions))],
+            "sample_id": ["test_sample"] * len(regions),
+            "frag_h5": [h5] * len(regions),
+        })
+        plain = SampleAndRegionDataFrame(frame.copy(), ref="hg38")
+        plain = plain.attach_fragment_arrays(n_workers=1, verbose=0)
+        weighted = SampleAndRegionDataFrame(frame.copy(), ref="hg38")
+        weighted = weighted.attach_fragment_arrays(
+            n_workers=1, verbose=0, generate_weights_callback=_position_weights,
+        )
+        reindexed = weighted.copy()
+        reindexed.index = pd.RangeIndex(100, 100 + len(reindexed))
+        yield {"plain": plain, "weighted": weighted, "reindexed": reindexed}
+        h5.close()
+
+    # (label, override call, free-function call). Every transform shrinks;
+    # widening is refused by the overrides and is 4a-ii's refusal problem.
+    OPS = [
+        ("resize_1024",
+         lambda s: s.resize_regions(1024),
+         lambda g, s: g.resize_regions(s, 1024)),
+        # An ndarray: a plain list fails in Region.get_resize_starts.
+        ("resize_per_row",
+         lambda s: s.resize_regions(np.arange(600, 600 + 37 * len(s), 37)),
+         lambda g, s: g.resize_regions(s, np.arange(600, 600 + 37 * len(s), 37))),
+        ("bin_512_valid",
+         lambda s: s.bin_regions_into_windows(512, mode="valid"),
+         lambda g, s: g.bin_regions_into_windows(s, 512, "valid")),
+        ("bin_512_stride_128_valid",
+         lambda s: s.bin_regions_into_windows(512, mode="valid", stride=128),
+         lambda g, s: g.bin_regions_into_windows(s, 512, "valid", 128)),
+        ("bin_256_exact",
+         lambda s: s.bin_regions_into_windows(256, mode="exact"),
+         lambda g, s: g.bin_regions_into_windows(s, 256, "exact")),
+        ("truncate_100_37",
+         lambda s: s.truncate_regions(100, 37),
+         lambda g, s: g.truncate_regions(s, 100, 37)),
+        ("truncate_strand_aware",
+         lambda s: s.truncate_regions(300, 11, strand_aware=True),
+         lambda g, s: g.truncate_regions(s, 300, 11, strand_aware=True)),
+        ("resize_boundaries_shrink",
+         lambda s: s._resize_region_boundaries(left=50, right=-80),
+         lambda g, s: g._resize_region_boundaries(s, left=50, right=-80)),
+    ]
+
+    @pytest.mark.parametrize("dataset", ["plain", "weighted", "reindexed"])
+    @pytest.mark.parametrize("label,override,free", OPS, ids=[o[0] for o in OPS])
+    def test_hook_path_equals_override_path(self, srdfs, dataset, label, override, free):
+        from fragmentomics_tools import geometry
+        from fragmentomics_tools.annotation import PositionalAnnotation
+
+        srdf = srdfs[dataset]
+        want = override(srdf.copy())
+
+        moved = free(geometry, srdf.copy())
+        # Precondition: the free function must NOT have touched the arrays,
+        # or this test would compare the override against itself.
+        stale = [
+            (r.start, r.stop) != (fa.region.start, fa.region.stop)
+            for r, fa in zip(moved.itertuples(), moved["fragment_array"])
+        ]
+        assert any(stale), f"{label}: free function already resized the arrays"
+
+        assert all(isinstance(v, PositionalAnnotation) for v in moved["fragment_array"])
+        got_arrays = [
+            fa.on_resize(region)
+            for region, fa in zip(moved.iter_regions(), moved["fragment_array"])
+        ]
+
+        assert list(moved.index) == list(want.index), f"{label}: index"
+        coord_cols = ["contig", "start", "stop", "strand", "sample_id"]
+        pd.testing.assert_frame_equal(
+            pd.DataFrame(moved[coord_cols]), pd.DataFrame(want[coord_cols]),
+        )
+        assert len(got_arrays) == len(want) > 0
+        n_frags = 0
+        for i, (got_fa, want_fa) in enumerate(zip(got_arrays, want["fragment_array"])):
+            _assert_rfa_equal(got_fa, want_fa, f"{dataset}/{label} row {i}")
+            n_frags += len(want_fa.starts_0)
+        # Guard against a vacuous pass on empty arrays.
+        assert n_frags > 0, f"{label}: no fragments survived; comparison is vacuous"
 
 
 @pytest.mark.requires_real_data
