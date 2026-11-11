@@ -1459,7 +1459,13 @@ class RegionFragmentArray(FragmentArray):
     def on_resize(self, region):
         """`PositionalAnnotation` hook: this array subset onto `region`.
 
-        `region` must lie within `self.region`; see `shrink_only`.
+        Preconditions:
+          - `region` must lie within `self.region`; see `shrink_only`.
+          - `region.strand` must equal `self.region.strand` or be unset;
+            `Region.intersect` returns None on a strand mismatch and this
+            raises ValueError.
+          - `region.ref` must match `self.region.ref`.
+        An identical region may return `self` rather than a copy.
         """
         return self.subset_by_region(region)
 

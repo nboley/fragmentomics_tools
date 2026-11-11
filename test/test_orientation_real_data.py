@@ -199,36 +199,49 @@ class TestWeightsSymmetryInvariant:
 
 def _position_weights(starts, stops, supp_data):
     """Position-dependent weights, so a misordered weights array is visible."""
-    import numpy as np
     if len(starts) == 0:
         return np.array([], dtype=np.float64)
     mids = (starts.astype(np.float64) + stops.astype(np.float64)) / 2.0
     return 1.0 + mids / 1e9
 
 
+def _rfa_field_names():
+    """Every `RegionFragmentArray.__init__` field, read from the signature.
+
+    Derived rather than listed so a field added to the constructor is
+    compared automatically. A hand-kept list once omitted gc and all four
+    methylation arrays -- the same field-by-field drift behind the autoflip
+    defects -- and mutants corrupting them passed the differential.
+    """
+    import inspect
+    from fragmentomics_tools.fragment_array import RegionFragmentArray
+    params = inspect.signature(RegionFragmentArray.__init__).parameters
+    # `validate_data` is a constructor switch, not stored state.
+    return [p for p in params if p not in ("self", "validate_data")]
+
+
 def _rfa_fields(rfa):
-    import numpy as np
-    return {
-        "starts_0": np.asarray(rfa.starts_0),
-        "stops_0": np.asarray(rfa.stops_0),
-        "weights": np.asarray(rfa.weights),
-        "fragment_strands": (
-            None if rfa.fragment_strands is None
-            else np.asarray(rfa.fragment_strands)
-        ),
-        "is_flipped": rfa.is_flipped,
-        "max_frag_len": rfa.max_frag_len,
-        "region": (rfa.region.chrom, rfa.region.start, rfa.region.stop,
-                   rfa.region.strand),
-        "dense": rfa.dense_array,
-    }
+    out = {}
+    for name in _rfa_field_names():
+        v = getattr(rfa, name)
+        if name == "region":
+            v = (v.chrom, v.start, v.stop, v.strand, v.ref)
+        elif v is not None and not np.isscalar(v) and not isinstance(v, bool):
+            v = np.asarray(v)
+        out[name] = v
+    # Which optional fields were default-allocated decides what later
+    # subsets pass through as None, so it is state worth comparing too.
+    out["_default_fields"] = frozenset(rfa._default_fields)
+    out["dense"] = rfa.dense_array
+    return out
 
 
 def _assert_rfa_equal(got, want, where):
-    import numpy as np
     g, w = _rfa_fields(got), _rfa_fields(want)
+    assert g.keys() == w.keys()
     for key in w:
         if isinstance(w[key], np.ndarray):
+            assert isinstance(g[key], np.ndarray), f"{where}: {key} is {g[key]!r}"
             assert g[key].dtype == w[key].dtype, f"{where}: {key} dtype"
             assert np.array_equal(g[key], w[key]), f"{where}: {key} differs"
         else:
@@ -344,6 +357,150 @@ class TestOnResizeMatchesSrdfOverrides:
             n_frags += len(want_fa.starts_0)
         # Guard against a vacuous pass on empty arrays.
         assert n_frags > 0, f"{label}: no fragments survived; comparison is vacuous"
+
+    @staticmethod
+    def _assert_frames_equal(got, want, where):
+        assert list(got.index) == list(want.index), f"{where}: index"
+        coord_cols = ["contig", "start", "stop", "strand", "sample_id"]
+        pd.testing.assert_frame_equal(
+            pd.DataFrame(got[coord_cols]), pd.DataFrame(want[coord_cols]),
+        )
+        assert len(want) > 0
+        n_frags = 0
+        for i, (g, w) in enumerate(zip(got["fragment_array"], want["fragment_array"])):
+            _assert_rfa_equal(g, w, f"{where} row {i}")
+            n_frags += len(w.starts_0)
+        assert n_frags > 0, f"{where}: comparison is vacuous"
+
+    # Overrides that accept `inplace`; bin_regions_into_windows does not.
+    INPLACE_OPS = [
+        ("resize_1024",
+         lambda s, ip: s.resize_regions(1024, inplace=ip),
+         lambda g, s: g.resize_regions(s, 1024, inplace=True)),
+        ("truncate_100_37",
+         lambda s, ip: s.truncate_regions(100, 37, inplace=ip),
+         lambda g, s: g.truncate_regions(s, 100, 37, inplace=True)),
+        ("resize_boundaries_shrink",
+         lambda s, ip: s._resize_region_boundaries(left=50, right=-80, inplace=ip),
+         lambda g, s: g._resize_region_boundaries(s, left=50, right=-80, inplace=True)),
+    ]
+
+    @pytest.mark.parametrize("dataset", ["weighted", "reindexed"])
+    @pytest.mark.parametrize("label,override,free", INPLACE_OPS,
+                             ids=[o[0] for o in INPLACE_OPS])
+    def test_inplace_keeps_callers_frame_in_sync(
+        self, srdfs, dataset, label, override, free,
+    ):
+        """`inplace=True` must leave the CALLER's frame, arrays included,
+        equal to the non-inplace result. The overrides achieve this because
+        `super()` returns the caller's own object and the override then
+        assigns `fragment_array` on it; 4a-ii's hook path must do the same,
+        which the second half simulates."""
+        from fragmentomics_tools import geometry
+
+        srdf = srdfs[dataset]
+        want = override(srdf.copy(), False)
+
+        caller = srdf.copy()
+        override(caller, True)
+        self._assert_frames_equal(caller, want, f"{dataset}/{label} override inplace")
+
+        caller = srdf.copy()
+        free(geometry, caller)
+        caller["fragment_array"] = [
+            fa.on_resize(region)
+            for region, fa in zip(caller.iter_regions(), caller["fragment_array"])
+        ]
+        self._assert_frames_equal(caller, want, f"{dataset}/{label} hook inplace")
+
+    def test_discard_invalid_resizes_near_contig_end(self, srdfs):
+        """Rows dropped mid-operation are where array/frame row alignment can
+        slip. `discard_buffer_bp` is set so the row(s) whose shrunk window
+        sits closest to its contig end are discarded, and the survivors are
+        compared between the override and the hook path."""
+        from fragmentomics_tools import geometry
+        from fragmentomics_tools.contig import CONTIG_LENGTHS
+
+        srdf = srdfs["reindexed"]
+        size = 512
+        probe = geometry.resize_regions(srdf.copy(), size)
+        room = np.array([
+            min(r.start, CONTIG_LENGTHS[srdf.ref][r.contig] - r.stop)
+            for r in probe.itertuples()
+        ])
+        # Drop the row(s) nearest a contig edge, keep the rest.
+        buffer = int(room.min()) + 1
+        assert (room < buffer).sum() >= 1 and (room >= buffer).sum() >= 2
+
+        want = srdf.copy().resize_regions(
+            size, discard_invalid_resizes=True, discard_buffer_bp=buffer,
+        )
+        moved = geometry.resize_regions(
+            srdf.copy(), size, discard_invalid_resizes=True, discard_buffer_bp=buffer,
+        )
+        assert len(want) == (room >= buffer).sum() < len(srdf)
+        # The dropped row must not be the last, or a misalignment would
+        # only show as a length mismatch.
+        dropped = [i for i, r in enumerate(room) if r < buffer]
+        assert min(dropped) < len(srdf) - 1, "pick a buffer dropping a non-final row"
+        moved["fragment_array"] = [
+            fa.on_resize(region)
+            for region, fa in zip(moved.iter_regions(), moved["fragment_array"])
+        ]
+        self._assert_frames_equal(moved, want, "discard_invalid_resizes")
+
+
+@pytest.mark.requires_real_data
+class TestOverrideRefusals:
+    """The three refusals the SRDF overrides make today when fragment arrays
+    are attached. Design rule 2: 4a-ii must match them, and 4a-ii deletes the
+    code that makes them, so they are pinned here against the code that runs.
+    Each pins the exception type, a message substring, and that the caller's
+    frame is untouched."""
+
+    @pytest.fixture(scope="class")
+    def srdf(self, request):
+        _require_real_data(request)
+        from fragments_h5 import FragmentsH5
+        from fragmentomics_tools.dataframe import SampleAndRegionDataFrame
+
+        cap = _load_capture_module()
+        regions = cap.select_regions(cap.CTCF_SRC)[:3]
+        h5 = FragmentsH5(str(cap.H5_PATH), cache_pointers=False)
+        frame = pd.DataFrame({
+            "contig": [r[0] for r in regions],
+            "start": [r[1] for r in regions],
+            "stop": [r[2] for r in regions],
+            "strand": ["+", "-", "."],
+            "sample_id": ["test_sample"] * len(regions),
+            "frag_h5": [h5] * len(regions),
+        })
+        srdf = SampleAndRegionDataFrame(frame, ref="hg38")
+        yield srdf.attach_fragment_arrays(n_workers=1, verbose=0)
+        h5.close()
+
+    REFUSALS = [
+        ("expand_regions", lambda s: s.expand_regions(10, 10),
+         "can not expand regions"),
+        ("expand_regions_zero", lambda s: s.expand_regions(0, 0),
+         "can not expand regions"),
+        ("bin_full", lambda s: s.bin_regions_into_windows(256, mode="full"),
+         "must be 'exact' or 'valid'"),
+        ("resize_widen", lambda s: s.resize_regions(int(s.region_lengths.max()) + 1),
+         "can not expand regions"),
+    ]
+
+    @pytest.mark.parametrize("label,op,msg", REFUSALS, ids=[r[0] for r in REFUSALS])
+    def test_refused_and_frame_untouched(self, srdf, label, op, msg):
+        caller = srdf.copy()
+        coords_before = caller[["contig", "start", "stop", "strand"]].copy()
+        arrays_before = list(caller["fragment_array"])
+        with pytest.raises(ValueError, match=msg):
+            op(caller)
+        pd.testing.assert_frame_equal(
+            caller[["contig", "start", "stop", "strand"]], coords_before,
+        )
+        assert all(a is b for a, b in zip(caller["fragment_array"], arrays_before))
 
 
 @pytest.mark.requires_real_data

@@ -150,11 +150,25 @@ class TestOnResize:
         assert isinstance(out, PositionalAnnotation)
 
     @pytest.mark.parametrize("bounds", [(990, 1100), (1000, 1110), (990, 1110)])
+    @pytest.mark.xfail(
+        raises=AssertionError, strict=True,
+        reason="widening surfaces as subset_by_region's bare assert, not ValueError",
+    )
     def test_widening_is_refused(self, bounds):
-        # shrink_only=True: widening cannot be served from memory. Today it
-        # surfaces as subset_by_region's AssertionError, not a clean error;
-        # 4a-ii's up-front refusal is what must stop it reaching here.
-        with pytest.raises(AssertionError):
+        """shrink_only=True: widening cannot be served from memory.
+
+        The intended contract is a ValueError. Today the refusal is a bare
+        `assert` in `subset_by_region`, which `python -O` strips: widening
+        then SILENTLY returns the unchanged array (1000-1100 for a 990-1100
+        request). Pinning `AssertionError` as passing would bless that, so
+        this is a strict xfail restricted to `AssertionError`:
+          - today: AssertionError -> XFAIL;
+          - under -O: no exception -> pytest's DID-NOT-RAISE is not an
+            AssertionError -> real FAILURE, surfacing the hazard;
+          - once a ValueError is raised: XPASS -> strict failure, so the
+            marker must be removed.
+        """
+        with pytest.raises(ValueError):
             _rfa().on_resize(Region("chr1", *bounds, ref="hg38"))
 
     def test_disjoint_region_is_refused(self):

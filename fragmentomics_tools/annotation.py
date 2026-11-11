@@ -48,7 +48,8 @@ class PositionalAnnotation(Protocol):
     def on_resize(self, region: "Region") -> "PositionalAnnotation":
         """Return this annotation transformed onto `region`.
 
-        `region` is the NEW region for this row. Must not mutate self;
-        returns a new annotation.
+        `region` is the NEW region for this row. Must not mutate self. May
+        return `self` when nothing changes (e.g. `region` equals the current
+        one); callers must not rely on getting a distinct object.
         """
         ...
