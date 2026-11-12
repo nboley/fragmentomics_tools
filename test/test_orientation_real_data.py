@@ -288,7 +288,23 @@ class TestOnResizeMatchesSrdfOverrides:
         )
         reindexed = weighted.copy()
         reindexed.index = pd.RangeIndex(100, 100 + len(reindexed))
-        yield {"plain": plain, "weighted": weighted, "reindexed": reindexed}
+        # Consumer-oriented: stranded rows put through
+        # make_data_direction_match_strand, so every "-" row is is_flipped=True.
+        # Strandless rows are left alone; that call raises TypeError on them.
+        oriented = weighted.copy()
+        oriented["fragment_array"] = [
+            fa.make_data_direction_match_strand() if fa.strand in ("+", "-") else fa
+            for fa in weighted["fragment_array"]
+        ]
+        # Non-hg38: built and attached under ref="hg19", so the arrays carry
+        # hg19 regions. The coordinates are the same hg38 sites; only the
+        # reference label differs, which is the dimension under test.
+        hg19 = SampleAndRegionDataFrame(frame.copy(), ref="hg19")
+        hg19 = hg19.attach_fragment_arrays(
+            n_workers=1, verbose=0, generate_weights_callback=_position_weights,
+        )
+        yield {"plain": plain, "weighted": weighted, "reindexed": reindexed,
+               "oriented": oriented, "hg19": hg19}
         h5.close()
 
     # (label, override call, free-function call). Every transform shrinks;
@@ -357,6 +373,67 @@ class TestOnResizeMatchesSrdfOverrides:
             n_frags += len(want_fa.starts_0)
         # Guard against a vacuous pass on empty arrays.
         assert n_frags > 0, f"{label}: no fragments survived; comparison is vacuous"
+
+    @staticmethod
+    def _hook(geometry, free, srdf):
+        moved = free(geometry, srdf)
+        return moved, [
+            fa.on_resize(region)
+            for region, fa in zip(moved.iter_regions(), moved["fragment_array"])
+        ]
+
+    @pytest.mark.parametrize("label,override,free", OPS, ids=[o[0] for o in OPS])
+    def test_oriented_input_is_refused_by_both_paths(self, srdfs, label, override, free):
+        """Pinned current contract: a frame holding is_flipped=True arrays is
+        refused by BOTH paths, through `subset_by_region`'s P1 guard. Before
+        that guard, both returned arrays trimmed from the wrong ends."""
+        from fragmentomics_tools import geometry
+
+        srdf = srdfs["oriented"]
+        assert any(fa.is_flipped for fa in srdf["fragment_array"])
+        with pytest.raises(ValueError, match="is_flipped=True"):
+            override(srdf.copy())
+        with pytest.raises(ValueError, match="is_flipped=True"):
+            self._hook(geometry, free, srdf.copy())
+
+    @pytest.mark.parametrize("label,override,free", OPS, ids=[o[0] for o in OPS])
+    def test_non_hg38_paths_diverge(self, srdfs, label, override, free):
+        """Pinned CURRENT behaviour, which the two paths do not share.
+
+        The override reads rows through `iter_region_row`, which drops the
+        frame's ref and falls back to the default (hg38), so the intersection
+        with an hg19 array raises. The hook reads `iter_regions`, keeps hg19,
+        and succeeds. 4a-ii deletes the override, so it turns this refusal
+        into success whether or not anyone decides that deliberately. When
+        that happens, the override half of this test must be rewritten as a
+        recorded decision, not deleted silently.
+        """
+        from fragmentomics_tools import geometry
+
+        srdf = srdfs["hg19"]
+        assert srdf.ref == "hg19"
+        assert all(fa.region.ref == "hg19" for fa in srdf["fragment_array"])
+        with pytest.raises(ValueError, match="different references"):
+            override(srdf.copy())
+
+        moved, got = self._hook(geometry, free, srdf.copy())
+        # The hook's hg19 answer is the hg38 reference answer relabelled:
+        # every field equal except region.ref.
+        want = override(srdfs["weighted"].copy())
+        assert len(got) == len(want) > 0
+        n_frags = 0
+        for i, (g, w) in enumerate(zip(got, want["fragment_array"])):
+            assert g.region.ref == "hg19"
+            gf, wf = _rfa_fields(g), _rfa_fields(w)
+            assert gf["region"][:4] == wf["region"][:4], f"{label} row {i}: region"
+            gf["region"] = wf["region"] = None
+            for key in wf:
+                if isinstance(wf[key], np.ndarray):
+                    assert np.array_equal(gf[key], wf[key]), f"{label} row {i}: {key}"
+                else:
+                    assert gf[key] == wf[key], f"{label} row {i}: {key}"
+            n_frags += len(w.starts_0)
+        assert n_frags > 0
 
     @staticmethod
     def _assert_frames_equal(got, want, where):
