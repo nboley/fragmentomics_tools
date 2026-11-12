@@ -1442,6 +1442,18 @@ class RegionFragmentArray(FragmentArray):
     #    return super().truncate(left_amt=left_amt, right_amt=right_amt)
 
     def subset_by_region(self, subregion):
+        # The trims below are computed in GENOMIC coordinates but `truncate`
+        # applies them in the array's LOCAL data order; the two coincide only
+        # while unflipped. Owner ruling (Phase 4a-i): refuse, do not convert.
+        # A raise, not an assert, so `python -O` cannot strip it.
+        if self.is_flipped:
+            raise ValueError(
+                "subset_by_region refuses an array with is_flipped=True: the "
+                "subregion is in genomic coordinates but a flipped array's data "
+                "runs right-to-left, so the trims would land on the wrong ends. "
+                "Subset the unflipped array first, then orient it with "
+                "reverse_strand() or make_data_direction_match_strand()."
+            )
         new_region = self.region.intersect(subregion)
         if new_region is None:
             raise ValueError(

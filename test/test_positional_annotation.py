@@ -174,3 +174,55 @@ class TestOnResize:
     def test_disjoint_region_is_refused(self):
         with pytest.raises(ValueError):
             _rfa().on_resize(Region("chr1", 2000, 2100, ref="hg38"))
+
+
+class TestFlippedInputIsRefused:
+    """Owner ruling (Phase 4a-i, P1): `subset_by_region` refuses
+    `is_flipped=True`. Its trims are genomic but `truncate` applies them in
+    local data order, so a flipped array was silently cut from the wrong
+    ends. Only the refusal is pinned; the arithmetic is deliberately unfixed.
+    """
+
+    @staticmethod
+    def _flipped(strand):
+        rfa = _rfa(strand).reverse_strand()
+        assert rfa.is_flipped is True
+        return rfa
+
+    @pytest.mark.parametrize("strand", [None, "+", "-"])
+    @pytest.mark.parametrize("bounds", [(1000, 1100), (1010, 1080)])
+    @pytest.mark.parametrize("method", ["subset_by_region", "on_resize"])
+    def test_flipped_array_raises_value_error(self, strand, bounds, method):
+        rfa = self._flipped(strand)
+        before = _fields(rfa)
+        with pytest.raises(ValueError, match="is_flipped=True"):
+            getattr(rfa, method)(Region("chr1", *bounds, ref="hg38"))
+        assert _fields(rfa) == before
+
+    def test_oriented_minus_strand_array_raises(self):
+        # The consumer-layer entry point, not just a raw reverse_strand().
+        rfa = _rfa("-").make_data_direction_match_strand()
+        assert rfa.is_flipped is True
+        with pytest.raises(ValueError, match="is_flipped=True"):
+            rfa.on_resize(Region("chr1", 1010, 1080, ref="hg38"))
+
+    def test_refusal_survives_python_O(self):
+        code = (
+            "import numpy as np\n"
+            "from fragmentomics_tools.fragment_array.fragment_array import RegionFragmentArray\n"
+            "from fragmentomics_tools.region import Region\n"
+            "r = RegionFragmentArray(np.array([0, 60]), np.array([30, 99]),\n"
+            "    Region('chr1', 1000, 1100, '-', ref='hg38'), max_frag_len=100).reverse_strand()\n"
+            "try:\n"
+            "    r.on_resize(Region('chr1', 1010, 1080, ref='hg38'))\n"
+            "except ValueError as e:\n"
+            "    print('REFUSED', 'is_flipped=True' in str(e))\n"
+            "else:\n"
+            "    print('RETURNED')\n"
+        )
+        r = subprocess.run(
+            [sys.executable, "-O", "-c", code], cwd=REPO,
+            capture_output=True, text=True, timeout=120,
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == "REFUSED True"
