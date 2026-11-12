@@ -155,6 +155,32 @@ forward.
   `reverse_strand()` or `make_data_direction_match_strand()`. The correction
   applier requires unflipped input — query strandless or plus-strand, then
   orient at the aggregation layer.
+- **`subset_by_region` REFUSES a flipped array, deliberately.** It raises
+  `ValueError` when `is_flipped=True`, and `on_resize` inherits that. The reason
+  is a frame mismatch: the trims are computed in **genomic** coordinates off
+  `self.region`, while `truncate` applies them in the array's **local
+  data-order** frame. Those coincide only while unflipped — `reverse_strand`
+  sets `starts_0 = length - stops_0` and flips the flag but leaves `self.region`
+  genomic, so on a flipped array local index 0 is the genomic *right* edge and
+  the trims land on the wrong ends. Before the guard this was silent: region
+  `1100-3011` returned **6 fragments from the wrong side** where 5 is correct,
+  with a differing `dense_array`, through every SRDF geometry override.
+  **Subset first, orient afterwards** — never the reverse. Owner ruling,
+  2026-11-12: refuse rather than convert, because `truncate` is correct in its
+  own frame and is shared by `left_resize`/`right_resize`/`jitter`. It is a
+  `raise`, not an `assert`, so `python -O` cannot strip it; do not "tidy" it
+  into an assert.
+- **`test/fixtures/srdf_differential_manifest.tsv` is a frozen reference, not a
+  fixture to regenerate.** 919 rows digesting **every**
+  `RegionFragmentArray.__init__` field (list derived from the signature) for 8
+  SRDF geometry transforms × 5 datasets, captured from the override path, plus
+  16 refusal rows. It exists because the layering refactor deletes the override
+  code that is currently the only reference for that behaviour. `status` is part
+  of the comparison keys and `TestSrdfManifestIntegrity` guards coverage and the
+  field list, so adding a constructor field fails until someone re-captures
+  deliberately. **Never regenerate it to clear a diff** — a `bioframe` change
+  once moved `merge` output by 592 real intervals and was written up in a design
+  doc as a deliberate fixture movement.
 - **`_switch_plus_with_minus_and_minus_with_plus` compares `str` against
   `|S1` bytes.** The `from_fragments_h5` call site that used it was removed
   (autoflip removal), but the function survives for `reverse_strand()` and

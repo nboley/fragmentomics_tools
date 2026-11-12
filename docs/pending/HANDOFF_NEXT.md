@@ -1,7 +1,15 @@
 # Handoff — the `dataframe.py` refactor
 
-Current as of 2026-10-07. Branch `version_2`, HEAD `308f84d`, pushed,
-**0 behind `main`**.
+Current as of **2026-11-12**. Branch `version_2`. **Do not trust a HEAD written
+here** — query `git log`; a sha in this spot has already gone stale twice.
+
+> **Why this file carries process detail now.** Everything in the "Phase 4
+> decisions" section below previously lived only in `COORDINATION.version_2.md`,
+> which is gitignored and dies with the worktree. The refactor then sat idle for
+> 34 days and `main` moved 149 commits ahead, which is exactly the window in
+> which that state would have been lost. The parent design
+> (`dataframe_layering_design.md`) is reserved to the owner and has not been
+> edited since `308f84d`, so the durable home for these facts is here.
 
 ## Goal
 
@@ -66,12 +74,111 @@ flake.
 
 ## What is left
 
-1. **Layering Phase 4 — annotation protocol. NEXT (owner, 2026-10-07).**
-   Annotation sources plus `on_resize`/`shrink_only`. Replaces the four SRDF
-   geometry overrides with a `runtime_checkable` `Protocol`. Specified in the
-   layering design under "Annotation: composition, not a value protocol" and
-   "`SampleAndRegionDataFrame` — the hardest problem".
-   **Scope was reduced:** `lift_over` is no longer part of it.
+1. **Layering Phase 4 — annotation protocol. IN PROGRESS.**
+   Specified in the layering design under "Annotation: composition, not a value
+   protocol" and "`SampleAndRegionDataFrame` — the hardest problem". **That
+   document's Phasing section is STALE** — see the cut below, which was never
+   written into it. `lift_over` is out of scope entirely.
+
+## Phase 4 decisions — DURABLE RECORD (read before touching Phase 4)
+
+**The phase was cut into three (owner, 2026-10-08).** It was one phase and too
+large.
+
+| Piece | Content | State |
+|---|---|---|
+| **4b** | Annotation-source helpers: `attach_columns`, `attach_prefixed`, the `get_pfm` stack-reduce, shared orientation implementations | **DEFERRED.** Needed by nothing in 4a. Candidate to ride with the `joblib` consolidation, which is the same "collapse duplicated plumbing" shape |
+| **4a-i** | Define `PositionalAnnotation`; `RegionFragmentArray` satisfies it. **The four SRDF overrides stay in place and stay the code that runs** | **DONE** |
+| **4a-ii** | Flip layer 2 to discovery + up-front refusal + hook; delete the four overrides | **GATE SHUT** — needs the `shrink_only` decision below |
+
+**Why 4a splits there, and it is not about diff size.** 4a-i is the only window
+in which a *differential* test can exist: while the overrides still run they are
+the reference implementation, and 4a-ii deletes them. The precedent is measured
+— reverting Phase 3's entire 448-line extraction while keeping all tests left
+**all 612 pre-existing tests passing**, because the suite exercises the method
+API that both trees satisfy identically. **Suite parity is not evidence that a
+refactor of this shape preserves behaviour.**
+
+**The reference is now frozen as DATA, not code** (`ad8d6f3`).
+`test/fixtures/srdf_differential_manifest.tsv` holds 919 rows — 8 transforms ×
+5 datasets, digesting **every** `RegionFragmentArray.__init__` field with the
+list derived from the signature, plus 16 refusal rows. Both the override path
+and the hook path are asserted against it, so 4a-ii has something to check
+itself against after the overrides are gone. The live-vs-live differential
+cannot survive 4a-ii: its opening `assert any(stale)` requires the layer-2 free
+function *not* to resize the arrays, which 4a-ii makes false by construction.
+**Verified to discriminate at 1e-6** — a relative weight perturbation of
+`1.000001` fails the hook assertion while the override still matches.
+`orientation_manifest.tsv` was inadequate as a fallback: it covered 3 of the 8
+transforms and its `rfa_digest` hashed no weights, gc or methyl.
+
+### OPEN: `shrink_only` cannot express the refusals — this gates 4a-ii
+
+The design has layer 2 read one `shrink_only: ClassVar[bool]` and raise "if the
+transform can widen". The annotation's boolean says only *"I cannot widen"*; it
+cannot say whether a **given call** widens. There are **four** refusal shapes,
+not the three the design implies:
+
+| Method | Refuses when |
+|---|---|
+| `expand_regions` | unconditionally, when arrays are attached |
+| `resize_regions(new_size)` | `(self.region_lengths < new_size).any()` — **data-dependent** |
+| `bin_regions_into_windows(mode=)` | `mode not in ("exact","valid")` |
+| `truncate_regions` / `_resize_region_boundaries` | **never — no refusal exists**, they rely on callers |
+
+All three geometry cases collapse into one predicate if widening is defined as
+*"does any output row request coordinates outside its input row's span?"* rather
+than *"is the new length greater?"*. Evidence in `geometry.py:332-363`:
+`mode="full"` rounds the region **up** so it grows; `"valid"` keeps extent ≤
+length centred by `offset`; `"exact"` returns the region unchanged. All are
+computable on the OLD frame, which is what the design's rule 2 requires.
+
+**Recommended (not yet ruled on):** keep `shrink_only` a plain `ClassVar[bool]`,
+and have layer 2 compute one `widens` flag per operation feeding a single shared
+check. Those predicates are *geometry* facts, which layer 2 may know; what it
+must not know is what a fragment array is.
+
+### Call sites: the design's list of four is INCOMPLETE
+
+- **`truncate_regions` is a FIFTH entry point.** It has no SRDF override and
+  reaches the coupling through the polymorphic `_resize_region_boundaries`.
+- **`center_on_summit` (`geometry.py:58`, `dataframe.py:554`) and the motif
+  re-centring (`dataframe.py:684-687`) move coordinates with NO SRDF override**,
+  leaving attached arrays stale with no error. Verified: the array stayed at
+  `1000000-1002048` while the row moved to `1000476-1002524`. 4a-ii should
+  probably refuse on both when a positional annotation is present. **Owner has
+  not ruled.**
+- The coupling arrives by **two** routes, not one: `expand`/`truncate` via
+  `_resize_region_boundaries`; `resize`/`bin` do their own subsetting because
+  the geometry free functions never call back into the method.
+
+### P1 — CLOSED by owner ruling, 2026-11-12
+
+`subset_by_region` computed its trims in **genomic** coordinates off
+`self.region` and handed them to `truncate`, which applies them in the array's
+**local data-order** frame. Those coincide only while `is_flipped=False`:
+`reverse_strand` sets `starts_0 = length - stops_0` and flips the flag but
+leaves `self.region` genomic, so on a flipped array local index 0 is the genomic
+*right* edge and the trims land on the wrong ends. It never read
+`self.is_flipped` — that was the whole defect. Measured: region `1100-3011`
+returned **6 fragments from the wrong side** where 5 is correct.
+
+**Ruling: REFUSE, do not convert** (`fa1a5e3`). `truncate` is correct in its own
+frame and is shared by `left_resize`/`right_resize`/`jitter`; the bug was the
+caller's frame assumption, and a trace found no live caller that legitimately
+subsets a flipped array. The guard is the first statement of
+`subset_by_region`, **raises `ValueError` rather than asserting** so `python -O`
+cannot strip it, and `on_resize` inherits it.
+
+### A behaviour change 4a-ii WILL make, decided or not
+
+On a frame built with `ref="hg19"`, the **override raises** `ValueError`
+(`iter_region_row` drops strand and falls back to the default ref,
+`dataframe.py:1052`) while the **hook succeeds**, its output matching the hg38
+override in every field but `region.ref`. Deleting the override therefore turns
+a refusal into a success. Pinned in the tests and in the frozen manifest as a
+divergence, so it cannot happen silently — but nobody has decided it is
+*wanted*.
 
    **The owner is reviewing the design themselves before implementation
    starts** — this phase's design gate is theirs, not a `design-reviewer`
