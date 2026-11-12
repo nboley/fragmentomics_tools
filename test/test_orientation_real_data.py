@@ -30,6 +30,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 MANIFEST = REPO / "test" / "fixtures" / "orientation_manifest.tsv"
+SRDF_MANIFEST = REPO / "test" / "fixtures" / "srdf_differential_manifest.tsv"
 CAPTURE = REPO / "scripts" / "capture_orientation_fixtures.py"
 
 EFS_INPUTS = [
@@ -197,27 +198,16 @@ class TestWeightsSymmetryInvariant:
             )
 
 
-def _position_weights(starts, stops, supp_data):
-    """Position-dependent weights, so a misordered weights array is visible."""
-    if len(starts) == 0:
-        return np.array([], dtype=np.float64)
-    mids = (starts.astype(np.float64) + stops.astype(np.float64)) / 2.0
-    return 1.0 + mids / 1e9
-
-
 def _rfa_field_names():
     """Every `RegionFragmentArray.__init__` field, read from the signature.
 
     Derived rather than listed so a field added to the constructor is
     compared automatically. A hand-kept list once omitted gc and all four
-    methylation arrays -- the same field-by-field drift behind the autoflip
-    defects -- and mutants corrupting them passed the differential.
+    methylation arrays and mutants corrupting them passed the differential.
+    The one derivation lives in the capture script, which the frozen SRDF
+    reference digests with.
     """
-    import inspect
-    from fragmentomics_tools.fragment_array import RegionFragmentArray
-    params = inspect.signature(RegionFragmentArray.__init__).parameters
-    # `validate_data` is a constructor switch, not stored state.
-    return [p for p in params if p not in ("self", "validate_data")]
+    return _load_capture_module().rfa_field_names()
 
 
 def _rfa_fields(rfa):
@@ -266,76 +256,17 @@ class TestOnResizeMatchesSrdfOverrides:
     def srdfs(self, request):
         _require_real_data(request)
         from fragments_h5 import FragmentsH5
-        from fragmentomics_tools.dataframe import SampleAndRegionDataFrame
 
         cap = _load_capture_module()
-        regions = cap.select_regions(cap.CTCF_SRC)[:10]
         h5 = FragmentsH5(str(cap.H5_PATH), cache_pointers=False)
-        frame = pd.DataFrame({
-            "contig": [r[0] for r in regions],
-            "start": [r[1] for r in regions],
-            "stop": [r[2] for r in regions],
-            # +, -, . cycle so every strand path is exercised.
-            "strand": [("+", "-", ".")[i % 3] for i in range(len(regions))],
-            "sample_id": ["test_sample"] * len(regions),
-            "frag_h5": [h5] * len(regions),
-        })
-        plain = SampleAndRegionDataFrame(frame.copy(), ref="hg38")
-        plain = plain.attach_fragment_arrays(n_workers=1, verbose=0)
-        weighted = SampleAndRegionDataFrame(frame.copy(), ref="hg38")
-        weighted = weighted.attach_fragment_arrays(
-            n_workers=1, verbose=0, generate_weights_callback=_position_weights,
-        )
-        reindexed = weighted.copy()
-        reindexed.index = pd.RangeIndex(100, 100 + len(reindexed))
-        # Consumer-oriented: stranded rows put through
-        # make_data_direction_match_strand, so every "-" row is is_flipped=True.
-        # Strandless rows are left alone; that call raises TypeError on them.
-        oriented = weighted.copy()
-        oriented["fragment_array"] = [
-            fa.make_data_direction_match_strand() if fa.strand in ("+", "-") else fa
-            for fa in weighted["fragment_array"]
-        ]
-        # Non-hg38: built and attached under ref="hg19", so the arrays carry
-        # hg19 regions. The coordinates are the same hg38 sites; only the
-        # reference label differs, which is the dimension under test.
-        hg19 = SampleAndRegionDataFrame(frame.copy(), ref="hg19")
-        hg19 = hg19.attach_fragment_arrays(
-            n_workers=1, verbose=0, generate_weights_callback=_position_weights,
-        )
-        yield {"plain": plain, "weighted": weighted, "reindexed": reindexed,
-               "oriented": oriented, "hg19": hg19}
+        # Shared with the capture script, so the frozen reference
+        # (srdf_differential_manifest.tsv) is built from the same inputs.
+        yield cap.build_differential_srdfs(h5)
         h5.close()
 
-    # (label, override call, free-function call). Every transform shrinks;
-    # widening is refused by the overrides and is 4a-ii's refusal problem.
-    OPS = [
-        ("resize_1024",
-         lambda s: s.resize_regions(1024),
-         lambda g, s: g.resize_regions(s, 1024)),
-        # An ndarray: a plain list fails in Region.get_resize_starts.
-        ("resize_per_row",
-         lambda s: s.resize_regions(np.arange(600, 600 + 37 * len(s), 37)),
-         lambda g, s: g.resize_regions(s, np.arange(600, 600 + 37 * len(s), 37))),
-        ("bin_512_valid",
-         lambda s: s.bin_regions_into_windows(512, mode="valid"),
-         lambda g, s: g.bin_regions_into_windows(s, 512, "valid")),
-        ("bin_512_stride_128_valid",
-         lambda s: s.bin_regions_into_windows(512, mode="valid", stride=128),
-         lambda g, s: g.bin_regions_into_windows(s, 512, "valid", 128)),
-        ("bin_256_exact",
-         lambda s: s.bin_regions_into_windows(256, mode="exact"),
-         lambda g, s: g.bin_regions_into_windows(s, 256, "exact")),
-        ("truncate_100_37",
-         lambda s: s.truncate_regions(100, 37),
-         lambda g, s: g.truncate_regions(s, 100, 37)),
-        ("truncate_strand_aware",
-         lambda s: s.truncate_regions(300, 11, strand_aware=True),
-         lambda g, s: g.truncate_regions(s, 300, 11, strand_aware=True)),
-        ("resize_boundaries_shrink",
-         lambda s: s._resize_region_boundaries(left=50, right=-80),
-         lambda g, s: g._resize_region_boundaries(s, left=50, right=-80)),
-    ]
+    # Shared with the capture script: the frozen reference covers exactly
+    # the transforms this differential runs.
+    OPS = _load_capture_module().SRDF_OPS
 
     @pytest.mark.parametrize("dataset", ["plain", "weighted", "reindexed"])
     @pytest.mark.parametrize("label,override,free", OPS, ids=[o[0] for o in OPS])
@@ -623,3 +554,152 @@ class TestOrientationCrossProcessDeterminism:
             "Something iterates a set or dict ordered by hash randomisation. "
             "Check that fragment arrays are sorted deterministically."
         )
+
+
+# ── Frozen SRDF differential reference (Phase 4a-i, F3) ──────────────────
+#
+# TestOnResizeMatchesSrdfOverrides compares two live code paths at one
+# commit, and its precondition (the free function must NOT resize arrays)
+# fails by construction once 4a-ii lands. The reference therefore has to be
+# data: srdf_differential_manifest.tsv, captured from the OVERRIDE path while
+# it still runs. Both paths are asserted against it here; after 4a-ii only
+# the hook half can run, and the manifest is what it is checked against.
+
+SRDF_VALID_STATUS = {"correct", "refused"}
+# `status` is part of the comparison: a row flipping between data and a
+# refusal is a contract change, not noise.
+SRDF_COMPARE_KEYS = ["op", "dataset", "n", "sha256_16", "status"]
+# Datasets the override refuses on every transform. `oriented` is the P1
+# contract (owner ruling). `hg19` is CURRENT behaviour only: iter_region_row
+# drops the frame's ref, so the override refuses while the hook succeeds.
+# 4a-ii flips hg19 to success; that must land as a recorded decision.
+SRDF_REFUSED_DATASETS = {"oriented", "hg19"}
+SRDF_HOOK_DIVERGES = {"hg19"}
+
+
+def _srdf_manifest():
+    df = pd.read_csv(SRDF_MANIFEST, sep="\t")
+    df["ds"] = df["dataset"].str.split("/").str[0]
+    return df
+
+
+class TestSrdfManifestIntegrity:
+    """Structural guards on the frozen reference -- no real data needed.
+    They block the tracking being dropped silently by a regeneration."""
+
+    def test_parsable_with_status_column(self):
+        df = pd.read_csv(SRDF_MANIFEST, sep="\t")
+        assert list(df.columns) == ["op", "dataset", "n", "sha256_16", "status", "note"]
+        assert "status" in SRDF_COMPARE_KEYS
+
+    def test_status_values_are_from_allowed_set(self):
+        bad = set(_srdf_manifest()["status"]) - SRDF_VALID_STATUS
+        assert not bad, f"Unknown status values: {bad}"
+
+    def test_every_differential_transform_and_dataset_is_frozen(self):
+        cap = _load_capture_module()
+        df = _srdf_manifest()
+        have = set(zip(df["op"], df["ds"]))
+        want = {(f"srdf_{label}", ds)
+                for label, _, _ in cap.SRDF_OPS for ds in cap.SRDF_DATASETS}
+        assert want <= have, f"missing from the frozen reference: {sorted(want - have)}"
+        extra = {k for k in have if k[0].startswith("srdf_")} - want
+        assert not extra, f"frozen ops the differential no longer runs: {sorted(extra)}"
+
+    def test_refusals_are_recorded_as_refusals(self):
+        df = _srdf_manifest()
+        srdf = df[df["op"].str.startswith("srdf_")]
+        refused = srdf[srdf["status"] == "refused"]
+        assert set(refused["ds"]) == SRDF_REFUSED_DATASETS
+        # One refusal row per (op, dataset), never fragment rows.
+        assert (refused["n"] == 0).all()
+        assert (refused["dataset"].str.endswith("/refused")).all()
+        assert not (srdf["ds"].isin(SRDF_REFUSED_DATASETS)
+                    & (srdf["status"] != "refused")).any()
+        assert refused.groupby(["op", "ds"]).size().eq(1).all()
+
+    def test_no_pinned_broken_rows_remain(self):
+        """Same rule as the orientation manifest: a known-wrong row may not
+        be frozen as reference data."""
+        df = _srdf_manifest()
+        assert not df["status"].str.startswith("pinned_broken").any()
+
+    def test_field_list_matches_constructor(self):
+        """A field added to RegionFragmentArray.__init__ is not in any frozen
+        digest. This fails until the reference is re-captured, deliberately."""
+        df = _srdf_manifest()
+        row = df[df["op"] == "fields"]
+        assert len(row) == 1
+        assert row["note"].iloc[0].split(",") == _rfa_field_names()
+
+    def test_reference_is_not_vacuous(self):
+        df = _srdf_manifest()
+        data = df[df["op"].str.startswith("srdf_") & (df["status"] == "correct")]
+        per_op = data.groupby("op")["n"].sum()
+        assert len(per_op) == len(_load_capture_module().SRDF_OPS)
+        assert (per_op > 0).all(), per_op
+
+
+@pytest.mark.requires_real_data
+class TestSrdfFrozenReference:
+    """Both paths against the frozen reference. NEVER regenerate the manifest
+    to make a diff go away: a bioframe change once moved merge output by 592
+    real intervals and was written up as a deliberate fixture movement."""
+
+    @staticmethod
+    def _diff(got, want):
+        g = got[SRDF_COMPARE_KEYS].sort_values(SRDF_COMPARE_KEYS).reset_index(drop=True)
+        w = want[SRDF_COMPARE_KEYS].sort_values(SRDF_COMPARE_KEYS).reset_index(drop=True)
+        if g.equals(w):
+            return None
+        m = w.merge(g, on=["op", "dataset"], how="outer",
+                    suffixes=("_frozen", "_now"), indicator=True)
+        moved = m[(m["_merge"] != "both")
+                  | (m["sha256_16_frozen"] != m["sha256_16_now"])
+                  | (m["n_frozen"] != m["n_now"])
+                  | (m["status_frozen"] != m["status_now"])]
+        return moved.to_string(index=False, max_rows=60)
+
+    def _fail(self, path, diff):
+        pytest.fail(
+            f"The {path} path no longer matches the frozen SRDF reference "
+            f"({SRDF_MANIFEST.name}).\n"
+            "Do NOT regenerate to make this pass. Find out why it moved; "
+            "re-capture only for a movement you can explain and record.\n\n"
+            + diff
+        )
+
+    def test_override_path_matches_frozen_reference(self, request):
+        _require_real_data(request)
+        cap = _load_capture_module()
+        got = pd.concat([pd.DataFrame(cap.input_provenance()),
+                         cap.capture_srdf_differential("override")],
+                        ignore_index=True)
+        diff = self._diff(got, pd.read_csv(SRDF_MANIFEST, sep="\t"))
+        if diff is not None:
+            self._fail("override", diff)
+
+    def test_hook_path_matches_frozen_reference(self, request):
+        """What 4a-ii must reproduce. Equal everywhere except the pinned
+        hg19 divergence, which is asserted to diverge so it cannot be
+        resolved without someone noticing."""
+        _require_real_data(request)
+        cap = _load_capture_module()
+        got = cap.capture_srdf_differential("hook")
+        got["ds"] = got["dataset"].str.split("/").str[0]
+        want = _srdf_manifest()
+        want = want[want["op"] != "input"]
+
+        keep_g = ~got["ds"].isin(SRDF_HOOK_DIVERGES)
+        keep_w = ~want["ds"].isin(SRDF_HOOK_DIVERGES)
+        diff = self._diff(got[keep_g], want[keep_w])
+        if diff is not None:
+            self._fail("hook", diff)
+
+        # The pinned divergence: the reference refuses hg19, the hook
+        # returns data for every transform.
+        hg = got[~keep_g]
+        assert (want[~keep_w]["status"] == "refused").all()
+        assert len(hg) > 0 and (hg["status"] == "correct").all()
+        assert set(hg["op"]) == set(want[~keep_w]["op"])
+        assert hg["n"].sum() > 0
