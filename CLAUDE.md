@@ -20,11 +20,22 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   and `tests/` is `background_model`. **The default `make test` collects
   both** (`PYTEST_ARGS` is `test/ tests/ fragmentomics_tools/`), plus the
   `fragmentomics_tools/` doctests.
-  Last measured baselines, both PRE-DATING the 2026-10-09 merge of main into
-  the simulator branch, so re-measure: `test/ fragmentomics_tools/` alone gave
-  **2 failed / 398 passed / 3 skipped / 0 xfailed**, total 403 (2026-10-07, at
-  the autoflip-removal commit); the default target on the simulator branch gave
-  **2 failed / 1009 passed / 3 skipped** (2026-10-09, before the merge).
+  Baselines measured on `version_2` at `b7ed13b` (2026-11-12, immediately after
+  merging `main`), all three by running them:
+
+  | target | result |
+  |---|---|
+  | `make test` | **2 failed / 1307 passed / 3 skipped / 3 xfailed**, total **1315** (489 s) |
+  | `make test-realdata` | **70 passed** (168 s) |
+  | `make test-equivalence` | **42 passed** (216 s) |
+
+  `make test` exits **2** at this baseline because of the two missing-data
+  failures; that is expected, not a regression. The **3 xfailed** are
+  deliberate: they pin a bare `AssertionError` on the widening path which
+  `python -O` strips, so the marker is `xfail(raises=AssertionError,
+  strict=True)` and it reports differently in each of three states. Older
+  figures in this repo's history are not comparable — `make test` only began
+  collecting `tests/` in October, so anything below ~1000 predates that.
   **Reconcile the TOTAL first** when two measurements disagree: it is
   invariant under environment, so a matching total means you are looking at an
   environment difference while a differing total means tests went uncollected.
@@ -33,8 +44,6 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   in-package GRCh38 reference; the 3 skips are Region doctests needing the
   optional `fbio`. A few `self.log()`-without-Trainer warnings in `tests/`
   are expected and harmless.
-  **Every baseline above is STALE: `version_2` merged `main` on 2026-11-10
-  and nothing has been re-measured since. Measure your own.**
   **`test_formats.py` is PATH-sensitive and this has burned two agents.**
   It drives the `bedToBigBed`, `tabix` and `bedtools` *binaries*. Without them
   on `PATH` roughly 40 `test_formats.py` tests fail and none of it is a
