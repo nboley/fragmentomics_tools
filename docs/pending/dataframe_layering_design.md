@@ -35,6 +35,12 @@ would swamp it.
 `SampleAndRegionDataFrame` adds 16, `DataFrameBase` 9, `SampleDataFrame` 4,
 `FlDist` 4 — all re-measured 2026-09-26.
 
+> **Recount, 2026-11-20** (same `ast.parse` rule, at `bdea9c9`):
+> `RegionDataFrame` **41**, not the 44 quoted above; `SampleAndRegionDataFrame`
+> 16, `DataFrameBase` 8, `SampleDataFrame` 3, and `FlDist` 4, now in
+> `fldist.py`. The table above stays as the baseline the design was written
+> against.
+
 `region_lengths` is the one genuinely arguable placement. It is counted under
 geometry, and it has to be: every other bucket is exactly accounted for
 without it (plumbing is `_required_columns`, `__and__`, `concat`,
@@ -140,9 +146,10 @@ needed regardless. The shared-handle close hazard stays documented on
 `center_on_summit`, which already takes it. Verified against pandas 3.0.6:
 `inplace` is not deprecated and emits no warning; Copy-on-Write is permanently
 enabled, so it is an API convenience, not a performance one. The only safe
-implementation is the one already used at `dataframe.py:700` —
-`rdf = self if inplace else self.copy()` — not `return self.join(...)`, which
-always produces a new object regardless of the flag.
+implementation is the one `center_on_summit` already uses — now
+`geometry.py:64`, `rdf = rdf if inplace else rdf.copy()`, since Phase 3 moved
+it out of `dataframe.py` — not `return self.join(...)`, which always produces
+a new object regardless of the flag.
 
 ## Annotation: composition, not a value protocol
 
@@ -203,6 +210,16 @@ The intended direction is the opposite: **consolidate joblib onto
 `parallel_apply`**, leaving one map. Scope TBD — it touches the fork-safety
 rules, so it is not free.
 
+> **The call-site list above is stale, reconciled 2026-11-20.** None of the
+> four named methods still exists: the interval-API work removed them with the
+> algebra and fragment-coverage buckets. `dataframe.py` still runs
+> `from joblib import delayed, Parallel` at line 22 but calls neither. The
+> only live `joblib.Parallel` call in the package is
+> `public_data_resources/chromhmm.py:233`. The owner's ruling on the
+> consolidation stands, recorded in `HANDOFF_NEXT.md`: collapse the two helpers
+> and keep `fork`. Its scope needs re-measuring against the code as it is now.
+> That is open and is the owner's call.
+
 **What is actually missing is a reduction helper, not a map.** `get_pfm`
 hand-rolls the reduce: it requires uniform region lengths, then stacks
 per-region arrays and aggregates along the region axis. That pattern — stack
@@ -221,15 +238,24 @@ three existing implementations are genuinely different problems:
 | Case | Where | Pattern |
 |---|---|---|
 | sequence / one-hot | `region.py` — `one_hot[::-1, ::-1].T` | caller-decided flag, applied on output |
-| fragment arrays | `from_fragments_h5` sets `is_flipped` | applied at **construction**, not query |
-| correction | `correction.py` asserts `not rfa.is_flipped` | **refuses** oriented input; consumer orients afterwards |
+| fragment arrays | `reverse_strand()` / `make_data_direction_match_strand()`; `from_fragments_h5` **never** flips | applied by the **consumer**, after the query |
+| correction | `background_model/band_model/correction.py` asserts `not rfa.is_flipped` | **refuses** oriented input; consumer orients afterwards |
+
+> **Fragment-array row SUPERSEDED, 2026-10-07.** It read "`from_fragments_h5`
+> sets `is_flipped` — applied at **construction**, not query". Construction-time
+> autoflip was removed on `main` that day (`7c8eb55`, released in v1.5.0).
+> `from_fragments_h5` now returns forward genomic order with `is_flipped=False`
+> whatever `region.strand` is. Its docstring records the history. Fragment
+> arrays therefore follow the same pattern as correction expects: the data
+> stays unoriented until a consumer orients it.
 
 The third cannot be expressed as "reverse the output." Correction operates in
 the forward genomic frame by design and requires the caller to query
 strandless, correct, then orient at the aggregation layer. A framework that
 auto-flipped for minus-strand regions would feed correction exactly the input
-it refuses. CLAUDE.md records that getting this wrong silently destroys strand
-asymmetry.
+it refuses: `apply_fragment_weights` asserts
+`region.strand in {None, ".", "+"}` (`correction.py:188`) and
+`not rfa.is_flipped` (`:197`). CLAUDE.md's Known traps record the rule.
 
 Under composition this stops needing a framework mechanism at all: each source
 orients its own output, and correction simply does not. What the library owes
@@ -286,9 +312,80 @@ with a useful message, rather than silently producing wrong data. A
 `shrink_only` declaration plus a clear error is enough; nothing richer is
 needed.
 
+> **OPEN: `shrink_only` alone cannot express the refusals. Reconciled
+> 2026-11-20. This gates Phase 4a-ii.** The annotation's boolean says *"I
+> cannot widen"*. It cannot say whether a **given call** widens. That is a
+> property of the operation and often of the data. The overrides encode
+> **four** refusal shapes:
+>
+> | Method | Refuses when (arrays attached) |
+> |---|---|
+> | `expand_regions` | always |
+> | `resize_regions(new_size)` | `(self.region_lengths < new_size).any()`, which is **data-dependent** |
+> | `bin_regions_into_windows(mode=)` | `mode not in ("exact", "valid")` |
+> | `truncate_regions` / `_resize_region_boundaries` | **never**: no refusal exists, and they rely on their callers |
+>
+> The three geometry cases become one predicate if widening means *"does any
+> output row request coordinates outside its input row's span?"* rather than
+> *"is the new length greater?"*. In `geometry.bin_regions_into_windows`,
+> `mode="full"` rounds the region up to `stride * ceil(length / stride)`, so it
+> can grow. `"valid"` keeps every window inside the region, centred by
+> `offset`. `"exact"` leaves the region itself unchanged. All of these are
+> computable on the OLD frame, which rule 2 below requires.
+>
+> **The mode check is not equivalent to that predicate, and the gap is a live
+> defect (found 2026-11-20).** Each window's stop is extended by
+> `window_size - stride`. With `mode="exact"` and `stride < window_size`, the
+> last windows therefore overhang the region's stop. Measured on a 1000-bp
+> region with `window_size=200, stride=100`: the override accepts `"exact"`,
+> and `subset_by_region` then fails on its bare `assert right_amt >= 0`. Under
+> `python -O` the assert is stripped. The override then returns a row at
+> `1900-2100` whose array covers `1900-2000`, with no error. The frozen
+> reference does not exercise this: its only `exact` transform is
+> `bin_256_exact`, where `stride == window_size`. The span predicate would
+> refuse this case. The mode check does not. The reverse also holds: `"full"`
+> does not widen when the length is already a multiple of `stride` and
+> `stride == window_size`, so the mode check also refuses some calls that are
+> safe.
+>
+> The hook's own widening refusal is the same bare assert. A widening
+> `on_resize` raises `AssertionError`, and under `-O` it silently returns the
+> array unchanged. `test_widening_is_refused` pins this as a strict
+> `xfail(raises=AssertionError)`, which expects a `ValueError` once one exists.
+> So the up-front check in rule 2 is the only refusal that survives `-O`.
+>
+> **Recommendation, not a decision:** keep `shrink_only` a plain
+> `ClassVar[bool]`. Have layer 2 compute one `widens` flag per operation and
+> feed it to one shared check. Those predicates are *geometry* facts, which
+> layer 2 may know. What layer 2 must not know is what a fragment array is.
+> **The name `shrink_only` is itself under review**, and alternatives are
+> being considered. The owner owes the ruling. Operational detail is in
+> `HANDOFF_NEXT.md`, "Phase 4 decisions".
+
 Call sites for the hook are the four methods SRDF currently overrides:
 `expand_regions`, `resize_regions`, `_resize_region_boundaries`,
 `bin_regions_into_windows`.
+
+> **The list above is INCOMPLETE. Reconciled 2026-11-20.**
+>
+> - **`truncate_regions` is a fifth entry point.** It has no SRDF override. It
+>   reaches the coupling through the polymorphic `_resize_region_boundaries`.
+> - **Two methods move coordinates and have no SRDF override at all:**
+>   `center_on_summit` (`geometry.py:58`, delegated from `dataframe.py:554`),
+>   and the re-centring at the end of `center_regions_on_tf_motif`
+>   (`dataframe.py:684-687`), which also rewrites `strand`. Attached arrays
+>   stay at their old extent with no error. Measured on a synthetic SRDF: a
+>   row at `1000-2000` with `summit=1700` moved to `1200-2200`, and its array
+>   stayed at `1000-2000`. "Still
+>   open" below defers where the motif method goes. It does not cover this
+>   hazard, and `center_on_summit` is not named anywhere else in this
+>   document. **The owner has not ruled on what 4a-ii does with either.**
+> - **The coupling arrives by two routes, not one.** `expand_regions` and
+>   `truncate_regions` reach it through `self._resize_region_boundaries`, so
+>   the SRDF override of that method does the subsetting. `resize_regions` and
+>   `bin_regions_into_windows` subset in their own overrides, because the
+>   geometry free functions never call back into a method. 4a-ii has to
+>   replace both routes.
 
 **The API — DECIDED.** A runtime-checkable `Protocol`, not an ABC and not a
 registry. Annotations are plain objects stored in a column; a `Protocol` lets
@@ -319,7 +416,8 @@ Four rules govern how layer 2 applies it:
 2. **Refusal happens up front, not per row.** Before transforming anything,
    layer 2 compares the requested transform against each annotation's
    `shrink_only`. If any annotation declares `shrink_only` and the transform
-   can widen, it raises immediately, naming the column and the method. This
+   can widen, it raises immediately, naming the column and the method. (What
+   "can widen" means per call is open; see the `shrink_only` note above.) This
    matches today's behaviour — `expand_regions` on an SRDF with fragments
    raises before doing work — and it matters because a per-row check would
    leave the frame half-transformed when row 5000 refuses.
@@ -337,6 +435,19 @@ Four rules govern how layer 2 applies it:
 evaluated without instantiating or touching data. `RegionFragmentArray` sets
 it `True`; a future per-base score track that can pad with zeros would set it
 `False` and need no other change.
+
+> **The protocol EXISTS; nothing applies it yet. Reconciled 2026-11-20.**
+> Phase 4a-i (`91f5c32`) added `fragmentomics_tools/annotation.py`, which
+> imports nothing beyond `typing`. `RegionFragmentArray` satisfies the protocol
+> structurally, with `shrink_only = True` and `on_resize` delegating to
+> `subset_by_region`. Two details differ from the sketch above. `on_resize`
+> **may return `self`** when nothing changes, so callers must not rely on a
+> distinct object. Its stated preconditions are that the new region lies
+> inside the old one and that strand and `ref` match. Because the protocol has
+> a non-method member, `issubclass` raises `TypeError`, so discovery (rule 1)
+> must use `isinstance` on values. `on_resize` also **refuses an array with
+> `is_flipped=True`** (P1, under Phase 4 below). The four SRDF overrides are
+> still the code that runs.
 
 **`lift_over` is a third category.** SRDF now **refuses** to lift a frame with
 fragment arrays attached. Before that guard, the base implementation made no
@@ -454,7 +565,9 @@ is a genuinely different shape from SRDF. Not restructured on this pass.
 of this work. It touches the fork-safety rules just landed (main-thread
 guard, tqdm monitor handling), and joblib's loky backend spawns where
 `parallel_apply` forks — so each of the four call sites changes semantics,
-not just syntax. It is not a precondition for anything here.
+not just syntax. It is not a precondition for anything here. (2026-11-20:
+those four call sites no longer exist; see the note under "No new map
+helper".)
 
 ## Phasing — DECIDED
 
@@ -551,6 +664,10 @@ only because every other bucket is exactly accounted for without it.
 
 ### Phase 4 — annotation protocol
 
+> **Status, 2026-11-20:** split into 4a-i (done), 4a-ii (gate shut) and 4b
+> (deferred). See the table below. The live operational record is
+> `HANDOFF_NEXT.md`, "Phase 4 decisions".
+
 Sources, and `on_resize` with `shrink_only`. The protocol itself is specified
 above under "Annotation: composition, not a value protocol" and
 "`SampleAndRegionDataFrame` — the hardest problem"; this phase implements that
@@ -564,6 +681,55 @@ specification rather than adding to it.
 > designed, liftover stays restricted to `RegionDataFrame` and the SRDF
 > refusal is the documented contract.
 
+> **PHASE 4 CUT INTO THREE, owner decision 2026-10-08.** Recorded here
+> 2026-11-20. Until then it was recorded only in `HANDOFF_NEXT.md`, which
+> remains the operational record.
+>
+> | Piece | Content | State |
+> |---|---|---|
+> | **4b** | Annotation-source helpers: `attach_columns`, `attach_prefixed`, the `get_pfm` stack-reduce, the shared orientation implementations | **DEFERRED.** Nothing in 4a needs it. It is a candidate to go with the `joblib` consolidation, which has the same "collapse duplicated plumbing" shape |
+> | **4a-i** | Define `PositionalAnnotation`. `RegionFragmentArray` satisfies it. **The four SRDF overrides stay in place and stay the code that runs** | **DONE**: `91f5c32`, `83094df`, `fa1a5e3`, `8ca9232`, `ad8d6f3` |
+> | **4a-ii** | Flip layer 2 to discovery, up-front refusal and the per-row hook. **Delete the four overrides** | **GATE SHUT** on the `shrink_only` question under "`SampleAndRegionDataFrame` — the hardest problem" |
+>
+> **Why 4a splits there. The reason is not diff size.** 4a-i is the only
+> window in which a *differential* test can exist. While the overrides still
+> run, they are the reference implementation, and 4a-ii deletes them. The
+> precedent is measured, in the Phase 3 note above. Phase 3's whole 448-line
+> extraction was reverted with all tests kept, and **all 612 pre-existing tests
+> still passed**, because the suite exercises the method API that both trees
+> satisfy identically. Suite parity is not evidence that a refactor of this
+> shape preserves behaviour.
+>
+> **The reference is frozen as DATA, because the code reference will not
+> survive** (`ad8d6f3`). `test/fixtures/srdf_differential_manifest.tsv` has
+> **919 rows**: input provenance, a field-list row, 900 per-row data rows for
+> 8 transforms × 5 datasets (`plain`, `weighted`, `reindexed`, `oriented`,
+> `hg19`), and 16 refusal rows. It was captured from the **override** path.
+> Each digest covers **every** `RegionFragmentArray.__init__` field except the
+> `validate_data` switch, plus `_default_fields` and the dense pileup. The
+> field list comes from `inspect.signature`; nobody keeps it by hand. Both
+> paths are asserted against the manifest (`TestSrdfFrozenReference`). `status`
+> is a comparison key. `TestSrdfManifestIntegrity` holds 7 structural guards.
+> One of them fails when a constructor field is added and nobody has
+> re-captured the reference on purpose.
+>
+> The data had to replace the live differential
+> (`TestOnResizeMatchesSrdfOverrides`), which cannot outlive 4a-ii. Its
+> opening `assert any(stale)` requires the layer-2 free function *not* to
+> resize the arrays, and 4a-ii makes that false by construction. The frozen
+> reference was verified to discriminate at 1e-6: a relative weight
+> perturbation of `1.000001` fails the hook assertion while the override path
+> still matches. `orientation_manifest.tsv` could not serve as the fallback.
+> It covers two of the eight transforms, `resize_1024` and `bin_512_valid`
+> (the first also on a reindexed frame). Its SRDF rows use `rfa_digest`, which
+> hashes no weights, gc or methyl.
+>
+> **Why the field list is derived:** a hand-kept list caused a real gap. The
+> first differential's list omitted `gc` and all four methyl arrays, and three
+> independent mutants on those fields passed it 24/24. Deriving the list from the signature killed all three. This
+> is the same field-by-field drift that produced the autoflip defects (below),
+> this time inside a test.
+
 **Build fragment arrays first.** They are the only existing annotation that
 already needs `on_resize` — the four SRDF geometry overrides exist precisely
 because resizing a region must resize its attached fragment data. Every other
@@ -572,11 +738,23 @@ produces new geometry, so none of them exercises the hook. Migrating
 `RegionFragmentArray` to `PositionalAnnotation` is the real test of whether the
 protocol works.
 
-**This phase carries the project's most expensive trap.**
-`from_fragments_h5` reverses coordinates and swaps strands for minus-strand
-regions, the correction applier deliberately *refuses* flipped input, and
-getting the ordering wrong silently destroys strand asymmetry rather than
-failing.
+**This phase carries the project's most expensive trap, which is
+orientation.** The current contract, reconciled 2026-11-20:
+
+- `from_fragments_h5` **never flips**. It always returns forward genomic order
+  with `is_flipped=False`, whatever `region.strand` is.
+- Orientation belongs to the consumer, through `reverse_strand()` or
+  `make_data_direction_match_strand()`. `reverse_strand()` is the single
+  implementation. It reverses `weights`, gc and the methyl arrays, and it both
+  swaps and reorders `fragment_strands`. `RegionFragmentArray`'s override also
+  flips `region.strand`. It leaves `region`'s coordinates genomic, so on a
+  flipped array local index 0 is the genomic *right* edge.
+- Correction refuses oriented input on purpose (see "Orientation: three
+  patterns, not one").
+- Subsetting refuses oriented input too (P1, below). **Subset first, orient
+  afterwards**, never the reverse.
+
+There are **no unfixed orientation defects** in `from_fragments_h5`.
 
 **The real-data baseline this phase asked for now EXISTS, and it was built
 before Phase 3 rather than Phase 4.** Reconciled 2026-10-07.
@@ -589,46 +767,92 @@ before Phase 3 rather than Phase 4.** Reconciled 2026-10-07.
 - It pins per-region loading under `+`/`-`/`.`, dense pileups, strand
   symmetry, the **SRDF resize and bin coupling** — the four methods this phase
   replaces with `on_resize` — a non-default index, and cross-process
-  determinism.
+  determinism. (2026-11-20: in fact it covers only `resize_regions(1024)` and
+  `bin_regions_into_windows(512, "valid")` of that coupling, digested without
+  weights, gc or methyl. That gap is why the frozen SRDF reference above
+  exists.)
 - Moved earlier than this document specified, deliberately: **Phase 3 moves
   the same four methods SRDF overrides**, so the coupling is disturbed by
   Phase 3 and rewritten by Phase 4. One baseline covers both.
 
-**It immediately found two defects in the code this phase will rewrite.
-Read these before touching `from_fragments_h5`.** Both are in
-`fragment_array/fragment_array.py`, both pre-existing, both verified by
-execution, and both **unfixed pending owner approval** because fixing them
-changes computed results. Full detail is in CLAUDE.md's Known traps.
+**The baseline found two defects in `from_fragments_h5`'s minus-strand block.
+Removing the block deleted both.** That block flipped data at construction.
+`fragment_strands` was neither reordered nor swapped: the `[::-1]` was
+missing, and `_switch_plus_with_minus_and_minus_with_plus` compared `str`
+literals against the `|S1` bytes the h5 returns. `weights` were never reversed
+at all. The two defects had one root cause, and the lesson bears on the rest
+of this phase. **The block hand-duplicated `reverse_strand()`, and the copy
+drifted field by field.** That is CLAUDE.md's first rule, inside the library:
+two implementations of one rule drift, and the divergence fails silently. The
+fix was to delete the duplicate, not to patch it. 4b's "shared orientation
+implementations" exist to keep it deleted.
 
-1. The minus-strand block leaves `fragment_strands` **neither swapped nor
-   reordered** — the `[::-1]` is missing, *and*
-   `_switch_plus_with_minus_and_minus_with_plus` compares string literals
-   against the `|S1` bytes the h5 returns, so the swap matches nothing. Only
-   that one call site is affected; `__init__` normalises to `"U1"`, so
-   `reverse_strand()` and `analysis/strand_bias.py` are fine.
-2. The same block **never reverses `weights`**. It bites only when
-   `generate_weights_callback` is supplied, but per-fragment weights are the
-   correction pathway and `SparseIntVector` preserves fractional weights, so it
-   corrupts corrected pileups rather than raising.
+> **SUPERSEDED, 2026-10-07. Marker added 2026-11-20. Do not act on the claims
+> this replaces.** The earlier text of this section said four things:
+>
+> 1. `from_fragments_h5` reverses coordinates and swaps strands for
+>    minus-strand regions.
+> 2. The two defects above were **"unfixed pending owner approval"**.
+> 3. Consolidating the block onto `reverse_strand()` was owner-gated and "not
+>    part of this phase's agreed scope".
+> 4. `orientation_manifest.tsv` carried `pinned_broken:<which>` rows, guarded
+>    by `test_pinned_broken_rows_exist`, and both defects were `strict=True`
+>    xfails.
+>
+> None of it is true now. Construction-time autoflip was **removed entirely**
+> on `main` (`7c8eb55`, 2026-10-07) and released in **v1.5.0**. That deleted
+> both defects and the duplicate, so the consolidation in (3) is moot. The
+> manifest is 232 of 232 rows `status=correct`, and its allowed-status set is
+> `{"correct"}`. The guard is the inverse of the name in (4):
+> `test_no_pinned_broken_rows_remain` asserts that none remain. No orientation
+> xfails remain. The only strict xfail in this area is the widening test
+> under "the hardest problem". This document's own 2026-10-07 reconciliation
+> (`308f84d`) already contained the removal and did not update this text.
+> In November an implementation agent was briefed from it and told to treat
+> the two defects as unfixed constraints.
 
-**Both share one root cause, and it bears directly on how this phase should be
-built: the minus-strand block hand-duplicates `reverse_strand()`, and the copy
-drifted field by field** — strands lost their reversal, weights were never
-added, methyl and gc kept theirs. The `TODO` at that block says "move this into
-reverse strand". Constructing strandless and then calling `reverse_strand()`
-deletes the duplicate and makes this defect class unreachable. That is
-CLAUDE.md's first rule — two implementations of one rule drift, and the
-divergence fails silently — appearing inside the library rather than in a
-caller. The consolidation is owner-gated and **not** part of this phase's
-agreed scope; do not assume it has happened.
+**Do not regenerate a manifest to make a diff go away.** The `status` column
+stays in the comparison keys of both manifests, so a row cannot be quietly
+relabelled. Regenerating to clear a diff is exactly how a 592-interval `merge`
+regression was once recorded as a deliberate fixture movement in this very
+document.
 
-**The manifest marks defects as defects.** A `status` column carries
-`correct` or `pinned_broken:<which>`, it is part of the comparison keys, and
-`test_pinned_broken_rows_exist` blocks silently dropping the tracking. Both
-defects are also `strict=True` xfails, so a fix flips them loudly. **Do not
-regenerate the manifest to make a diff go away** — that is exactly how a
-592-interval `merge` regression was once recorded as a deliberate fixture
-movement in this very document.
+**P1 — `subset_by_region` refuses flipped input. Closed by owner ruling,
+2026-11-12** (`fa1a5e3`). `subset_by_region` computed its trims in **genomic**
+coordinates off `self.region`. It handed them to `truncate`, which applies
+them in the array's **local data-order** frame. The two frames coincide only
+while `is_flipped=False`. `reverse_strand` sets `starts_0 = length - stops_0`
+and flips the flag, but leaves `self.region` genomic. So on a flipped array,
+local index 0 is the genomic right edge, and the trims land on the wrong ends.
+The method never read `self.is_flipped`; that was the whole defect. Measured on
+real data: region `1100-3011` returned **6 fragments from the wrong side**
+where 5 is correct, with a different `dense_array`. It was silent through
+every SRDF override.
+
+Ruling: **refuse, do not convert.** `truncate` is correct in its own frame and
+is shared by `left_resize`, `right_resize` and `jitter`. The bug was the
+caller's assumption about the frame. A trace found no live caller that
+legitimately subsets a flipped array. The guard is the first statement of
+`subset_by_region`. It **raises `ValueError`; it does not assert**, so
+`python -O` cannot strip it. `on_resize` inherits it, so 4a-ii inherits it
+too. Both paths refuse the `oriented` dataset in the frozen reference.
+
+**OPEN: a behaviour change 4a-ii will make unless someone decides otherwise.**
+On a frame built with `ref="hg19"`, the **override raises** `ValueError` and
+the **hook succeeds**. The hook's output matches the hg38 override in every
+field except `region.ref`. The cause is in how the two paths read rows. The
+overrides use `iter_region_row` (`dataframe.py:1047`), which builds
+`Region(row.contig, row.start, row.stop)` with **no ref and no strand**, so it
+takes `Region`'s default `ref="hg38"`. `Region.intersect` then refuses the
+hg19 array. The hook path uses `iter_regions` (`dataframe.py:900`), which
+passes `ref=self.ref` and the row's strand, so the refs match. **`hg19` is a
+supported reference**: `CONTIG_LENGTHS` has both `hg19` and `hg38`. So the
+override's refusal is an accident of the default-ref fallback, not a designed
+guard. Deleting the override turns a refusal into a success on a path that
+nothing has ever validated. It is pinned as a divergence in
+`test_non_hg38_paths_diverge` and in the frozen reference, so it cannot happen
+silently. **Whether the success is wanted is undecided. The owner owes that
+call before 4a-ii lands.**
 
 `center_regions_on_tf_motif` is **not** in this phase — see "Still open".
 
@@ -647,6 +871,14 @@ Candidates: its own module outside the layer stack, invoked explicitly; or a
 "region transform" concept distinct from the annotation protocol. Deferring
 the choice is safe — nothing in Phases 0-3 touches it — but Phase 4 should not
 try to force it into `on_resize`.
+
+> **Deferring its placement is safe. Its interaction with attached arrays is
+> not. Reconciled 2026-11-20.** On an SRDF, the method's re-centring
+> (`dataframe.py:684-687`) rewrites `start`, `stop` and `strand`, and no
+> override stops it. Attached fragment arrays are left at their old extent
+> with no error. `center_on_summit` has the same hazard. See the call-site
+> note under "the hardest problem". Whether 4a-ii refuses on both when a
+> positional annotation is present is **open, and the owner has not ruled**.
 
 ## Not in scope
 
