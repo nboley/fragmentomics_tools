@@ -48,12 +48,15 @@ there. Other live worktrees: `background-model-work`, `cut-site-model`,
 
 ## Baselines — measure your own, do not quote these
 
+Measured at `b7ed13b` (2026-11-12). **`make test` now collects `tests/` too**
+(`PYTEST_ARGS` is `test/ tests/ fragmentomics_tools/`), so any figure below
+~1000 in this repo's history predates that and is not comparable.
+
 ```
-make test                            2 failed / 616 passed / 3 skipped
-make test PYTEST_ARGS="tests/ -q"    494 passed          <- NOT covered by `make test`
+make test                            2 failed / 1307 passed / 3 skipped / 3 xfailed   (total 1315)
+make test-realdata                   70 passed
 make test-equivalence                42 passed
-make test-realdata                   10 passed
-import fragmentomics_tools.dataframe 1633 modules (total)
+import fragmentomics_tools.dataframe 1679 modules (total)
 ```
 
 The 2 failures are a known missing-data pair (`test_slice_encode_big_wig`
@@ -126,11 +129,27 @@ not the three the design implies:
 | `bin_regions_into_windows(mode=)` | `mode not in ("exact","valid")` |
 | `truncate_regions` / `_resize_region_boundaries` | **never — no refusal exists**, they rely on callers |
 
-All three geometry cases collapse into one predicate if widening is defined as
-*"does any output row request coordinates outside its input row's span?"* rather
-than *"is the new length greater?"*. Evidence in `geometry.py:332-363`:
-`mode="full"` rounds the region **up** so it grows; `"valid"` keeps extent ≤
-length centred by `offset`; `"exact"` returns the region unchanged. All are
+Define widening as *"does any output row request coordinates outside its input
+row's span?"* rather than *"is the new length greater?"*. `mode="full"` rounds
+the region **up** so it grows; `"valid"` shrinks the region so the window
+overhang is absorbed; `"exact"` returns the region unchanged.
+
+**The span predicate is STRICTLY BETTER than the current mode checks, not
+merely equivalent — and that is a live defect, found 2026-11-20.** With
+`mode="exact"` and `stride < window_size`, the windows overhang the parent
+region: `bin_regions_into_windows` adds `window_size - stride` to every window
+stop (`geometry.py:383`) and `exact` leaves no headroom to absorb it. Measured
+on a parent `chr1:1000-2000` with `window_size=200, stride=100`: the last
+window is **1900-2100**, overhanging by **100 bp**; `valid` with the same
+parameters overhangs by 0. The SRDF override **allows** `exact`, so an
+annotated frame then asks `subset_by_region` for a region past the array's end
+and hits its bare `assert` — an `AssertionError`, or a silently short array
+under `python -O`. The frozen reference does not catch it because
+`bin_256_exact` uses `stride == window_size`.
+
+So the mode check is wrong in **both** directions: it admits this unsafe call,
+and it refuses safe ones (`"full"` does not grow when the length is already a
+multiple of `stride`). The span predicate gets both right. All three remain
 computable on the OLD frame, which is what the design's rule 2 requires.
 
 **Recommended (not yet ruled on):** keep `shrink_only` a plain `ClassVar[bool]`,
@@ -239,10 +258,12 @@ intentional.
   `PYTHONPATH` on `sys.path` and the import silently resolves to a checkout 59
   commits behind with no `intervals.py`. `make test` is unaffected, which is
   why this is easy to miss.
-- **`make test` does NOT cover `tests/`.** `PYTEST_ARGS` is
-  `test/ fragmentomics_tools/`, so any change under `fragment_array/` needs an
-  explicit `PYTEST_ARGS="tests/ -q"` run or a `background_model` regression
-  ships unseen.
+- **`make test` DOES cover `tests/` now** — `PYTEST_ARGS` is
+  `test/ tests/ fragmentomics_tools/` (`Makefile:66`), so no separate run is
+  needed. This reversed in October; the old instruction to run
+  `PYTEST_ARGS="tests/ -q"` separately is obsolete. `make test-realdata` and
+  `make test-equivalence` are still separate targets and are **not** in
+  `make test`.
 - **Repo-wide greps must exclude `.claude/worktrees/`** (copies inflate counts
   ~3x; that produced five wrong findings). **The inverse also bites:** that
   exclusion also hides the worktree you are working in, so root self-greps at
