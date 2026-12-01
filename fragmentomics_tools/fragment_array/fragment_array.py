@@ -1457,14 +1457,27 @@ class RegionFragmentArray(FragmentArray):
         new_region = self.region.intersect(subregion)
         if new_region is None:
             raise ValueError(
-                "sub_region ({sub_region{) must be a subregion of self.region ({self.region}) to take the subset (ensure that strands match)"
+                f"subregion ({subregion}) must be a subregion of self.region "
+                f"({self.region}) to take the subset (ensure that strands match)"
             )
 
+        # Refuse a subregion that widens past either edge; never clamp.
+        # A raise, not an assert, so `python -O` cannot strip it.
         left_amt = subregion.start - self.region.start
-        assert left_amt >= 0 and left_amt < self.region.length
+        if not (0 <= left_amt < self.region.length):
+            raise ValueError(
+                f"subset_by_region: left trim {left_amt} is outside "
+                f"[0, {self.region.length}); subregion ({subregion}) must lie "
+                f"within self.region ({self.region})"
+            )
 
         right_amt = self.region.stop - subregion.stop
-        assert right_amt >= 0 and right_amt < self.region.length
+        if not (0 <= right_amt < self.region.length):
+            raise ValueError(
+                f"subset_by_region: right trim {right_amt} is outside "
+                f"[0, {self.region.length}); subregion ({subregion}) must lie "
+                f"within self.region ({self.region})"
+            )
 
         return self.truncate(left_amt=left_amt, right_amt=right_amt)
 

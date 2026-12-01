@@ -149,31 +149,52 @@ class TestOnResize:
         out = _rfa().on_resize(Region("chr1", 1025, 1075, ref="hg38"))
         assert isinstance(out, PositionalAnnotation)
 
-    @pytest.mark.parametrize("bounds", [(990, 1100), (1000, 1110), (990, 1110)])
-    @pytest.mark.xfail(
-        raises=AssertionError, strict=True,
-        reason="widening surfaces as subset_by_region's bare assert, not ValueError",
-    )
-    def test_widening_is_refused(self, bounds):
-        """shrink_only=True: widening cannot be served from memory.
-
-        The intended contract is a ValueError. Today the refusal is a bare
-        `assert` in `subset_by_region`, which `python -O` strips: widening
-        then SILENTLY returns the unchanged array (1000-1100 for a 990-1100
-        request). Pinning `AssertionError` as passing would bless that, so
-        this is a strict xfail restricted to `AssertionError`:
-          - today: AssertionError -> XFAIL;
-          - under -O: no exception -> pytest's DID-NOT-RAISE is not an
-            AssertionError -> real FAILURE, surfacing the hazard;
-          - once a ValueError is raised: XPASS -> strict failure, so the
-            marker must be removed.
-        """
-        with pytest.raises(ValueError):
-            _rfa().on_resize(Region("chr1", *bounds, ref="hg38"))
+    @pytest.mark.parametrize("bounds,match", [
+        ((990, 1100), "left trim -10"),
+        ((1000, 1110), "right trim -10"),
+        ((990, 1110), "left trim -10"),
+    ])
+    def test_widening_is_refused(self, bounds, match):
+        """shrink_only=True: widening cannot be served from memory, so it is
+        a ValueError naming the offending trim, never a clamp."""
+        rfa = _rfa()
+        before = _fields(rfa)
+        with pytest.raises(ValueError, match=match):
+            rfa.on_resize(Region("chr1", *bounds, ref="hg38"))
+        assert _fields(rfa) == before
 
     def test_disjoint_region_is_refused(self):
-        with pytest.raises(ValueError):
+        with pytest.raises(ValueError) as e:
             _rfa().on_resize(Region("chr1", 2000, 2100, ref="hg38"))
+        # The message interpolates both regions rather than printing braces.
+        msg = str(e.value)
+        assert "2000" in msg and "2100" in msg
+        assert "1000" in msg and "1100" in msg
+        assert "{" not in msg
+
+    def test_widening_refusal_survives_python_O(self):
+        # Under -O a bare assert vanished and 990-1100 returned the
+        # unchanged 1000-1100 array.
+        code = (
+            "import numpy as np\n"
+            "from fragmentomics_tools.fragment_array.fragment_array import RegionFragmentArray\n"
+            "from fragmentomics_tools.region import Region\n"
+            "r = RegionFragmentArray(np.array([0, 60]), np.array([30, 99]),\n"
+            "    Region('chr1', 1000, 1100, ref='hg38'), max_frag_len=100)\n"
+            "for b in [(990, 1100), (1000, 1110)]:\n"
+            "    try:\n"
+            "        r.subset_by_region(Region('chr1', *b, ref='hg38'))\n"
+            "    except ValueError as e:\n"
+            "        print('REFUSED', 'trim -10' in str(e))\n"
+            "    else:\n"
+            "        print('RETURNED')\n"
+        )
+        r = subprocess.run(
+            [sys.executable, "-O", "-c", code], cwd=REPO,
+            capture_output=True, text=True, timeout=120,
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.split("\n")[:2] == ["REFUSED True", "REFUSED True"]
 
 
 class TestFlippedInputIsRefused:
