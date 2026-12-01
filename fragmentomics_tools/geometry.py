@@ -371,9 +371,16 @@ def bin_regions_into_windows(
     ):
         region = Region(row.contig, row.start, row.stop)
         region = _resize(region)
+        # Each window is widened by `window_size - stride` below, so in
+        # 'exact' mode the last `window_size // stride - 1` starts would
+        # overhang the region; stop early so n = (L - W) / S + 1. 'valid'
+        # already pre-shrinks to n * stride and must not be corrected again.
+        stop = region.stop
+        if mode == "exact":
+            stop -= window_size - stride
         all_windows.extend(
             (row.name, x[0], x[1])
-            for x in windowed_range(region.start, region.stop, stride)
+            for x in windowed_range(region.start, stop, stride)
         )
 
     window_df = pd.DataFrame(

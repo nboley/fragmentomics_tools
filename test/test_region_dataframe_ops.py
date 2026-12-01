@@ -421,6 +421,30 @@ class TestBinRegionsIntoWindows:
         got = [(int(a), int(b)) for a, b in zip(result["start"], result["stop"])]
         assert got == expected
 
+    # The pre-fix implementation emitted L / S windows, an excess of exactly
+    # W / S - 1, each overhanging the region by up to W - S.
+    @pytest.mark.parametrize("window_size,stride", [
+        (200, 100), (400, 100), (500, 100), (400, 200), (800, 200), (1000, 1000),
+        (100, 100),
+    ])
+    def test_exact_mode_count_and_fit(self, window_size, stride):
+        start, stop = 1000, 2000
+        L = stop - start
+        rdf = RegionDataFrame(
+            pd.DataFrame({"contig": ["chr1"], "start": [start], "stop": [stop]}),
+            ref="hg38",
+        )
+        result = rdf.bin_regions_into_windows(
+            window_size=window_size, mode="exact", stride=stride,
+        )
+        n = (L - window_size) // stride + 1
+        assert len(result) == n
+        assert L // stride - len(result) == window_size // stride - 1
+        assert ((result["stop"] - result["start"]) == window_size).all()
+        assert result["start"].min() == start
+        assert result["stop"].max() == stop
+        assert list(result["start"]) == [start + i * stride for i in range(n)]
+
 
 def _make_srdf_with_fragments(start=1000, stop=2000):
     """Build a synthetic SRDF with a real RegionFragmentArray attached."""
