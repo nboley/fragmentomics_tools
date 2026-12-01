@@ -445,6 +445,39 @@ class TestBinRegionsIntoWindows:
         assert result["stop"].max() == stop
         assert list(result["start"]) == [start + i * stride for i in range(n)]
 
+    @pytest.mark.parametrize("window_size,stride", [
+        (100, 100), (200, 100), (400, 100), (512, 128), (512, 512), (300, 50),
+    ])
+    def test_resize_then_exact_reproduces_valid(self, window_size, stride):
+        """mode="valid" is replaced by resize_regions(stride * (L // stride))
+        followed by exact binning. Ragged lengths, odd and even remainders."""
+        lengths = list(range(window_size, window_size + 3 * stride + 7))
+        rdf = RegionDataFrame(
+            pd.DataFrame({
+                "contig": ["chr1"] * len(lengths),
+                "start": [10_000 + 7 * i for i in range(len(lengths))],
+                "stop": [10_000 + 7 * i + L for i, L in enumerate(lengths)],
+            }),
+            ref="hg38",
+        )
+        want = rdf.copy().bin_regions_into_windows(
+            window_size, mode="valid", stride=stride)
+        resized = rdf.copy().resize_regions(stride * (rdf.region_lengths // stride))
+        got = resized.bin_regions_into_windows(
+            window_size, mode="exact", stride=stride)
+        pd.testing.assert_frame_equal(pd.DataFrame(got), pd.DataFrame(want))
+
+    def test_resize_then_exact_refuses_short_region_like_valid(self):
+        rdf = RegionDataFrame(
+            pd.DataFrame({"contig": ["chr1"], "start": [1000], "stop": [1300]}),
+            ref="hg38",
+        )
+        with pytest.raises(ValueError):
+            rdf.copy().bin_regions_into_windows(400, mode="valid", stride=100)
+        resized = rdf.copy().resize_regions(100 * (rdf.region_lengths // 100))
+        with pytest.raises(ValueError):
+            resized.bin_regions_into_windows(400, mode="exact", stride=100)
+
 
 def _make_srdf_with_fragments(start=1000, stop=2000):
     """Build a synthetic SRDF with a real RegionFragmentArray attached."""

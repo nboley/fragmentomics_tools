@@ -679,6 +679,53 @@ class TestSrdfFrozenReference:
         if diff is not None:
             self._fail("override", diff)
 
+    # mode="valid" is being deleted. Its replacement is a caller-side
+    # composition: resize each row to a stride multiple (resize_regions
+    # centres, which is what valid's offset did), then bin in exact mode.
+    # This pins that the composition reproduces the frozen valid rows --
+    # data and refusals alike -- through both paths.
+    VALID_AS_COMPOSITION = [
+        ("bin_512_valid", 512, 512),
+        ("bin_512_stride_128_valid", 512, 128),
+    ]
+
+    @pytest.mark.parametrize("path", ["override", "hook"])
+    @pytest.mark.parametrize("label,window,stride", VALID_AS_COMPOSITION,
+                             ids=[v[0] for v in VALID_AS_COMPOSITION])
+    def test_resize_then_bin_reproduces_frozen_valid_rows(
+        self, request, path, label, window, stride,
+    ):
+        _require_real_data(request)
+        from fragments_h5 import FragmentsH5
+
+        cap = _load_capture_module()
+
+        def override(s):
+            s = s.resize_regions(stride * (s.region_lengths // stride))
+            return s.bin_regions_into_windows(window, mode="exact", stride=stride)
+
+        def free(g, s):
+            s = g.resize_regions(s, stride * (s.region_lengths // stride))
+            return g.bin_regions_into_windows(s, window, "exact", stride)
+
+        datasets = [ds for ds in cap.SRDF_DATASETS
+                    if not (path == "hook" and ds in SRDF_HOOK_DIVERGES)]
+        h5 = FragmentsH5(str(cap.H5_PATH), cache_pointers=False)
+        try:
+            srdfs = cap.build_differential_srdfs(h5)
+            rows = []
+            for ds in datasets:
+                rows += cap.srdf_rows(path, label, override, free, ds, srdfs[ds])
+        finally:
+            h5.close()
+        got = pd.DataFrame(rows)
+        want = _srdf_manifest()
+        want = want[(want["op"] == f"srdf_{label}") & want["ds"].isin(datasets)]
+        assert (want["status"] == "correct").sum() > 0
+        diff = self._diff(got, want)
+        if diff is not None:
+            self._fail(f"{path} resize-then-bin", diff)
+
     def test_hook_path_matches_frozen_reference(self, request):
         """What 4a-ii must reproduce. Equal everywhere except the pinned
         hg19 divergence, which is asserted to diverge so it cannot be
