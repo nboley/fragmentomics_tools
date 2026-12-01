@@ -389,7 +389,7 @@ SRDF_OPS = [
     ("resize_1024",
      lambda s: s.resize_regions(1024),
      lambda g, s: g.resize_regions(s, 1024)),
-    # An ndarray: a plain list fails in Region.get_resize_starts.
+    # Per-row sizes; an ndarray, though a plain list is accepted too.
     ("resize_per_row",
      lambda s: s.resize_regions(np.arange(600, 600 + 37 * len(s), 37)),
      lambda g, s: g.resize_regions(s, np.arange(600, 600 + 37 * len(s), 37))),

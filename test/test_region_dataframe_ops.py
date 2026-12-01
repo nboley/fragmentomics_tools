@@ -372,6 +372,21 @@ class TestResizeBoundaryConditions:
             rdf.truncate_regions(left_amt=60, right_amt=60)
 
 
+def test_resize_regions_accepts_plain_list():
+    """The bin migration routes every caller through resize_regions with
+    per-row sizes; a list must behave exactly like the equivalent ndarray."""
+    rdf = RegionDataFrame(
+        pd.DataFrame({"contig": ["chr1"] * 3, "start": [1000, 5000, 9000],
+                      "stop": [1999, 5950, 9800], "strand": ["+", "-", "-"]}),
+        ref="hg38",
+    )
+    sizes = [900, 801, 600]
+    got = rdf.copy().resize_regions(sizes)
+    want = rdf.copy().resize_regions(np.array(sizes))
+    pd.testing.assert_frame_equal(pd.DataFrame(got), pd.DataFrame(want))
+    assert list(got["stop"] - got["start"]) == sizes
+
+
 def _one_region(start, stop):
     return RegionDataFrame(
         pd.DataFrame({"contig": ["chr1"], "start": [start], "stop": [stop]}),

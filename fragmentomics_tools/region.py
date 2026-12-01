@@ -390,7 +390,10 @@ class Region(DataClassMixin):
         new_size: numpy.ndarray,
         strand: Optional[numpy.ndarray] = None,
     ):
-        # This should work on vectors as well
+        # This should work on vectors as well. A plain list of per-row sizes
+        # has no `//` and would raise TypeError, so make it an array.
+        if isinstance(new_size, (list, tuple)):
+            new_size = numpy.asarray(new_size)
         midpoint = start + current_size // 2
         new_start = midpoint - new_size // 2
 
