@@ -109,7 +109,7 @@ class FragmentEndpointsDataset(torch.utils.data.Dataset):
         ):
             # TODO -- optimize by building sequence on rdf and then joining
             # note that this subsets the fragment arrays
-            srdf = srdf.bin_regions_into_windows(TILE_REGION_SIZE, mode="exact")
+            srdf = srdf.bin_regions_into_windows(TILE_REGION_SIZE)
 
         srdf["one_hot_encoded_sequence"] = self.build_resized_one_hot_encoded_seq(
             srdf, model.calc_input_region_size(TILE_REGION_SIZE)

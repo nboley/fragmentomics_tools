@@ -492,8 +492,6 @@ class TestOverrideRefusals:
          "can not expand regions"),
         ("expand_regions_zero", lambda s: s.expand_regions(0, 0),
          "can not expand regions"),
-        ("bin_full", lambda s: s.bin_regions_into_windows(256, mode="full"),
-         "must be 'exact' or 'valid'"),
         ("resize_widen", lambda s: s.resize_regions(int(s.region_lengths.max()) + 1),
          "can not expand regions"),
     ]
@@ -679,9 +677,9 @@ class TestSrdfFrozenReference:
         if diff is not None:
             self._fail("override", diff)
 
-    # mode="valid" is being deleted. Its replacement is a caller-side
+    # mode="valid" was deleted. Its replacement is a caller-side
     # composition: resize each row to a stride multiple (resize_regions
-    # centres, which is what valid's offset did), then bin in exact mode.
+    # centres, which is what valid's offset did), then bin.
     # This pins that the composition reproduces the frozen valid rows --
     # data and refusals alike -- through both paths.
     VALID_AS_COMPOSITION = [
@@ -702,11 +700,11 @@ class TestSrdfFrozenReference:
 
         def override(s):
             s = s.resize_regions(stride * (s.region_lengths // stride))
-            return s.bin_regions_into_windows(window, mode="exact", stride=stride)
+            return s.bin_regions_into_windows(window, stride=stride)
 
         def free(g, s):
             s = g.resize_regions(s, stride * (s.region_lengths // stride))
-            return g.bin_regions_into_windows(s, window, "exact", stride)
+            return g.bin_regions_into_windows(s, window, stride)
 
         datasets = [ds for ds in cap.SRDF_DATASETS
                     if not (path == "hook" and ds in SRDF_HOOK_DIVERGES)]

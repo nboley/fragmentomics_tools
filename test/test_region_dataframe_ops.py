@@ -372,70 +372,39 @@ class TestResizeBoundaryConditions:
             rdf.truncate_regions(left_amt=60, right_amt=60)
 
 
+def _one_region(start, stop):
+    return RegionDataFrame(
+        pd.DataFrame({"contig": ["chr1"], "start": [start], "stop": [stop]}),
+        ref="hg38",
+    )
+
+
+def _old_valid_windows(start, stop, window_size, stride):
+    """Independent restatement of the deleted mode="valid" geometry: centre
+    the n-window extent in the region, then tile. Kept as the reference the
+    resize-then-bin migration is checked against on ragged lengths."""
+    length = stop - start
+    n = (length - window_size) // stride + 1
+    extent = (n - 1) * stride + window_size
+    s0 = start + (length - extent) // 2
+    return [(s0 + i * stride, s0 + i * stride + window_size) for i in range(n)]
+
+
+MIGRATION = "resize_regions(stride * (region_lengths // stride))"
+
+
 class TestBinRegionsIntoWindows:
-    def test_short_region_valid_mode_gives_clear_error(self):
-        rdf = RegionDataFrame(
-            pd.DataFrame({"contig": ["chr1"], "start": [1000], "stop": [1020]}),
-            ref="hg38",
-        )
-        with pytest.raises(ValueError, match="shorter than window_size"):
-            rdf.bin_regions_into_windows(window_size=100, mode="valid", stride=50)
-
-    @pytest.mark.parametrize("window_size,stride,expected_n", [
-        (100, 100, 10),
-        (200, 100, 9),
-        (400, 100, 7),
-        (1000, 100, 1),
-    ])
-    def test_valid_mode_windows_stay_within_region(
-        self, window_size, stride, expected_n
-    ):
-        rdf = RegionDataFrame(
-            pd.DataFrame({"contig": ["chr1"], "start": [1000], "stop": [2000]}),
-            ref="hg38",
-        )
-        result = rdf.bin_regions_into_windows(
-            window_size=window_size, mode="valid", stride=stride,
-        )
-        assert len(result) == expected_n
-        assert result["start"].min() >= 1000
-        assert result["stop"].max() <= 2000
-
-    @pytest.mark.parametrize("region_len,window_size,expected", [
-        (1000, 300, [(1050, 1350), (1350, 1650), (1650, 1950)]),
-        (999, 100, [(1049, 1149), (1149, 1249), (1249, 1349), (1349, 1449),
-                    (1449, 1549), (1549, 1649), (1649, 1749), (1749, 1849),
-                    (1849, 1949)]),
-        (1000, 250, [(1000, 1250), (1250, 1500), (1500, 1750), (1750, 2000)]),
-    ])
-    def test_valid_mode_default_stride_stays_centred(
-        self, region_len, window_size, expected
-    ):
-        rdf = RegionDataFrame(
-            pd.DataFrame(
-                {"contig": ["chr1"], "start": [1000], "stop": [1000 + region_len]}
-            ),
-            ref="hg38",
-        )
-        result = rdf.bin_regions_into_windows(window_size=window_size, mode="valid")
-        got = [(int(a), int(b)) for a, b in zip(result["start"], result["stop"])]
-        assert got == expected
-
     # The pre-fix implementation emitted L / S windows, an excess of exactly
     # W / S - 1, each overhanging the region by up to W - S.
     @pytest.mark.parametrize("window_size,stride", [
         (200, 100), (400, 100), (500, 100), (400, 200), (800, 200), (1000, 1000),
         (100, 100),
     ])
-    def test_exact_mode_count_and_fit(self, window_size, stride):
+    def test_count_and_fit(self, window_size, stride):
         start, stop = 1000, 2000
         L = stop - start
-        rdf = RegionDataFrame(
-            pd.DataFrame({"contig": ["chr1"], "start": [start], "stop": [stop]}),
-            ref="hg38",
-        )
-        result = rdf.bin_regions_into_windows(
-            window_size=window_size, mode="exact", stride=stride,
+        result = _one_region(start, stop).bin_regions_into_windows(
+            window_size=window_size, stride=stride,
         )
         n = (L - window_size) // stride + 1
         assert len(result) == n
@@ -445,38 +414,118 @@ class TestBinRegionsIntoWindows:
         assert result["stop"].max() == stop
         assert list(result["start"]) == [start + i * stride for i in range(n)]
 
+    def test_stride_defaults_to_window_size(self):
+        result = _one_region(1000, 2000).bin_regions_into_windows(250)
+        assert list(zip(result["start"], result["stop"])) == [
+            (1000, 1250), (1250, 1500), (1500, 1750), (1750, 2000)]
+
+    def test_mode_is_gone(self):
+        with pytest.raises(TypeError):
+            _one_region(1000, 2000).bin_regions_into_windows(100, mode="exact")
+
     @pytest.mark.parametrize("window_size,stride", [
         (100, 100), (200, 100), (400, 100), (512, 128), (512, 512), (300, 50),
     ])
-    def test_resize_then_exact_reproduces_valid(self, window_size, stride):
+    def test_resize_then_bin_reproduces_old_valid(self, window_size, stride):
         """mode="valid" is replaced by resize_regions(stride * (L // stride))
-        followed by exact binning. Ragged lengths, odd and even remainders."""
+        then binning. Ragged lengths, odd and even remainders."""
         lengths = list(range(window_size, window_size + 3 * stride + 7))
+        starts = [10_000 + 7 * i for i in range(len(lengths))]
         rdf = RegionDataFrame(
             pd.DataFrame({
                 "contig": ["chr1"] * len(lengths),
-                "start": [10_000 + 7 * i for i in range(len(lengths))],
-                "stop": [10_000 + 7 * i + L for i, L in enumerate(lengths)],
+                "start": starts,
+                "stop": [s + L for s, L in zip(starts, lengths)],
             }),
             ref="hg38",
         )
-        want = rdf.copy().bin_regions_into_windows(
-            window_size, mode="valid", stride=stride)
-        resized = rdf.copy().resize_regions(stride * (rdf.region_lengths // stride))
-        got = resized.bin_regions_into_windows(
-            window_size, mode="exact", stride=stride)
-        pd.testing.assert_frame_equal(pd.DataFrame(got), pd.DataFrame(want))
+        got = rdf.resize_regions(
+            stride * (rdf.region_lengths // stride)
+        ).bin_regions_into_windows(window_size, stride=stride)
+        want = [w for s, L in zip(starts, lengths)
+                for w in _old_valid_windows(s, s + L, window_size, stride)]
+        assert list(zip(got["start"], got["stop"])) == want
+        assert list(got.index) == [i for i, (s, L) in enumerate(zip(starts, lengths))
+                                   for _ in _old_valid_windows(s, s + L, window_size, stride)]
 
-    def test_resize_then_exact_refuses_short_region_like_valid(self):
+    @pytest.mark.parametrize("region_len,window_size,expected", [
+        (1000, 300, [(1050, 1350), (1350, 1650), (1650, 1950)]),
+        (999, 100, [(1049, 1149), (1149, 1249), (1249, 1349), (1349, 1449),
+                    (1449, 1549), (1549, 1649), (1649, 1749), (1749, 1849),
+                    (1849, 1949)]),
+        (1000, 250, [(1000, 1250), (1250, 1500), (1500, 1750), (1750, 2000)]),
+    ])
+    def test_resize_then_bin_stays_centred(self, region_len, window_size, expected):
+        rdf = _one_region(1000, 1000 + region_len)
+        result = rdf.resize_regions(
+            window_size * (rdf.region_lengths // window_size)
+        ).bin_regions_into_windows(window_size)
+        got = [(int(a), int(b)) for a, b in zip(result["start"], result["stop"])]
+        assert got == expected
+
+    # ── preconditions: each a ValueError naming the row and the migration ──
+
+    @staticmethod
+    def _assert_refused(rdf, match, **kwargs):
+        before = rdf.copy()
+        with pytest.raises(ValueError, match=match) as exc:
+            rdf.bin_regions_into_windows(**kwargs)
+        pd.testing.assert_frame_equal(pd.DataFrame(rdf), pd.DataFrame(before))
+        return str(exc.value)
+
+    def test_window_not_multiple_of_stride_refused(self):
+        self._assert_refused(_one_region(1000, 2000), "evenly divisble",
+                             window_size=300, stride=200)
+
+    def test_length_not_multiple_of_stride_refused(self):
         rdf = RegionDataFrame(
-            pd.DataFrame({"contig": ["chr1"], "start": [1000], "stop": [1300]}),
+            pd.DataFrame({"contig": ["chr1", "chr2"], "start": [1000, 5000],
+                          "stop": [2000, 5950]}),
             ref="hg38",
         )
-        with pytest.raises(ValueError):
-            rdf.copy().bin_regions_into_windows(400, mode="valid", stride=100)
-        resized = rdf.copy().resize_regions(100 * (rdf.region_lengths // 100))
-        with pytest.raises(ValueError):
-            resized.bin_regions_into_windows(400, mode="exact", stride=100)
+        msg = self._assert_refused(rdf, "not a multiple of stride",
+                                   window_size=200, stride=100)
+        assert "chr2:5000-5950" in msg and "row 1" in msg
+        assert MIGRATION in msg
+
+    def test_region_shorter_than_window_refused(self):
+        rdf = RegionDataFrame(
+            pd.DataFrame({"contig": ["chr1", "chr3"], "start": [1000, 7000],
+                          "stop": [2000, 7300]}),
+            ref="hg38",
+        )
+        msg = self._assert_refused(rdf, "shorter than window_size",
+                                   window_size=400, stride=100)
+        assert "chr3:7000-7300" in msg and "row 1" in msg
+        assert MIGRATION in msg
+
+    def test_guards_survive_python_O(self):
+        import subprocess
+        import sys
+        import fragmentomics_tools
+        root = os.path.dirname(os.path.dirname(fragmentomics_tools.__file__))
+        script = (
+            "import pandas as pd\n"
+            "from fragmentomics_tools.dataframe import RegionDataFrame\n"
+            "def r(stop): return RegionDataFrame(pd.DataFrame("
+            "{'contig':['chr1'],'start':[1000],'stop':[stop]}), ref='hg38')\n"
+            "assert not __debug__\n"
+            "for stop, w, s in [(2000, 300, 200), (1950, 200, 100), (1300, 400, 100)]:\n"
+            "    try:\n"
+            "        r(stop).bin_regions_into_windows(w, stride=s)\n"
+            "    except ValueError as e:\n"
+            "        print(str(e).splitlines()[0])\n"
+        )
+        env = dict(os.environ, PYTHONPATH=root)
+        out = subprocess.run([sys.executable, "-O", "-c", script], cwd=root,
+                             capture_output=True, text=True, env=env, timeout=300)
+        assert out.returncode == 0, out.stderr[-2000:]
+        # Each case must be refused by ITS guard, not by some later error.
+        lines = out.stdout.splitlines()
+        assert len(lines) == 3, out.stdout
+        for line, want in zip(lines, ["evenly divisble", "not a multiple of stride",
+                                      "shorter than window_size"]):
+            assert want in line, line
 
 
 def _make_srdf_with_fragments(start=1000, stop=2000):
@@ -499,6 +548,18 @@ def _make_srdf_with_fragments(start=1000, stop=2000):
     )
     srdf["fragment_array"] = [rfa]
     return srdf
+
+
+def test_srdf_bin_overlapping_windows_subsets_arrays():
+    """With mode gone, SRDF binning needs no refusal: every window lies in
+    its parent, so each array is subset to its own window."""
+    srdf = _make_srdf_with_fragments()
+    result = srdf.bin_regions_into_windows(400, stride=200)
+    assert len(result) == 4
+    for row in result.itertuples():
+        fa = row.fragment_array
+        assert (fa.region.start, fa.region.stop) == (row.start, row.stop)
+        assert 1000 <= row.start and row.stop <= 2000
 
 
 class TestSRDFTruncateRegionsCoupling:

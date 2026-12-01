@@ -264,8 +264,11 @@ def capture():
             status=resize_status,
         )
 
-    # Bin into windows (512bp, valid mode)
-    srdf_binned = srdf.bin_regions_into_windows(512, mode="valid")
+    # Bin into windows (512bp), centre-trimmed to a multiple of 512 first
+    # (what the deleted mode="valid" did)
+    srdf_binned = srdf.resize_regions(
+        512 * (srdf.region_lengths // 512)
+    ).bin_regions_into_windows(512)
     for i, (_, row) in enumerate(srdf_binned.iterrows()):
         rfa = row.fragment_array
         bin_status = "correct"
@@ -390,15 +393,23 @@ SRDF_OPS = [
     ("resize_per_row",
      lambda s: s.resize_regions(np.arange(600, 600 + 37 * len(s), 37)),
      lambda g, s: g.resize_regions(s, np.arange(600, 600 + 37 * len(s), 37))),
+    # The *_valid labels are kept so the frozen rows stay keyed: they were
+    # captured with the deleted mode="valid", which centre-trimmed each row
+    # to a stride multiple. resize_regions does that trim, and the result is
+    # proven identical to the frozen rows.
     ("bin_512_valid",
-     lambda s: s.bin_regions_into_windows(512, mode="valid"),
-     lambda g, s: g.bin_regions_into_windows(s, 512, "valid")),
+     lambda s: s.resize_regions(512 * (s.region_lengths // 512))
+                .bin_regions_into_windows(512),
+     lambda g, s: g.bin_regions_into_windows(
+         g.resize_regions(s, 512 * (s.region_lengths // 512)), 512)),
     ("bin_512_stride_128_valid",
-     lambda s: s.bin_regions_into_windows(512, mode="valid", stride=128),
-     lambda g, s: g.bin_regions_into_windows(s, 512, "valid", 128)),
+     lambda s: s.resize_regions(128 * (s.region_lengths // 128))
+                .bin_regions_into_windows(512, stride=128),
+     lambda g, s: g.bin_regions_into_windows(
+         g.resize_regions(s, 128 * (s.region_lengths // 128)), 512, 128)),
     ("bin_256_exact",
-     lambda s: s.bin_regions_into_windows(256, mode="exact"),
-     lambda g, s: g.bin_regions_into_windows(s, 256, "exact")),
+     lambda s: s.bin_regions_into_windows(256),
+     lambda g, s: g.bin_regions_into_windows(s, 256)),
     ("truncate_100_37",
      lambda s: s.truncate_regions(100, 37),
      lambda g, s: g.truncate_regions(s, 100, 37)),

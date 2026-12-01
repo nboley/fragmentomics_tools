@@ -1049,7 +1049,7 @@ class TestWindowedFrameOverlap:
             "start": [0, 10000],
             "stop": [1000, 11000],
         })
-        return rdf.bin_regions_into_windows(250, "valid", stride=250)
+        return rdf.bin_regions_into_windows(250, stride=250)
 
     def test_overlap_indices_identifies_correct_window(self):
         windowed = self._windowed()
@@ -1115,7 +1115,7 @@ class TestAttachBlacklistOnWindowedFrame:
             "start": [0, 10000],
             "stop": [1000, 11000],
         })
-        windowed = rdf.bin_regions_into_windows(250, "valid", stride=250)
+        windowed = rdf.bin_regions_into_windows(250, stride=250)
         bed = tmp_path / "bl.bed"
         bed.write_text("chr1\t300\t400\n")
         return windowed, str(bed)

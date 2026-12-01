@@ -209,7 +209,7 @@
 - `bases_overlap_with_beds(self, bed_files, num_cores)` (dataframe.py:1123)
   - Finds intersection between RDF and a list of bed files, returning list of number of overlapping bases
 - `bed_df(self)` (dataframe.py:1168)
-- `bin_regions_into_windows(self, window_size, mode, stride)` (dataframe.py:1466)
+- `bin_regions_into_windows(self, window_size, stride)` (dataframe.py:1466)
   - Multiply all regions by tiling windows across each region in self.
 - `center_on_summit(self)` (dataframe.py:608)
   - Center regions on summit, resize the regions, and then drop the summit column.

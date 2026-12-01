@@ -979,9 +979,9 @@ class RegionDataFrame(DataFrameBase):
             discard_buffer_bp,
         )
 
-    def bin_regions_into_windows(self, window_size, mode, stride=None):
+    def bin_regions_into_windows(self, window_size, stride=None):
         from fragmentomics_tools.geometry import bin_regions_into_windows
-        return bin_regions_into_windows(self, window_size, mode, stride)
+        return bin_regions_into_windows(self, window_size, stride)
 
     def split_on_query(self, query):
         """Split self into two dataframes.
@@ -1427,15 +1427,10 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         self["fragment_array"] = fas
         return self
 
-    def bin_regions_into_windows(self, *args, mode, **kwargs):
-        # we can only shrink fragment arrays without going back to the fragmnet h5s, so
-        # the binning mode needs to be set accordingly
-        if self.has_fragment_array and mode not in ("exact", "valid"):
-            raise ValueError(
-                "bin_regions_into_windows mode must be 'exact' or 'valid' if the srdf has fragment arrays."
-                "Hint: If you need to grow regions with fragment arrays you'll need to drop the fragment arrays, resize the regions, and then re-attach the fragment arrays"
-            )
-        self = super().bin_regions_into_windows(*args, mode=mode, **kwargs)
+    def bin_regions_into_windows(self, *args, **kwargs):
+        # Every window is a sub-region of its parent, so the fragment arrays
+        # can always be subset to follow.
+        self = super().bin_regions_into_windows(*args, **kwargs)
 
         # if we have fragmnet arrays then resize them
         if self.has_fragment_array:

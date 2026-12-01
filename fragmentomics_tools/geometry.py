@@ -9,7 +9,6 @@ See ``docs/pending/dataframe_layering_design.md``, Phase 3.
 
 from __future__ import annotations
 
-import math
 import logging
 from typing import TYPE_CHECKING, Union, Sequence
 
@@ -307,61 +306,60 @@ def resize_regions(
 def bin_regions_into_windows(
     rdf: "RegionDataFrame",
     window_size: int,
-    mode: str,
     stride: int = None,
 ):
-    """Tile windows across each region.
+    """Tile fixed-width windows across each region, inside it.
+
+    Each region of length ``L`` yields ``(L - window_size) // stride + 1``
+    windows of exactly ``window_size`` bp; the first starts at the region's
+    start and the last ends at its stop. No window leaves its parent.
+
+    Regions must already fit: ``L % stride == 0`` and ``L >= window_size``.
+    To bin arbitrary regions, centre-trim them first::
+
+        rdf.resize_regions(stride * (rdf.region_lengths // stride))
 
     :param window_size: the size of the window
-    :param mode: 'full', 'valid', or 'exact'
-    :param stride: stride length. ``window_size % stride`` must be 0.
+    :param stride: stride length, default ``window_size``.
+        ``window_size % stride`` must be 0.
     """
-    from fragmentomics_tools.region import Region
-
-    assert mode in ["full", "valid", "exact"]
     if stride is None:
         stride = window_size
-    else:
-        if window_size % stride != 0:
-            raise ValueError(
-                f"window size ({window_size}) must be evenly divisble "
-                f"by stride ({stride})"
-            )
+    if window_size % stride != 0:
+        raise ValueError(
+            f"window size ({window_size}) must be evenly divisble "
+            f"by stride ({stride})"
+        )
 
-    def _resize(region):
-        if mode == "full":
-            return region.resize(
-                int(stride * math.ceil(region.length / stride))
+    # We raise rather than truncate or drop the remainder, unlike every
+    # other tool we checked: bedtools makewindows, bioframe.binnify and
+    # GenomicRanges::slidingWindows truncate the last window;
+    # sliding_window_view / torch.unfold drop it; pyranges .tile()
+    # overhangs while .window() truncates. None of them errors. Truncation
+    # yields variable-width windows, and every consumer here feeds
+    # fixed-size model inputs or the fragment-array coupling; the owner
+    # confirmed no consumer wants a partial window. Silently dropping a
+    # remainder hides where it went, so the caller trims explicitly.
+    # bioframe and pyranges expose no stride at all, so the
+    # window_size != stride case has no analogue outside bedtools.
+    # These are `raise`, not `assert`, so `python -O` cannot strip them.
+    migration = (
+        "trim first with "
+        "resize_regions(stride * (region_lengths // stride))"
+    )
+    lengths = (rdf["stop"] - rdf["start"]).to_numpy()
+    for check, what in (
+        (lengths % stride != 0, f"is not a multiple of stride ({stride})"),
+        (lengths < window_size,
+         f"is shorter than window_size ({window_size})"),
+    ):
+        if check.any():
+            i = int(check.argmax())
+            row = rdf.iloc[i]
+            raise ValueError(
+                f"region {row['contig']}:{row['start']}-{row['stop']} "
+                f"(row {i}, length {lengths[i]}) {what}; {migration}"
             )
-        elif mode == "valid":
-            if region.length < window_size:
-                raise ValueError(
-                    f"region {region.chrom}:{region.start}-{region.stop} "
-                    f"(length {region.length}) is shorter than window_size "
-                    f"({window_size}); no valid windows can be produced"
-                )
-            n_windows = (region.length - window_size) // stride + 1
-            extent = (n_windows - 1) * stride + window_size
-            offset = (region.length - extent) // 2
-            tiled_start = region.start + offset
-            return Region(
-                region.chrom,
-                tiled_start,
-                tiled_start + n_windows * stride,
-                region.strand,
-                region.ref,
-                region.data,
-            )
-        elif mode == "exact":
-            assert window_size % stride == 0
-            if region.length % stride != 0:
-                raise ValueError(
-                    f"region length ({region.length}) must be evenly "
-                    f"divisible by stride ({stride}) in 'exact' mode."
-                )
-            return region
-        else:
-            assert False, "UNREACHABLE"
 
     index_name = rdf.index.name
     rdf_copy = rdf.reset_index()
@@ -369,18 +367,14 @@ def bin_regions_into_windows(
     for _, row in tqdm(
         rdf_copy.iterrows(), total=rdf_copy.shape[0], disable=False
     ):
-        region = Region(row.contig, row.start, row.stop)
-        region = _resize(region)
-        # Each window is widened by `window_size - stride` below, so in
-        # 'exact' mode the last `window_size // stride - 1` starts would
-        # overhang the region; stop early so n = (L - W) / S + 1. 'valid'
-        # already pre-shrinks to n * stride and must not be corrected again.
-        stop = region.stop
-        if mode == "exact":
-            stop -= window_size - stride
+        # Each window is widened by `window_size - stride` below, so the
+        # last `window_size // stride - 1` starts would overhang the
+        # region; stop early so n = (L - W) / S + 1.
         all_windows.extend(
             (row.name, x[0], x[1])
-            for x in windowed_range(region.start, stop, stride)
+            for x in windowed_range(
+                row.start, row.stop - (window_size - stride), stride
+            )
         )
 
     window_df = pd.DataFrame(
