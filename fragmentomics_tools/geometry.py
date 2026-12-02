@@ -323,12 +323,24 @@ def bin_regions_into_windows(
 
         rdf.resize_regions(stride * (rdf.region_lengths // stride))
 
-    That trim is NOT identical to the removed ``mode="valid"``. It is
-    identical only for strand ``+``/``.`` when ``stride * (L // stride)``
-    is even. Minus-strand rows and odd new lengths move 1 bp, on purpose:
-    ``resize_regions`` centres in 5'->3' space, so reverse-complement
-    equivalent sites line up (the old rule ignored strand, which shifted
-    minus-strand sites 1 bp against plus-strand ones).
+    That trim is NOT identical to the removed ``mode="valid"``, and the
+    difference depends on the parity of BOTH lengths. Writing ``E`` for the
+    trimmed length ``stride * (L // stride)``, the trim moves 1 bp against
+    the old rule exactly when:
+
+    - strand ``+`` or ``.``: ``L`` is even and ``E`` is odd;
+    - strand ``-``: ``L`` is odd and ``E`` is even.
+
+    Whenever ``L`` and ``E`` have the same parity the two rules agree on
+    every strand. (An earlier version of this note said they agree "only"
+    when ``E`` is even; that was wrong -- ``L`` and ``E`` both odd agrees
+    too, measured over 2340 length/stride pairs.)
+
+    The 1 bp move is on purpose: ``resize_regions`` centres in 5'->3'
+    space, so reverse-complement equivalent sites line up. The old rule
+    computed its offset as ``(L - E) // 2`` without consulting strand,
+    which shifted minus-strand sites 1 bp against plus-strand ones and
+    smeared any motif-anchored meta-profile built from both.
 
     Drop rows with ``L < window_size`` before the trim. A row with
     ``L < stride`` trims to length 0. On a plain RegionDataFrame binning

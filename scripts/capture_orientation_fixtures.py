@@ -400,9 +400,11 @@ SRDF_OPS = [
     # every row. These rows therefore pin the exact-bin path and the
     # fragment-array coupling on already-fitting rows; they prove NOTHING
     # about the trim. resize_regions is not identical to the old valid
-    # trim in general: it is strand-aware, so minus-strand rows and odd new
-    # lengths move 1 bp (owner ruling D14, 2026-12-02). The trim itself is
-    # tested in test_region_dataframe_ops.py.
+    # trim in general: it is strand-aware, and writing E for the trimmed
+    # length it moves 1 bp exactly when L is even and E odd (strand +/.)
+    # or L is odd and E even (strand -); same parity agrees on every
+    # strand (owner ruling D14, 2026-12-02). The trim itself is tested in
+    # test_region_dataframe_ops.py.
     ("bin_512_valid",
      lambda s: s.resize_regions(512 * (s.region_lengths // 512))
                 .bin_regions_into_windows(512),
