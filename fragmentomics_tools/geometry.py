@@ -268,6 +268,10 @@ def resize_regions(
 
     # Normalise once: per-row sizes become an array, so every use below is
     # elementwise by construction rather than by pandas list coercion.
+    # Side effect: a pandas Series `new_size` now matches rows by POSITION,
+    # not by index label. The two differ only when its index order differs
+    # from the frame's; position is the safer reading after binning, which
+    # can produce duplicate labels. Nothing else records this shift.
     if not np.isscalar(new_size):
         new_size = np.asarray(new_size)
     sizes = rdf.stop - rdf.start

@@ -248,14 +248,56 @@ def test_region_resize():
     else:
         assert False, "Resize should be impossible"
 
-    # test that resizing works for re-sizes with strands
-    for strand in "-+":
-        for resize_size in (500, 501):
-            r = Region("chr1", 1000, 1100, strand)
-            assert r.length == 100
+    # Absolute pins for resize(E) of Region("chr1", 1000, 1000+L, strand).
+    # Same parity: the midpoint is preserved, so the result is forced.
+    # Differing parity: the midpoint falls between bases, so the side that
+    # takes the extra base is a CONVENTION (owner ruling D14), not derivable.
+    # The convention: L even, E odd puts the extra base on the 3' side;
+    # L odd, E even puts it on the 5' side; strandless follows "+". Any
+    # RC-symmetric rule would also line up motifs, so only these pins
+    # distinguish this convention from another one.
+    # Cannot reach: lengths other than 100/101 (covered by the
+    # scalar/vector differential test below, relative only).
+    expected = {
+        (100, 500): {"+": (800, 1300), "-": (800, 1300), None: (800, 1300)},
+        (100, 501): {"+": (800, 1301), "-": (799, 1300), None: (800, 1301)},
+        (101, 500): {"+": (800, 1300), "-": (801, 1301), None: (800, 1300)},
+        (101, 501): {"+": (800, 1301), "-": (800, 1301), None: (800, 1301)},
+    }
+    for (length, resize_size), by_strand in expected.items():
+        for strand, (start, stop) in by_strand.items():
+            r = Region("chr1", 1000, 1000 + length, strand)
             r2 = r.resize(resize_size)
             assert r2.length == resize_size
-            # assert r2.midpoint == r.midpoint
+            assert (r2.start, r2.stop) == (start, stop), (length, resize_size, strand)
+
+
+def test_get_resize_starts_matches_scalar():
+    # Differential test: get_resize_start (if/elif) and get_resize_starts
+    # (mask arithmetic) are independent implementations; neither calls the
+    # other. Cannot reach: a shared wrong convention in both (pinned
+    # absolutely by test_region_resize instead).
+    lengths = numpy.arange(60, 100)
+    sizes = numpy.arange(100, 140)
+    L, E = (a.ravel() for a in numpy.meshgrid(lengths, sizes))
+    start = numpy.full(L.shape, 1000)
+    for strand in ("+", "-", None):
+        strands = numpy.array([strand] * len(L), dtype=object)
+        got = Region.get_resize_starts(start.copy(), L, E, strands)
+        want = [Region.get_resize_start(1000, int(l), int(e), strand)
+                for l, e in zip(L, E)]
+        numpy.testing.assert_array_equal(got, want)
+
+
+def test_get_resize_starts_accepts_list_and_tuple():
+    # Covers the staticmethod's own list normalisation, independent of
+    # resize_regions' copy. Cannot reach: other non-array sequence types.
+    start = numpy.array([1000, 1000])
+    cur = numpy.array([100, 101])
+    strand = numpy.array(["-", "-"], dtype=object)
+    for seq in ([501, 500], (501, 500)):
+        got = Region.get_resize_starts(start.copy(), cur, seq, strand)
+        numpy.testing.assert_array_equal(got, [799, 801])
 
 
 def test_convert_region_returns_none():

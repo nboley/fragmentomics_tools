@@ -557,6 +557,20 @@ class TestBinRegionsIntoWindows:
         assert "chr3:7000-7300" in msg and "row 1" in msg
         assert MIGRATION in msg
 
+    def test_refusal_names_first_bad_row(self):
+        # Two bad rows, so a guard reporting the last (or any) bad row fails.
+        # Cannot reach: which row is named when the frame index is not 0..n-1.
+        rdf = RegionDataFrame(
+            pd.DataFrame({"contig": ["chr1", "chr2", "chr3"],
+                          "start": [1000, 5000, 7000],
+                          "stop": [2000, 5950, 7950]}),
+            ref="hg38",
+        )
+        msg = self._assert_refused(rdf, "not a multiple of stride",
+                                   window_size=200, stride=100)
+        assert "chr2:5000-5950" in msg and "row 1" in msg
+        assert "chr3" not in msg and "row 2" not in msg
+
     def test_guards_survive_python_O(self):
         import subprocess
         import sys
