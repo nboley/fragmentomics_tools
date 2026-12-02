@@ -122,6 +122,14 @@ transform can widen". The annotation's boolean says only *"I cannot widen"*; it
 cannot say whether a **given call** widens. There are **four** refusal shapes,
 not the three the design implies:
 
+> **Superseded in part (2026-12-02).** `bin_regions_into_windows` no longer
+> takes `mode=`; `"exact"`, `"valid"` and `"full"` are deleted, and the SRDF
+> override's mode-based refusal went with them. Every window now lies inside
+> its parent, so the `bin_regions_into_windows` row below and the
+> `mode="exact"` overhang defect no longer exist. The old `"valid"` trim is
+> replaced by `resize_regions(stride * (region_lengths // stride))`, which
+> centres strand-aware (owner ruling D14). The rest of this section stands.
+
 | Method | Refuses when |
 |---|---|
 | `expand_regions` | unconditionally, when arrays are attached |

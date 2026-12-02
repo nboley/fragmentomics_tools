@@ -266,6 +266,10 @@ def resize_regions(
     if not inplace:
         rdf = rdf.copy()
 
+    # Normalise once: per-row sizes become an array, so every use below is
+    # elementwise by construction rather than by pandas list coercion.
+    if not np.isscalar(new_size):
+        new_size = np.asarray(new_size)
     sizes = rdf.stop - rdf.start
     new_start = Region.get_resize_starts(rdf.start, sizes, new_size, rdf.strand)
     new_stop = new_start + new_size
@@ -340,7 +344,7 @@ def bin_regions_into_windows(
         stride = window_size
     if window_size % stride != 0:
         raise ValueError(
-            f"window size ({window_size}) must be evenly divisble "
+            f"window size ({window_size}) must be evenly divisible "
             f"by stride ({stride})"
         )
 

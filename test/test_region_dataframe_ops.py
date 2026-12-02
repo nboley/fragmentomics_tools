@@ -529,7 +529,7 @@ class TestBinRegionsIntoWindows:
         return str(exc.value)
 
     def test_window_not_multiple_of_stride_refused(self):
-        self._assert_refused(_one_region(1000, 2000), "evenly divisble",
+        self._assert_refused(_one_region(1000, 2000), "evenly divisible",
                              window_size=300, stride=200)
 
     def test_length_not_multiple_of_stride_refused(self):
@@ -578,7 +578,7 @@ class TestBinRegionsIntoWindows:
         # Each case must be refused by ITS guard, not by some later error.
         lines = out.stdout.splitlines()
         assert len(lines) == 3, out.stdout
-        for line, want in zip(lines, ["evenly divisble", "not a multiple of stride",
+        for line, want in zip(lines, ["evenly divisible", "not a multiple of stride",
                                       "shorter than window_size"]):
             assert want in line, line
 
@@ -615,6 +615,33 @@ def test_srdf_bin_overlapping_windows_subsets_arrays():
         fa = row.fragment_array
         assert (fa.region.start, fa.region.stop) == (row.start, row.stop)
         assert 1000 <= row.start and row.stop <= 2000
+
+
+def test_srdf_bin_overlapping_windows_fragment_content():
+    """Each window's fragments equal an independent filter over the parent's
+    raw arrays (not subset_by_region, the code under test). The library rule
+    (valid_idxs) keeps a fragment whose start lies in [lo, hi) or whose stop
+    lies in (lo, hi], unclipped; it is not strict containment."""
+    start, stop = 1000, 2000
+    raw_starts = np.array([0, 100, 150, 199, 200, 390, 500, 610, 700, 845])
+    raw_stops = np.array([150, 250, 400, 401, 400, 600, 650, 790, 1000, 1000])
+    raw_w = np.linspace(0.5, 5.0, len(raw_starts))
+    rfa = RegionFragmentArray(raw_starts, raw_stops,
+                              Region("chr1", start, stop, ref="hg38"),
+                              weights=raw_w, max_frag_len=511)
+    srdf = _make_srdf_with_fragments(start, stop)
+    srdf["fragment_array"] = [rfa]
+    result = srdf.bin_regions_into_windows(400, stride=200)
+    assert len(result) == 4
+    for row in result.itertuples():
+        lo, hi = row.start - start, row.stop - start
+        keep = (((raw_starts >= lo) & (raw_starts < hi))
+                | ((raw_stops > lo) & (raw_stops <= hi)))
+        fa = row.fragment_array
+        order = np.lexsort((fa.stops_0, fa.starts_0))
+        np.testing.assert_array_equal(fa.starts_0[order], raw_starts[keep] - lo)
+        np.testing.assert_array_equal(fa.stops_0[order], raw_stops[keep] - lo)
+        np.testing.assert_allclose(fa.weights[order], raw_w[keep])
 
 
 class TestSRDFTruncateRegionsCoupling:

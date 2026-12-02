@@ -35,9 +35,12 @@ bedtools `-wa -wb`, not a clip. Nothing in the library returns the geometric
 intersection, and the overlap *length* (`overlap_bases`) is provided instead
 because no caller has needed the clipped coordinates.
 
-**Valid-mode binning is centred, not start-anchored.**
-`bin_regions_into_windows` must distribute the leftover remainder equally at
-both ends. Callers centre regions on a feature
+**The pre-binning trim is centred, not start-anchored.**
+`bin_regions_into_windows` no longer has a `mode=`; regions must already be a
+stride multiple, and callers trim with
+`resize_regions(stride * (region_lengths // stride))`. That trim must
+distribute the leftover remainder equally at both ends, in 5'->3' space so
+minus-strand sites mirror plus-strand ones (owner ruling D14, 2026-12-02). Callers centre regions on a feature
 (`center_on_summit().resize_regions(...)`) and then bin; start-anchoring drops
 the whole remainder off the right and silently decentres every meta-profile.
 This broke once and was caught only because a guard test pins exact
