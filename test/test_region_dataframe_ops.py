@@ -620,11 +620,20 @@ def test_srdf_bin_overlapping_windows_subsets_arrays():
 def test_srdf_bin_overlapping_windows_fragment_content():
     """Each window's fragments equal an independent filter over the parent's
     raw arrays (not subset_by_region, the code under test). The library rule
-    (valid_idxs) keeps a fragment whose start lies in [lo, hi) or whose stop
-    lies in (lo, hi], unclipped; it is not strict containment."""
+    (``valid_idxs``) has THREE branches, not two: it keeps a fragment whose
+    start lies in [lo, hi), or whose stop lies in (lo, hi], **or which
+    straddles the window entirely** (start < lo and stop > hi). Fragments are
+    never clipped, and this is not strict containment.
+
+    The straddle branch is easy to omit from an oracle, and an oracle without
+    it still passes on any dataset whose fragments are all shorter than the
+    window -- which is why ``151-651`` is here: at 500 bp it is longer than
+    the 400 bp window and straddles [200, 600), so exactly one window
+    exercises that branch. Do not shorten it.
+    """
     start, stop = 1000, 2000
-    raw_starts = np.array([0, 100, 150, 199, 200, 390, 500, 610, 700, 845])
-    raw_stops = np.array([150, 250, 400, 401, 400, 600, 650, 790, 1000, 1000])
+    raw_starts = np.array([0, 100, 150, 151, 199, 200, 390, 500, 610, 700, 845])
+    raw_stops = np.array([150, 250, 400, 651, 401, 400, 600, 650, 790, 1000, 1000])
     raw_w = np.linspace(0.5, 5.0, len(raw_starts))
     rfa = RegionFragmentArray(raw_starts, raw_stops,
                               Region("chr1", start, stop, ref="hg38"),
@@ -636,7 +645,8 @@ def test_srdf_bin_overlapping_windows_fragment_content():
     for row in result.itertuples():
         lo, hi = row.start - start, row.stop - start
         keep = (((raw_starts >= lo) & (raw_starts < hi))
-                | ((raw_stops > lo) & (raw_stops <= hi)))
+                | ((raw_stops > lo) & (raw_stops <= hi))
+                | ((raw_starts < lo) & (raw_stops > hi)))
         fa = row.fragment_array
         order = np.lexsort((fa.stops_0, fa.starts_0))
         np.testing.assert_array_equal(fa.starts_0[order], raw_starts[keep] - lo)
