@@ -395,8 +395,14 @@ SRDF_OPS = [
      lambda g, s: g.resize_regions(s, np.arange(600, 600 + 37 * len(s), 37))),
     # The *_valid labels are kept so the frozen rows stay keyed: they were
     # captured with the deleted mode="valid", which centre-trimmed each row
-    # to a stride multiple. resize_regions does that trim, and the result is
-    # proven identical to the frozen rows.
+    # to a stride multiple. Every manifest region is REGION_SIZE = 2048 bp,
+    # a multiple of 512 and 128, so the resize below is an exact no-op on
+    # every row. These rows therefore pin the exact-bin path and the
+    # fragment-array coupling on already-fitting rows; they prove NOTHING
+    # about the trim. resize_regions is not identical to the old valid
+    # trim in general: it is strand-aware, so minus-strand rows and odd new
+    # lengths move 1 bp (owner ruling D14, 2026-12-02). The trim itself is
+    # tested in test_region_dataframe_ops.py.
     ("bin_512_valid",
      lambda s: s.resize_regions(512 * (s.region_lengths // 512))
                 .bin_regions_into_windows(512),

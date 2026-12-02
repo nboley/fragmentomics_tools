@@ -678,10 +678,11 @@ class TestSrdfFrozenReference:
             self._fail("override", diff)
 
     # mode="valid" was deleted. Its replacement is a caller-side
-    # composition: resize each row to a stride multiple (resize_regions
-    # centres, which is what valid's offset did), then bin.
-    # This pins that the composition reproduces the frozen valid rows --
-    # data and refusals alike -- through both paths.
+    # composition: resize each row to a stride multiple, then bin.
+    # Every manifest region is 2048 bp, a multiple of both strides, so the
+    # resize is an exact no-op here. This pins the exact-bin path and the
+    # fragment-array coupling on already-fitting rows, and nothing about
+    # the trim (which is strand-aware and differs from the old rule).
     VALID_AS_COMPOSITION = [
         ("bin_512_valid", 512, 512),
         ("bin_512_stride_128_valid", 512, 128),

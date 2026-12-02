@@ -438,12 +438,8 @@ class TestBinRegionsIntoWindows:
         with pytest.raises(TypeError):
             _one_region(1000, 2000).bin_regions_into_windows(100, mode="exact")
 
-    @pytest.mark.parametrize("window_size,stride", [
-        (100, 100), (200, 100), (400, 100), (512, 128), (512, 512), (300, 50),
-    ])
-    def test_resize_then_bin_reproduces_old_valid(self, window_size, stride):
-        """mode="valid" is replaced by resize_regions(stride * (L // stride))
-        then binning. Ragged lengths, odd and even remainders."""
+    @staticmethod
+    def _trim_then_bin(window_size, stride, strand):
         lengths = list(range(window_size, window_size + 3 * stride + 7))
         starts = [10_000 + 7 * i for i in range(len(lengths))]
         rdf = RegionDataFrame(
@@ -451,17 +447,61 @@ class TestBinRegionsIntoWindows:
                 "contig": ["chr1"] * len(lengths),
                 "start": starts,
                 "stop": [s + L for s, L in zip(starts, lengths)],
+                "strand": [strand] * len(lengths),
             }),
             ref="hg38",
         )
-        got = rdf.resize_regions(
-            stride * (rdf.region_lengths // stride)
-        ).bin_regions_into_windows(window_size, stride=stride)
-        want = [w for s, L in zip(starts, lengths)
-                for w in _old_valid_windows(s, s + L, window_size, stride)]
-        assert list(zip(got["start"], got["stop"])) == want
-        assert list(got.index) == [i for i, (s, L) in enumerate(zip(starts, lengths))
-                                   for _ in _old_valid_windows(s, s + L, window_size, stride)]
+        trimmed = rdf.resize_regions(stride * (rdf.region_lengths // stride))
+        binned = trimmed.bin_regions_into_windows(window_size, stride=stride)
+        return starts, lengths, trimmed, binned
+
+    @pytest.mark.parametrize("strand", ["+", "-", "."])
+    @pytest.mark.parametrize("window_size,stride", [
+        (100, 100), (200, 100), (400, 100), (512, 128), (512, 512), (300, 50),
+        (101, 101), (15, 5),
+    ])
+    def test_resize_then_bin_trim_is_rc_mirror(self, window_size, stride, strand):
+        """mode="valid" is replaced by resize_regions(stride * (L // stride))
+        then binning. Ragged lengths, odd and even remainders, odd strides.
+
+        The contract (owner ruling D14, 2026-12-02) is the RC-mirror
+        invariant: the trim is defined in 5'->3' space, so a minus-strand
+        row loses on its left what a plus-strand row loses on its right.
+        Strandless rows trim as plus-strand rows.
+
+        The old mode="valid" ignored strand and so broke this invariant; it
+        is a defect, not a baseline. _old_valid_windows is compared only
+        where the two rules agree (strand +/. with an even trimmed length).
+        That check documents the scope of agreement, not correctness.
+        """
+        starts, lengths, trimmed, binned = self._trim_then_bin(
+            window_size, stride, strand)
+        _, _, plus, _ = self._trim_then_bin(window_size, stride, "+")
+        left = (trimmed["start"] - pd.Series(starts, index=trimmed.index)).to_numpy()
+        plus_left = (plus["start"] - pd.Series(starts, index=plus.index)).to_numpy()
+        removed = np.asarray(lengths) - stride * (np.asarray(lengths) // stride)
+        plus_right = removed - plus_left
+        assert ((trimmed["stop"] - trimmed["start"]).to_numpy()
+                == np.asarray(lengths) - removed).all()
+        assert (left >= 0).all() and (removed - left >= 0).all()
+        if strand == "-":
+            np.testing.assert_array_equal(left, plus_right)
+        else:
+            np.testing.assert_array_equal(left, plus_left)
+
+        # The windows tile the trimmed row exactly.
+        for i, row in trimmed.iterrows():
+            w = binned.loc[[i]]
+            assert w["start"].min() == row["start"]
+            assert w["stop"].max() == row["stop"]
+
+        # Scope of agreement with the deleted rule.
+        if strand != "-":
+            for i, (s, L) in enumerate(zip(starts, lengths)):
+                if (L - removed[i]) % 2 == 0:
+                    got = binned.loc[[i]]
+                    assert list(zip(got["start"], got["stop"])) == \
+                        _old_valid_windows(s, s + L, window_size, stride)
 
     @pytest.mark.parametrize("region_len,window_size,expected", [
         (1000, 300, [(1050, 1350), (1350, 1650), (1650, 1950)]),

@@ -319,6 +319,19 @@ def bin_regions_into_windows(
 
         rdf.resize_regions(stride * (rdf.region_lengths // stride))
 
+    That trim is NOT identical to the removed ``mode="valid"``. It is
+    identical only for strand ``+``/``.`` when ``stride * (L // stride)``
+    is even. Minus-strand rows and odd new lengths move 1 bp, on purpose:
+    ``resize_regions`` centres in 5'->3' space, so reverse-complement
+    equivalent sites line up (the old rule ignored strand, which shifted
+    minus-strand sites 1 bp against plus-strand ones).
+
+    Drop rows with ``L < window_size`` before the trim. A row with
+    ``L < stride`` trims to length 0. On a plain RegionDataFrame binning
+    then reports "shorter than window_size", but on a
+    SampleAndRegionDataFrame the resize itself fails first, with a
+    subregion error that does not name the real cause.
+
     :param window_size: the size of the window
     :param stride: stride length, default ``window_size``.
         ``window_size % stride`` must be 0.
@@ -344,8 +357,9 @@ def bin_regions_into_windows(
     # window_size != stride case has no analogue outside bedtools.
     # These are `raise`, not `assert`, so `python -O` cannot strip them.
     migration = (
-        "trim first with "
-        "resize_regions(stride * (region_lengths // stride))"
+        "drop rows shorter than window_size, then trim with "
+        "resize_regions(stride * (region_lengths // stride)) "
+        "(a strand-aware centre trim, not the old mode='valid')"
     )
     lengths = (rdf["stop"] - rdf["start"]).to_numpy()
     for check, what in (
