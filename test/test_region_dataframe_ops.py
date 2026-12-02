@@ -470,9 +470,12 @@ class TestBinRegionsIntoWindows:
         Strandless rows trim as plus-strand rows.
 
         The old mode="valid" ignored strand and so broke this invariant; it
-        is a defect, not a baseline. _old_valid_windows is compared only
-        where the two rules agree (strand +/. with an even trimmed length).
-        That check documents the scope of agreement, not correctness.
+        is a defect, not a baseline. _old_valid_windows is compared on
+        strand +/. rows whose trimmed length E is even. That is a subset of
+        where the rules agree, not all of it: they differ by 1 bp exactly
+        when L is even and E odd (strand +/.) or L odd and E even (strand -);
+        see bin_regions_into_windows. The check documents agreement, not
+        correctness.
         """
         starts, lengths, trimmed, binned = self._trim_then_bin(
             window_size, stride, strand)

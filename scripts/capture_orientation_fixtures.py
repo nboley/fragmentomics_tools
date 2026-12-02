@@ -264,8 +264,10 @@ def capture():
             status=resize_status,
         )
 
-    # Bin into windows (512bp), centre-trimmed to a multiple of 512 first
-    # (what the deleted mode="valid" did)
+    # Bin into windows (512bp), centre-trimmed to a multiple of 512 first.
+    # This replaces the deleted mode="valid" but is not identical to it: the
+    # trim is strand-aware (owner ruling D14). Rows here are 2048 bp, so the
+    # trim is a no-op.
     srdf_binned = srdf.resize_regions(
         512 * (srdf.region_lengths // 512)
     ).bin_regions_into_windows(512)

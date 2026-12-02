@@ -460,7 +460,7 @@ class TestOnResizeMatchesSrdfOverrides:
 
 @pytest.mark.requires_real_data
 class TestOverrideRefusals:
-    """The three refusals the SRDF overrides make today when fragment arrays
+    """The refusals the SRDF overrides make today when fragment arrays
     are attached. Design rule 2: 4a-ii must match them, and 4a-ii deletes the
     code that makes them, so they are pinned here against the code that runs.
     Each pins the exception type, a message substring, and that the caller's
