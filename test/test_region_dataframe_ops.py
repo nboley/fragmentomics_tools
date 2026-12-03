@@ -818,3 +818,136 @@ class TestSRDFTruncateRegionsCoupling:
             "If this fails, it means the bypass path now ALSO resizes "
             "fragment arrays, and this discrimination test needs updating."
         )
+
+
+# ── shared mixed-strand multi-row fixture ─────────────────────────────
+#
+# Single-row frames cannot reach the cases the row-wise geometry guards
+# exist for (a per-frame strand, a positional-vs-label mismatch). This
+# frame mixes every strand with even and odd lengths, on a non-default,
+# non-monotonic index. Row-wise geometry tests use it as their default.
+
+MIXED_STARTS = [1000, 5000, 9000, 13000, 17000, 21000]
+MIXED_LENGTHS = [100, 201, 150, 101, 200, 301]
+MIXED_STRANDS = ["+", "-", ".", "-", "+", "-"]
+MIXED_INDEX = [7, 3, 11, 0, 5, 2]
+
+
+def mixed_rdf():
+    return RegionDataFrame(
+        pd.DataFrame(
+            {"contig": ["chr1"] * 6, "start": MIXED_STARTS,
+             "stop": [s + n for s, n in zip(MIXED_STARTS, MIXED_LENGTHS)],
+             "strand": MIXED_STRANDS},
+            index=MIXED_INDEX,
+        ),
+        ref="hg38",
+    )
+
+
+def mixed_srdf_with_arrays():
+    rdf = mixed_rdf()
+    srdf = SampleAndRegionDataFrame(
+        pd.DataFrame(rdf).assign(sample_id="s"), ref="hg38"
+    )
+    srdf["fragment_array"] = [
+        RegionFragmentArray(
+            np.array([10, 20]), np.array([60, 80]),
+            Region("chr1", a, a + n, s, ref="hg38"), max_frag_len=511,
+        )
+        for a, n, s in zip(MIXED_STARTS, MIXED_LENGTHS, MIXED_STRANDS)
+    ]
+    assert srdf.has_fragment_array
+    return srdf
+
+
+def _oriented_index(start, stop, strand, pos):
+    return stop - 1 - pos if strand == "-" else pos - start
+
+
+class TestMixedFrameCenterOnSummit:
+    """F2: center_on_summit reads each row's own strand."""
+
+    @pytest.mark.parametrize("offset_branch", [False, True])
+    def test_every_row_puts_summit_at_oriented_half(self, offset_branch):
+        rdf = mixed_rdf()
+        # A summit off-centre in every row, so a centring move is required.
+        summits = np.array(MIXED_STARTS) + np.array(MIXED_LENGTHS) // 3
+        rdf["summit"] = summits - (np.array(MIXED_STARTS) if offset_branch else 0)
+        out = rdf.center_on_summit()
+        assert list(out.index) == MIXED_INDEX
+        for i, (st, sp, s) in enumerate(zip(out.start, out.stop, out.strand)):
+            assert sp - st == MIXED_LENGTHS[i]
+            assert _oriented_index(st, sp, s, summits[i]) == MIXED_LENGTHS[i] // 2, i
+
+
+class TestMixedFrameResizeValidation:
+    def test_srdf_with_arrays_misaligned_series_names_alignment(self):
+        """F1: the alignment check runs before the positional widening check.
+
+        By label every row shrinks; by position row 0 gets 291 > 100 bp,
+        so a widening check reached first would answer with the wrong error.
+        """
+        srdf = mixed_srdf_with_arrays()
+        by_label = pd.Series(np.array(MIXED_LENGTHS) - 10, index=srdf.index)
+        sizes = by_label.iloc[::-1]
+        assert (sizes.to_numpy() > np.array(MIXED_LENGTHS)).any()
+        assert (sizes.reindex(srdf.index) <= srdf.region_lengths).all()
+        with pytest.raises(ValueError) as exc:
+            srdf.resize_regions(sizes)
+        msg = str(exc.value)
+        assert ".to_numpy()" in msg and ".reindex(rdf.index)" in msg
+        assert "can not expand" not in msg
+
+    @pytest.mark.parametrize("bad", [0, -5])
+    def test_nonpositive_new_size_raises_naming_first_bad_row(self, bad):
+        """F3: a size < 1 raises, naming the first bad row (here row 3)."""
+        rdf = mixed_rdf()
+        sizes = np.array(MIXED_LENGTHS) - 10
+        sizes[3] = bad
+        sizes[5] = bad
+        with pytest.raises(ValueError, match=r"row 3 \(chr1:13000-13101\)"):
+            rdf.resize_regions(sizes)
+
+    def test_nonpositive_scalar_raises(self):
+        with pytest.raises(ValueError, match="new_size must be >= 1"):
+            mixed_rdf().resize_regions(0)
+
+    def test_nonpositive_raises_on_srdf_with_arrays(self):
+        with pytest.raises(ValueError, match="new_size must be >= 1"):
+            mixed_srdf_with_arrays().resize_regions(
+                [50, 50, 50, 0, 50, 50]
+            )
+
+    @pytest.mark.parametrize("cls", ["rdf", "srdf"])
+    @pytest.mark.parametrize("sizes", [[50], [50, 60], np.array([50] * 7)])
+    def test_wrong_length_sequence_raises(self, cls, sizes):
+        """F7: a non-scalar needs exactly one entry per row."""
+        frame = mixed_rdf() if cls == "rdf" else mixed_srdf_with_arrays()
+        with pytest.raises(ValueError, match="one size per row"):
+            frame.resize_regions(sizes)
+
+    def test_scalar_still_broadcasts(self):
+        """Pins unchanged behaviour: passes before and after."""
+        out = mixed_rdf().resize_regions(50)
+        assert list(out.stop - out.start) == [50] * 6
+        assert list(out.index) == MIXED_INDEX
+
+
+class TestNegativeAmountsRaiseValueError:
+    def test_expand_regions(self):
+        with pytest.raises(ValueError, match="non-negative"):
+            mixed_rdf().expand_regions(left_amt=-1)
+
+    def test_truncate_regions(self):
+        with pytest.raises(ValueError, match="non-negative"):
+            mixed_rdf().truncate_regions(right_amt=-1)
+
+    def test_region_truncate(self):
+        with pytest.raises(ValueError, match="non-negative"):
+            Region("chr1", 1000, 1100).truncate(left_amt=-1)
+
+    def test_fragment_array_truncate(self):
+        fa = mixed_srdf_with_arrays().fragment_array.iloc[0]
+        with pytest.raises(ValueError, match="non-negative"):
+            fa.truncate(right_amt=-1)

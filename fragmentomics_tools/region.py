@@ -93,8 +93,8 @@ class Region(DataClassMixin):
         return self.right_shift(new_length - self.length)
 
     def truncate(self, /, left_amt=0, right_amt=0):
-        assert left_amt >= 0
-        assert right_amt >= 0
+        if left_amt < 0 or right_amt < 0:
+            raise ValueError("left_amt and right_amt must be non-negative")
         return self.replace(start=self.start + left_amt, stop=self.stop - right_amt)
 
     def five_prime_shift(self, offset: int = 0):

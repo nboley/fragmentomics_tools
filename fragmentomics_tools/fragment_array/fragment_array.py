@@ -697,7 +697,8 @@ class FragmentArray:
 
     def truncate(self, /, left_amt=0, right_amt=0):
         """Make self smaller by left_amt and/or right_amt"""
-        assert left_amt >= 0 and right_amt >= 0
+        if left_amt < 0 or right_amt < 0:
+            raise ValueError("left_amt and right_amt must be non-negative")
         if left_amt > 0:
             self = self._replace(
                 starts_0=self.starts_0 - left_amt,

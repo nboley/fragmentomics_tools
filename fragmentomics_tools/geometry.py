@@ -197,8 +197,10 @@ def check_nonneg_resize_amounts(left_amt, right_amt) -> None:
     *validation* does not, and two copies of one rule is what CLAUDE.md's
     first rule exists to prevent.
     """
-    assert (np.array(left_amt) >= 0).all()
-    assert (np.array(right_amt) >= 0).all()
+    if not (np.array(left_amt) >= 0).all():
+        raise ValueError("left_amt must be non-negative")
+    if not (np.array(right_amt) >= 0).all():
+        raise ValueError("right_amt must be non-negative")
 
 
 def check_truncation_fits(rdf: "RegionDataFrame", left_amt, right_amt) -> None:
@@ -280,7 +282,9 @@ def check_new_size_alignment(rdf: "RegionDataFrame", new_size) -> None:
     Identical indexes, duplicate labels included, are unambiguous, which
     keeps `resize_regions(stride * (rdf.region_lengths // stride))` working
     after binning. Scalars, lists, tuples and ndarrays are positional and
-    pass. A `raise`, not an `assert`, so `python -O` cannot strip it.
+    pass. Any non-scalar must hold exactly one entry per row; a length-1
+    sequence is not broadcast. A `raise`, not an `assert`, so `python -O`
+    cannot strip it.
     """
     if isinstance(new_size, pd.Series) and not new_size.index.equals(rdf.index):
         raise ValueError(
@@ -288,6 +292,29 @@ def check_new_size_alignment(rdf: "RegionDataFrame", new_size) -> None:
             "matching by position and by label disagree. Pass "
             "new_size.to_numpy() to match by position, or "
             "new_size.reindex(rdf.index) to match by label."
+        )
+    if not np.isscalar(new_size) and len(new_size) != len(rdf):
+        raise ValueError(
+            f"new_size has {len(new_size)} entries but the frame has "
+            f"{len(rdf)} rows; pass a scalar or one size per row."
+        )
+
+
+def check_new_size_positive(rdf: "RegionDataFrame", new_size) -> None:
+    """Refuse any ``new_size < 1``, naming the first bad row.
+
+    A zero size gives an empty region and a negative one an inverted
+    interval; neither is a region.
+    """
+    sizes = np.broadcast_to(np.asarray(new_size), (len(rdf),))
+    bad = sizes < 1
+    if bad.any():
+        i = int(bad.argmax())
+        row = rdf.iloc[i]
+        raise ValueError(
+            f"new_size must be >= 1; row {i} "
+            f"({row['contig']}:{row['start']}-{row['stop']}) "
+            f"has new_size {sizes[i]}"
         )
 
 
@@ -310,6 +337,7 @@ def resize_regions(
     # index, so position and label agree.
     if not np.isscalar(new_size):
         new_size = np.asarray(new_size)
+    check_new_size_positive(rdf, new_size)
     sizes = rdf.stop - rdf.start
     new_start = Region.get_resize_starts(rdf.start, sizes, new_size, rdf.strand)
     new_stop = new_start + new_size
@@ -382,11 +410,7 @@ def bin_regions_into_windows(
     which shifted minus-strand sites 1 bp against plus-strand ones and
     smeared any motif-anchored meta-profile built from both.
 
-    Drop rows with ``L < window_size`` before the trim. A row with
-    ``L < stride`` trims to length 0. On a plain RegionDataFrame binning
-    then reports "shorter than window_size", but on a
-    SampleAndRegionDataFrame the resize itself fails first, with a
-    subregion error that does not name the real cause.
+    Drop rows with ``L < window_size`` before the trim.
 
     :param window_size: the size of the window
     :param stride: stride length, default ``window_size``.
