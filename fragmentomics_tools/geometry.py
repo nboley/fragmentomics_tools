@@ -272,6 +272,25 @@ def truncate_regions(
 
 # ── resize_regions ─────────────────────────────────────────────────
 
+def check_new_size_alignment(rdf: "RegionDataFrame", new_size) -> None:
+    """Refuse a Series `new_size` whose index is not exactly `rdf.index`.
+
+    Such a Series is ambiguous: matching by position and by label give
+    different rows, and nothing here can tell which the caller meant.
+    Identical indexes, duplicate labels included, are unambiguous, which
+    keeps `resize_regions(stride * (rdf.region_lengths // stride))` working
+    after binning. Scalars, lists, tuples and ndarrays are positional and
+    pass. A `raise`, not an `assert`, so `python -O` cannot strip it.
+    """
+    if isinstance(new_size, pd.Series) and not new_size.index.equals(rdf.index):
+        raise ValueError(
+            "new_size is a Series whose index differs from the frame's, so "
+            "matching by position and by label disagree. Pass "
+            "new_size.to_numpy() to match by position, or "
+            "new_size.reindex(rdf.index) to match by label."
+        )
+
+
 def resize_regions(
     rdf: "RegionDataFrame",
     new_size: Union[int, Sequence[int]],
@@ -284,12 +303,11 @@ def resize_regions(
     if not inplace:
         rdf = rdf.copy()
 
+    check_new_size_alignment(rdf, new_size)
     # Normalise once: per-row sizes become an array, so every use below is
-    # elementwise by construction rather than by pandas list coercion.
-    # Side effect: a pandas Series `new_size` now matches rows by POSITION,
-    # not by index label. The two differ only when its index order differs
-    # from the frame's; position is the safer reading after binning, which
-    # can produce duplicate labels. Nothing else records this shift.
+    # elementwise by construction rather than by pandas list coercion. The
+    # check above guarantees a Series reaching here has the frame's exact
+    # index, so position and label agree.
     if not np.isscalar(new_size):
         new_size = np.asarray(new_size)
     sizes = rdf.stop - rdf.start

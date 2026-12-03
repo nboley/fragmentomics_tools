@@ -1485,6 +1485,10 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         return super().expand_regions(*args, **kwargs)
 
     def resize_regions(self, new_size, *args, **kwargs):
+        from fragmentomics_tools.geometry import check_new_size_alignment
+        # Before the widening check below, which compares positionally and
+        # would otherwise answer a misaligned Series with the wrong error.
+        check_new_size_alignment(self, new_size)
         if self.has_fragment_array:
             if (self.region_lengths < numpy.array(new_size)).any():
                 raise ValueError(

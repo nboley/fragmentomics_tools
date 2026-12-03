@@ -277,6 +277,52 @@ class TestCenterOnSummitStrand:
         assert int(out.start.iloc[0]) == self.SUMMIT - length // 2
 
 
+class TestResizeSeriesNewSize:
+    """A Series new_size must carry the frame's exact index, or it raises."""
+
+    @staticmethod
+    def _rdf(index):
+        return RegionDataFrame(
+            pd.DataFrame(
+                {"contig": ["chr1"] * 3, "start": [1000, 2000, 3000],
+                 "stop": [1100, 2200, 3300], "strand": ["+"] * 3},
+                index=index,
+            ),
+            ref="hg38",
+        )
+
+    def test_identical_index_passes(self):
+        rdf = self._rdf([0, 1, 2])
+        out = rdf.resize_regions(pd.Series([10, 20, 30], index=rdf.index))
+        assert list(out.stop - out.start) == [10, 20, 30]
+
+    def test_identical_duplicate_labels_pass(self):
+        rdf = self._rdf([0, 0, 1])
+        out = rdf.resize_regions(64 * (rdf.region_lengths // 64))
+        assert list(out.stop - out.start) == [64, 192, 256]
+
+    @pytest.mark.parametrize("cls", [RegionDataFrame, SampleAndRegionDataFrame])
+    def test_reordered_index_raises_naming_both_remedies(self, cls):
+        rdf = self._rdf([0, 1, 2])
+        if cls is SampleAndRegionDataFrame:
+            rdf = SampleAndRegionDataFrame(
+                pd.DataFrame(rdf).assign(sample_id="s"), ref="hg38"
+            )
+        sizes = pd.Series([10, 20, 30], index=[2, 1, 0])
+        with pytest.raises(ValueError) as exc:
+            rdf.resize_regions(sizes)
+        assert ".to_numpy()" in str(exc.value)
+        assert ".reindex(rdf.index)" in str(exc.value)
+
+    @pytest.mark.parametrize(
+        "sizes", [[10, 20, 30], (10, 20, 30), np.array([10, 20, 30])]
+    )
+    def test_positional_sequences_unchanged(self, sizes):
+        rdf = self._rdf([2, 1, 0])
+        out = rdf.resize_regions(sizes)
+        assert list(out.stop - out.start) == [10, 20, 30]
+
+
 class TestOverlapsWithMissingContig:
     """Replacing the old TestOverlapsRdf with the new API."""
 
