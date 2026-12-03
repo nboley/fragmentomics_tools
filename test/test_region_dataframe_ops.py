@@ -224,6 +224,59 @@ class TestCenterOnSummit:
         assert int(result.start.iloc[0]) != original_start
 
 
+class TestCenterOnSummitStrand:
+    """D14: a summit lands at the same 5'->3' index on every strand.
+
+    The fixture holds every strand at both even and odd ``L``, so the
+    minus-strand even-``L`` case -- the only one that differs from the
+    strand-blind formula -- is always reached.
+    """
+
+    SUMMIT = 1000
+
+    @staticmethod
+    def _rdf(strand, length, offset_branch):
+        start = 1000 - 37
+        summit = TestCenterOnSummitStrand.SUMMIT
+        return RegionDataFrame(
+            pd.DataFrame({
+                "contig": ["chr1"], "start": [start],
+                "stop": [start + length], "strand": [strand],
+                "summit": [summit - start if offset_branch else summit],
+            }),
+            ref="hg38",
+        )
+
+    @classmethod
+    def _oriented_index(cls, strand, length, offset_branch):
+        out = cls._rdf(strand, length, offset_branch).center_on_summit()
+        start, stop = int(out.start.iloc[0]), int(out.stop.iloc[0])
+        assert stop - start == length
+        if strand == "-":
+            return stop - 1 - cls.SUMMIT
+        return cls.SUMMIT - start
+
+    @pytest.mark.parametrize("offset_branch", [False, True])
+    @pytest.mark.parametrize("length", [100, 101, 200, 201])
+    def test_oriented_summit_index_equal_across_strands(
+        self, length, offset_branch
+    ):
+        idx = {
+            s: self._oriented_index(s, length, offset_branch)
+            for s in ("+", "-", ".")
+        }
+        assert len(set(idx.values())) == 1, idx
+
+    @pytest.mark.parametrize("offset_branch", [False, True])
+    @pytest.mark.parametrize("length", [100, 101, 200, 201])
+    @pytest.mark.parametrize("strand", ["+", "."])
+    def test_plus_and_strandless_match_old_formula(
+        self, strand, length, offset_branch
+    ):
+        out = self._rdf(strand, length, offset_branch).center_on_summit()
+        assert int(out.start.iloc[0]) == self.SUMMIT - length // 2
+
+
 class TestOverlapsWithMissingContig:
     """Replacing the old TestOverlapsRdf with the new API."""
 

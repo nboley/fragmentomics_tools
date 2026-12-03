@@ -55,6 +55,20 @@ def region_lengths(rdf: "RegionDataFrame") -> pd.Series:
 # ── center_on_summit ────────────────────────────────────────────────
 
 def center_on_summit(rdf: "RegionDataFrame", inplace: bool = False):
+    """Move each region, keeping its length ``L``, so it is centred on its summit.
+
+    ``summit`` is either an absolute coordinate inside ``[start, stop)`` or,
+    if not every summit is, an offset from ``start``.
+
+    Strand-aware: the summit lands at index ``L // 2`` read 5'->3' on every
+    strand, so reverse-complement equivalent sites line up. For plus-strand
+    and strandless rows that is genomic index ``L // 2``; for minus-strand
+    rows with even ``L`` it is genomic index ``L // 2 - 1``. The placement
+    is `Region.get_resize_starts` applied to the 1 bp summit, the same rule
+    `resize_regions` uses.
+    """
+    from fragmentomics_tools.region import Region
+
     if "summit" not in rdf.columns:
         raise TypeError(
             "Must contain a 'summit' column to center on the summit."
@@ -64,15 +78,19 @@ def center_on_summit(rdf: "RegionDataFrame", inplace: bool = False):
     lengths = (rdf.stop - rdf.start).copy()
 
     if ((rdf.summit >= rdf.start) & (rdf.summit < rdf.stop)).all():
-        rdf["start"] = rdf.summit - lengths // 2
+        summit = rdf.summit
     elif (rdf.summit <= region_lengths(rdf)).all():
-        rdf["start"] = rdf.start + rdf.summit - lengths // 2
+        summit = rdf.start + rdf.summit
     else:
         raise ValueError(
             "summits must either be within the region interval or less "
             "than the length of the region."
         )
 
+    strand = rdf.strand.to_numpy() if "strand" in rdf.columns else None
+    rdf["start"] = Region.get_resize_starts(
+        summit.to_numpy(), 1, lengths.to_numpy(), strand
+    )
     rdf["stop"] = rdf.start + lengths
     return rdf.drop(columns=["summit"])
 
