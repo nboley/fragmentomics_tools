@@ -484,7 +484,6 @@ class Region(DataClassMixin):
         rv = type(self)(
             self.chrom, new_start, new_stop, self.strand, self.ref, self.data
         )
-        # assert rv.midpoint == self.midpoint, f"New mp: {self.midpoint} VS Old mp: {rv.midpoint}"
 
         return rv
 

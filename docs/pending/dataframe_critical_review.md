@@ -39,7 +39,8 @@ because no caller has needed the clipped coordinates.
 `bin_regions_into_windows` no longer has a `mode=`; regions must already be a
 stride multiple, and callers trim with
 `resize_regions(stride * (region_lengths // stride))`. That trim must
-distribute the leftover remainder equally at both ends, in 5'->3' space so
+split the leftover remainder as evenly as possible between the two ends
+(an odd remainder puts the extra base per D14), in 5'->3' space so
 minus-strand sites mirror plus-strand ones (owner ruling D14, 2026-12-02). Callers centre regions on a feature
 (`center_on_summit().resize_regions(...)`) and then bin; start-anchoring drops
 the whole remainder off the right and silently decentres every meta-profile.

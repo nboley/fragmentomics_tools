@@ -87,9 +87,9 @@ def center_on_summit(rdf: "RegionDataFrame", inplace: bool = False):
             "than the length of the region."
         )
 
-    strand = rdf.strand.to_numpy() if "strand" in rdf.columns else None
+    # RegionDataFrame.__init__ always adds a strand column.
     rdf["start"] = Region.get_resize_starts(
-        summit.to_numpy(), 1, lengths.to_numpy(), strand
+        summit.to_numpy(), 1, lengths.to_numpy(), rdf.strand.to_numpy()
     )
     rdf["stop"] = rdf.start + lengths
     return rdf.drop(columns=["summit"])
@@ -400,9 +400,7 @@ def bin_regions_into_windows(
     - strand ``-``: ``L`` is odd and ``E`` is even.
 
     Whenever ``L`` and ``E`` have the same parity the two rules agree on
-    every strand. (An earlier version of this note said they agree "only"
-    when ``E`` is even; that was wrong -- ``L`` and ``E`` both odd agrees
-    too, measured over 2340 length/stride pairs.)
+    every strand.
 
     The 1 bp move is on purpose: ``resize_regions`` centres in 5'->3'
     space, so reverse-complement equivalent sites line up. The old rule

@@ -303,7 +303,7 @@
 - `_check_has_fragment_array(self)`
 - `_resize_region_boundaries(self, left: int, right: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
 - `attach_fragment_arrays(self)`
-- `bin_regions_into_windows(self)`
+- `bin_regions_into_windows(self, window_size, stride)`
 - `expand_regions(self)`
 - `filter_outlier_counts(self, min_frags, num_sd, return_stat_columns)`
 - `get_sample_count_bounds(self, num_sd)`
