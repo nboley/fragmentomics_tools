@@ -828,7 +828,7 @@ class TestSRDFTruncateRegionsCoupling:
 # non-monotonic index. Row-wise geometry tests use it as their default.
 
 MIXED_STARTS = [1000, 5000, 9000, 13000, 17000, 21000]
-MIXED_LENGTHS = [100, 201, 150, 101, 200, 301]
+MIXED_LENGTHS = [100, 200, 150, 101, 201, 301]  # minus rows: 200, 101, 301
 MIXED_STRANDS = ["+", "-", ".", "-", "+", "-"]
 MIXED_INDEX = [7, 3, 11, 0, 5, 2]
 
