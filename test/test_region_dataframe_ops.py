@@ -951,3 +951,43 @@ class TestNegativeAmountsRaiseValueError:
         fa = mixed_srdf_with_arrays().fragment_array.iloc[0]
         with pytest.raises(ValueError, match="non-negative"):
             fa.truncate(right_amt=-1)
+
+
+class TestStrandAwareMidpoint:
+    """Region.midpoint is the base at oriented 5'->3' index L//2 (owner
+    ruling 2026-12-03); the fragment-array forwards follow it."""
+
+    @staticmethod
+    def _expected(start, stop, strand):
+        n = stop - start
+        return stop - 1 - n // 2 if strand == "-" else start + n // 2
+
+    def test_every_row_and_every_forward(self):
+        srdf = mixed_srdf_with_arrays()
+        for (st, sp, s, rfa) in zip(
+            srdf.start, srdf.stop, srdf.strand, srdf.fragment_array
+        ):
+            want = self._expected(st, sp, s)
+            assert rfa.region.midpoint == want, (st, sp, s)
+            assert rfa.midpoint == want
+            assert rfa.midpoint_0 == want - st
+            assert rfa.fragment_matrix.midpoint == want
+            assert _oriented_index(st, sp, s, want) == (sp - st) // 2
+
+    def test_minus_even_is_one_lower(self):
+        assert Region("chr1", 1000, 1100, "-").midpoint == 1049
+        assert Region("chr1", 1000, 1101, "-").midpoint == 1050
+
+    @pytest.mark.parametrize("strand", ["+", ".", None])
+    @pytest.mark.parametrize("stop", [1100, 1101])
+    def test_plus_and_strandless_unchanged(self, strand, stop):
+        """Pins unchanged behaviour: passes before and after."""
+        assert Region("chr1", 1000, stop, strand).midpoint == 1000 + (stop - 1000) // 2
+
+    def test_midpoint_equals_summit_after_centering(self):
+        rdf = mixed_rdf()
+        summits = np.array(MIXED_STARTS) + np.array(MIXED_LENGTHS) // 3
+        rdf["summit"] = summits
+        out = rdf.center_on_summit()
+        for i, (st, sp, s) in enumerate(zip(out.start, out.stop, out.strand)):
+            assert Region("chr1", st, sp, s).midpoint == summits[i], i

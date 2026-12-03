@@ -365,6 +365,21 @@ class Region(DataClassMixin):
 
     @property
     def midpoint(self):
+        """The genomic base at oriented 5'->3' index ``length // 2``.
+
+        Plus-strand and strandless: ``start + length // 2``. Minus strand:
+        ``stop - 1 - length // 2``, which is one base lower for even
+        lengths. This is where `center_on_summit` puts the summit (D14).
+
+        >>> Region("chr1", 100, 110, "+").midpoint
+        105
+        >>> Region("chr1", 100, 110, "-").midpoint
+        104
+        >>> Region("chr1", 100, 111, "-").midpoint
+        105
+        """
+        if self.strand == "-":
+            return self.stop - 1 - self.length // 2
         return self.start + self.length // 2
 
     @staticmethod
