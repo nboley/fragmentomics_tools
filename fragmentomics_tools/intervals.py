@@ -100,12 +100,14 @@ def _unmatched_pairs(a_pos, b_pos, extra_col, extra_fill):
     gives object-dtype columns that bioframe rejects as an invalid bedFrame.
     No pair can exist, so the answer is built here without the backend:
     *a_pos* rows get a null partner, then *b_pos* rows get a null partner.
+    *a_pos* rows carry *extra_fill* in *extra_col*; *b_pos* rows carry
+    ``pd.NA``, as unmatched B rows do on the non-empty path.
     """
     n_a, n_b = len(a_pos), len(b_pos)
     return pd.DataFrame({
         "a_pos": pd.array(list(a_pos) + [pd.NA] * n_b, dtype="Int64"),
         "b_pos": pd.array([pd.NA] * n_a + list(b_pos), dtype="Int64"),
-        extra_col: pd.array([extra_fill] * (n_a + n_b), dtype="Int64"),
+        extra_col: pd.array([extra_fill] * n_a + [pd.NA] * n_b, dtype="Int64"),
     })
 
 
@@ -318,8 +320,8 @@ def overlap_indices(
     if how == "anti":
         no_match = ~has_overlap
         idx = idx[no_match].copy()
-        idx["b_pos"] = pd.NA
-        idx["overlap_bases"] = 0
+        idx["b_pos"] = pd.array([pd.NA] * len(idx), dtype="Int64")
+        idx["overlap_bases"] = pd.array([0] * len(idx), dtype="Int64")
 
     return _deterministic_order(idx)
 

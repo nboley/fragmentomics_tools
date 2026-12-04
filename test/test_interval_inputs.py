@@ -161,6 +161,39 @@ class TestEmptyInput:
         else:
             assert len(r) == 0
 
+    @pytest.mark.parametrize("how", ["right", "outer"])
+    def test_overlap_indices_empty_a_matches_no_overlap(self, empty, how):
+        """An unmatched B row reads the same whether A is empty or merely
+        disjoint: null ``a_pos`` and null ``overlap_bases``."""
+        far = _rdf({"contig": ["chr2"], "start": [0], "stop": [10]})
+        r = overlap_indices(empty, _one(), how=how)
+        assert r["b_pos"].tolist() == [0]
+        assert r["a_pos"].isna().tolist() == [True]
+        assert r["overlap_bases"].isna().tolist() == [True]
+        disjoint = overlap_indices(far, _one(), how=how)
+        b_only = disjoint[disjoint["a_pos"].isna()].reset_index(drop=True)
+        pd.testing.assert_frame_equal(r, b_only)
+
+    @pytest.mark.parametrize("how", ["inner", "left", "right", "outer", "anti"])
+    def test_overlap_indices_dtypes_match_non_empty(self, empty, how):
+        """[100,200) vs disjoint chr2 [0,10): every ``how`` returns rows, so
+        the non-empty dtypes are defined for each one."""
+        a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
+        b = _rdf({"contig": ["chr2"], "start": [0], "stop": [10]})
+        expected = list(overlap_indices(a, b, how=how).dtypes)
+        assert list(overlap_indices(empty, b, how=how).dtypes) == expected
+        assert list(overlap_indices(a, empty, how=how).dtypes) == expected
+
+    def test_overlap_indices_anti_dtypes(self):
+        """Non-empty ``anti``: one unmatched A row, all columns ``Int64``."""
+        a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
+        b = _rdf({"contig": ["chr2"], "start": [0], "stop": [10]})
+        r = overlap_indices(a, b, how="anti")
+        assert [str(t) for t in r.dtypes] == ["Int64", "Int64", "Int64"]
+        assert r["a_pos"].tolist() == [0]
+        assert r["b_pos"].isna().tolist() == [True]
+        assert r["overlap_bases"].tolist() == [0]
+
     @pytest.mark.parametrize("how", ["inner", "left", "right", "outer", "anti"])
     def test_overlap_indices_empty_b(self, empty, how):
         r = overlap_indices(_one(), empty, how=how)
@@ -194,26 +227,38 @@ class TestEmptyInput:
         assert r["b_pos"].isna().tolist() == [True]
         assert r["distance"].isna().tolist() == [True]
 
+    def test_nearest_empty_dtypes(self, empty):
+        """Empty-input ``nearest`` is ``Int64`` in every column."""
+        for r in (nearest(empty, _one()), nearest(_one(), empty)):
+            assert [str(t) for t in r.dtypes] == ["Int64", "Int64", "Int64"]
+
     @pytest.mark.parametrize("same_strand", [False, True])
     def test_merge_empty(self, empty, same_strand):
         m = merge(empty, same_strand=same_strand)
         assert len(m) == 0
         assert list(m.columns) == ["contig", "start", "stop", "strand"]
         assert m.ref == "hg38"
+        expected = merge(_one(), same_strand=same_strand).dtypes
+        assert list(m.dtypes) == list(expected)
 
     @pytest.mark.parametrize("same_strand", [False, True])
     def test_cluster_empty(self, empty, same_strand):
         c = cluster(empty, same_strand=same_strand)
         assert len(c) == 0
         assert c.name == "cluster"
+        assert c.dtype == cluster(_one(), same_strand=same_strand).dtype
 
-    def test_cluster_two_frame_empty_a(self, empty):
-        assert len(cluster(empty, _one())) == 0
+    @pytest.mark.parametrize("same_strand", [False, True])
+    def test_cluster_two_frame_empty_a(self, empty, same_strand):
+        c = cluster(empty, _one(), same_strand=same_strand)
+        assert len(c) == 0
+        assert c.dtype == cluster(_one(), _one(), same_strand=same_strand).dtype
 
-    def test_cluster_two_frame_empty_b(self, empty):
-        c = cluster(_one(), empty)
-        assert len(c) == 1
-        assert not c.isna().any()
+    @pytest.mark.parametrize("same_strand", [False, True])
+    def test_cluster_two_frame_empty_b(self, empty, same_strand):
+        c = cluster(_one(), empty, same_strand=same_strand)
+        assert c.tolist() == [0]
+        assert c.dtype == cluster(_one(), _one(), same_strand=same_strand).dtype
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -252,12 +297,13 @@ class TestPlainDataFrame:
         a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
         for x, y in [(a, _plain()), (_plain(), a)]:
             r = nearest(x, y)
-            assert int(r["distance"].iloc[0]) == 0
+            assert r[["a_pos", "b_pos", "distance"]].astype(int).values.tolist() \
+                == [[0, 0, 0]]
 
     def test_cluster_two_frame(self):
         a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
-        assert len(cluster(a, _plain())) == 1
-        assert len(cluster(_plain(), a)) == 1
+        assert cluster(a, _plain()).tolist() == [0]
+        assert cluster(_plain(), a).tolist() == [0]
 
     def test_merge_plain_has_no_ref(self):
         m = merge(pd.DataFrame({"contig": ["chr1", "chr1"], "start": [0, 5],
