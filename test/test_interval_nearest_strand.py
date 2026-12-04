@@ -8,10 +8,15 @@ a.stop`` (B to the right) or ``a.start - b.stop`` (B to the left).  The
 bedtools differentials live in ``test_bedtools_equivalence.py``.
 """
 
+import os
+import shutil
+import subprocess
+
 import pandas as pd
+import pytest
 
 from fragmentomics_tools.dataframe import RegionDataFrame
-from fragmentomics_tools.intervals import nearest
+from fragmentomics_tools.intervals import nearest, overlap_indices
 
 
 def _rdf(rows, ref="hg38"):
@@ -176,3 +181,134 @@ class TestNearestDirection:
                                 same_strand=True)) == [(0, 1, 201)]
         assert _triples(nearest(_a("-"), b, direction="downstream",
                                 same_strand=True)) == [(0, None, None)]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# M4: bedtools differentials for -s, -D a, -k, -io and -f -r
+# ═══════════════════════════════════════════════════════════════════════
+#
+# These live here rather than in test_bedtools_equivalence.py, so
+# `make test-equivalence` does not collect them; `make test` does, and the
+# Makefile puts the env's bin/ (which holds bedtools) on PATH.
+
+_BEDTOOLS = shutil.which("bedtools") or (
+    "/home/nathanboley/miniconda3/envs/biomarker_env/bin/bedtools"
+)
+
+
+def _require_bedtools(request):
+    if os.access(_BEDTOOLS, os.X_OK):
+        return
+    if request.config.getoption("--bedtools", default=False):
+        pytest.fail("--bedtools was requested but bedtools was not found")
+    pytest.skip("bedtools binary not found (pass --bedtools to fail instead)")
+
+
+def _bedtools(args):
+    r = subprocess.run([_BEDTOOLS] + args, capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode == 0, r.stderr[:2000]
+    return [line.split("\t") for line in r.stdout.splitlines() if line]
+
+
+def _write_bed6(rdf, path, prefix):
+    """BED6 whose name column is the row position, so bedtools output maps
+    back to ``a_pos``/``b_pos`` exactly rather than by coordinates."""
+    rows = sorted(
+        zip(rdf.contig, rdf.start.astype(int), rdf.stop.astype(int),
+            rdf.strand, range(len(rdf))),
+        key=lambda r: (r[0], r[1], r[2]),
+    )
+    with open(path, "w") as f:
+        for contig, start, stop, strand, pos in rows:
+            f.write(f"{contig}\t{start}\t{stop}\t{prefix}{pos}\t0\t{strand}\n")
+
+
+# Strands on both sides include "." ; per-A distances are tie-free so
+# bedtools' default `-t all` prints one row per (A, rank).
+_DIFF_A = {
+    "contig": ["chr1"] * 5 + ["chr2"],
+    "start": [1000, 3000, 5000, 7000, 9000, 1000],
+    "stop": [1100, 3100, 5100, 7100, 9100, 1100],
+    "strand": ["+", "-", ".", "+", "-", "+"],
+}
+_DIFF_B = {
+    "contig": ["chr1"] * 13 + ["chr2"],
+    "start": [700, 1130, 1050, 2600, 3170, 2930, 4880, 5300, 6820, 7330,
+              8700, 9200, 9100, 1500],
+    "stop": [760, 1150, 1200, 2650, 3180, 2960, 4890, 5320, 6830, 7400,
+             8710, 9260, 9150, 1600],
+    "strand": ["-", "+", "-", "+", "-", "-", "+", ".", "-", "+",
+               "+", "-", ".", "-"],
+}
+
+
+def _bt_closest(tmp_path, a, b, opts):
+    """bedtools closest as sorted ``(a_pos, b_pos, |distance|)`` triples."""
+    _write_bed6(a, tmp_path / "a.bed", "a")
+    _write_bed6(b, tmp_path / "b.bed", "b")
+    dist_opt = [] if "-D" in opts else ["-d"]
+    out = set()
+    for p in _bedtools(["closest", "-a", str(tmp_path / "a.bed"),
+                        "-b", str(tmp_path / "b.bed")] + opts + dist_opt):
+        a_pos = int(p[3][1:])
+        if p[9] == ".":
+            out.add((a_pos, None, None))
+        else:
+            out.add((a_pos, int(p[9][1:]), abs(int(p[-1]))))
+    return out
+
+
+@pytest.mark.requires_bedtools
+class TestBedtoolsDifferentials:
+
+    @pytest.mark.parametrize("opts,kwargs", [
+        (["-s"], dict(same_strand=True)),
+        (["-D", "a", "-id"], dict(direction="upstream")),
+        (["-D", "a", "-iu"], dict(direction="downstream")),
+        (["-s", "-D", "a", "-id"], dict(same_strand=True, direction="upstream")),
+        (["-s", "-D", "a", "-iu"], dict(same_strand=True, direction="downstream")),
+        (["-k", "2"], dict(k=2)),
+        (["-k", "2", "-s"], dict(k=2, same_strand=True)),
+        (["-k", "2", "-D", "a", "-iu"], dict(k=2, direction="downstream")),
+        (["-io"], dict(ignore_overlaps=True)),
+        (["-io", "-s"], dict(ignore_overlaps=True, same_strand=True)),
+        (["-io", "-D", "a", "-id"], dict(ignore_overlaps=True, direction="upstream")),
+    ])
+    def test_closest_row_set(self, request, tmp_path, opts, kwargs):
+        _require_bedtools(request)
+        a, b = _rdf(_DIFF_A), _rdf(_DIFF_B)
+        bt = _bt_closest(tmp_path, a, b, opts)
+        assert len(bt) >= len(a)  # every A row reported, matched or not
+        ours = set(_triples(nearest(a, b, **kwargs)))
+        assert ours == bt, (
+            f"bedtools-only {sorted(bt - ours, key=str)}, "
+            f"ours-only {sorted(ours - bt, key=str)}"
+        )
+
+    @pytest.mark.parametrize("opts,kwargs,n_expected", [
+        (["-f", "0.5"], dict(min_frac_a=0.5), 2),
+        (["-f", "0.5", "-r"], dict(min_frac_a=0.5, reciprocal=True), 1),
+    ])
+    def test_intersect_fraction_nonzero(self, request, tmp_path, opts, kwargs,
+                                        n_expected):
+        """A 100-200. B0 150-260: overlap 50 = 0.5 of A, 50/110 < 0.5 of B.
+        B1 120-220: overlap 80, >= 0.5 of both. B2 190-400: overlap 10.
+        So -f 0.5 keeps B0 and B1; -f 0.5 -r keeps only B1."""
+        _require_bedtools(request)
+        a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200],
+                  "strand": ["."]})
+        b = _rdf({"contig": ["chr1"] * 3, "start": [150, 120, 190],
+                  "stop": [260, 220, 400], "strand": ["."] * 3})
+        _write_bed6(a, tmp_path / "a.bed", "a")
+        _write_bed6(b, tmp_path / "b.bed", "b")
+        bt = {
+            (int(p[3][1:]), int(p[9][1:]))
+            for p in _bedtools(["intersect", "-a", str(tmp_path / "a.bed"),
+                                "-b", str(tmp_path / "b.bed"), "-wa", "-wb"]
+                               + opts)
+        }
+        idx = overlap_indices(a, b, **kwargs)
+        ours = set(zip(idx.a_pos.astype(int), idx.b_pos.astype(int)))
+        assert len(bt) == n_expected
+        assert ours == bt

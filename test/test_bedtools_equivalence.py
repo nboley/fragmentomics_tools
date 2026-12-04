@@ -230,6 +230,9 @@ class TestIntersectSynthetic:
         assert len(bt) == mask.sum(), (
             f"intersect -u: bedtools={len(bt)}, ours={mask.sum()}"
         )
+        hit = _SMALL_A[mask.values]
+        our_set = set(zip(hit.contig, hit.start.astype(int), hit.stop.astype(int)))
+        assert _parse_bed3_lines(bt) == our_set
 
     def test_intersect_v(self, request, tmp_path):
         """bedtools intersect -v == overlap_indices(how='anti')."""
@@ -280,6 +283,13 @@ class TestIntersectSynthetic:
         )
         idx = overlap_indices(_SMALL_A, _SMALL_B, min_frac_a=0.5)
         assert len(bt) == len(idx)
+        ar = _SMALL_A.iloc[idx.a_pos.values.astype(int)]
+        br = _SMALL_B.iloc[idx.b_pos.values.astype(int)]
+        our_set = set(zip(
+            ar.contig, ar.start.astype(int), ar.stop.astype(int),
+            br.contig, br.start.astype(int), br.stop.astype(int),
+        ))
+        assert _parse_wa_wb_bed3(bt) == our_set
 
 
 @pytest.mark.requires_bedtools
@@ -647,7 +657,7 @@ class TestRealDataIntersect:
     """Run bedtools intersect variants on real data and compare row sets."""
 
     def test_intersect_u_count(self, request, real_data, real_bed_files):
-        """bedtools intersect -u row count matches overlaps()."""
+        """bedtools intersect -u row count and row set match overlaps()."""
         _require_real_data(request)
         ctcf, bl = real_data
         ctcf_bed, bl_bed, _ = real_bed_files
@@ -655,6 +665,9 @@ class TestRealDataIntersect:
         bt = _run_bedtools(["intersect", "-a", ctcf_bed, "-b", bl_bed, "-u"])
         mask = overlaps(ctcf, bl)
         assert len(bt) == mask.sum()
+        hit = ctcf[mask.values]
+        our_set = set(zip(hit.contig, hit.start.astype(int), hit.stop.astype(int)))
+        assert _parse_bed3_lines(bt) == our_set
 
     def test_intersect_v_count(self, request, real_data, real_bed_files):
         """bedtools intersect -v row count matches anti-join."""
@@ -713,9 +726,22 @@ class TestRealDataIntersect:
         )
         idx = overlap_indices(ctcf, bl, min_frac_a=0.5)
         assert len(bt) == len(idx)
+        ar = ctcf.iloc[idx.a_pos.values.astype(int)]
+        br = bl.iloc[idx.b_pos.values.astype(int)]
+        our_set = set(zip(
+            ar.contig, ar.start.astype(int), ar.stop.astype(int),
+            br.contig, br.start.astype(int), br.stop.astype(int),
+        ))
+        assert _parse_wa_wb_bed3(bt) == our_set
 
     def test_intersect_f_half_reciprocal(self, request, real_data, real_bed_files):
-        """bedtools intersect -f 0.5 -r count matches."""
+        """bedtools intersect -f 0.5 -r count and row set match.
+
+        On this data the oracle is EMPTY (0 = 0), so this test alone cannot
+        tell a correct `reciprocal` from one that returns nothing. The
+        non-zero reciprocal differential is
+        test_interval_nearest_strand.py::TestBedtoolsDifferentials.
+        """
         _require_real_data(request)
         ctcf, bl = real_data
         ctcf_bed, bl_bed, _ = real_bed_files
@@ -726,6 +752,13 @@ class TestRealDataIntersect:
         )
         idx = overlap_indices(ctcf, bl, min_frac_a=0.5, reciprocal=True)
         assert len(bt) == len(idx)
+        ar = ctcf.iloc[idx.a_pos.values.astype(int)]
+        br = bl.iloc[idx.b_pos.values.astype(int)]
+        our_set = set(zip(
+            ar.contig, ar.start.astype(int), ar.stop.astype(int),
+            br.contig, br.start.astype(int), br.stop.astype(int),
+        ))
+        assert _parse_wa_wb_bed3(bt) == our_set
 
 
 @pytest.mark.requires_bedtools
@@ -741,12 +774,15 @@ class TestRealDataSubtract:
         )
         anti = overlap_indices(ctcf, bl, how="anti")
         assert len(bt) == len(anti)
+        kept = ctcf.iloc[anti.a_pos.values.astype(int)]
+        our_set = set(zip(kept.contig, kept.start.astype(int), kept.stop.astype(int)))
+        assert _parse_bed3_lines(bt) == our_set
 
 
 @pytest.mark.requires_bedtools
 class TestRealDataWindow:
     def test_window_w10(self, request, real_data, real_bed_files):
-        """bedtools window -w 10 matches overlap_indices(pad=10)."""
+        """bedtools window -w 10 matches overlap_indices(pad=10), row set."""
         _require_real_data(request)
         ctcf, bl = real_data
         ctcf_bed, bl_bed, _ = real_bed_files
@@ -756,6 +792,13 @@ class TestRealDataWindow:
         )
         idx = overlap_indices(ctcf, bl, pad=10)
         assert len(bt) == len(idx)
+        ar = ctcf.iloc[idx.a_pos.values.astype(int)]
+        br = bl.iloc[idx.b_pos.values.astype(int)]
+        our_set = set(zip(
+            ar.contig, ar.start.astype(int), ar.stop.astype(int),
+            br.contig, br.start.astype(int), br.stop.astype(int),
+        ))
+        assert _parse_wa_wb_bed3(bt) == our_set
 
 
 @pytest.mark.requires_bedtools
@@ -777,7 +820,7 @@ class TestRealDataMerge:
         assert bt_set == our_set
 
     def test_merge_d10(self, request, real_data, real_bed_files):
-        """bedtools merge -d 10 count matches merge(min_dist=10)."""
+        """bedtools merge -d 10 row set matches merge(min_dist=10)."""
         _require_real_data(request)
         ctcf, bl = real_data
         ctcf_bed, _, _ = real_bed_files
@@ -785,19 +828,39 @@ class TestRealDataMerge:
         bt = _run_bedtools(["merge", "-i", ctcf_bed, "-d", "10"])
         merged = merge(ctcf, min_dist=10)
         assert len(bt) == len(merged)
+        our_set = set(zip(
+            merged.contig, merged.start.astype(int), merged.stop.astype(int)
+        ))
+        assert _parse_bed3_lines(bt) == our_set
 
 
 @pytest.mark.requires_bedtools
 class TestRealDataCluster:
     def test_cluster_count(self, request, real_data, real_bed_files):
-        """Same number of clusters as bedtools."""
+        """Same clusters as bedtools: identical groupings, not only the count.
+
+        A cluster is compared as the sorted list of its member intervals, so
+        duplicate intervals count once per row on both sides.
+        """
         _require_real_data(request)
         ctcf, bl = real_data
         ctcf_bed, _, _ = real_bed_files
 
         bt = _run_bedtools(["cluster", "-i", ctcf_bed])
-        bt_n = len(set(line.split("\t")[-1] for line in bt))
+        bt_groups = {}
+        for line in bt:
+            p = line.split("\t")
+            bt_groups.setdefault(p[-1], []).append((p[0], int(p[1]), int(p[2])))
 
         labels = cluster(ctcf)
-        our_n = labels.nunique()
-        assert bt_n == our_n
+        our_groups = {}
+        for lbl, c, s, e in zip(
+            labels.values, ctcf.contig, ctcf.start.astype(int), ctcf.stop.astype(int)
+        ):
+            our_groups.setdefault(lbl, []).append((c, s, e))
+
+        assert len(bt_groups) == len(our_groups)
+        assert (
+            sorted(sorted(g) for g in bt_groups.values())
+            == sorted(sorted(g) for g in our_groups.values())
+        )
