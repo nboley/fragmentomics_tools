@@ -2068,6 +2068,8 @@ class GeneTrack(GenomeTrack):
 
 @dataclass
 class CoverageDifferenceTrack(CoverageTrack):
+    """Minus-strand minus plus-strand coverage of a fragment array."""
+
     def _build_coverage(self, *args, **kwargs):
         if "strand" in kwargs:
             del kwargs["strand"]
@@ -2077,18 +2079,35 @@ class CoverageDifferenceTrack(CoverageTrack):
 
     def _plot(self, ax):
         super()._plot(ax)
-        ax.axhline(0)
+        ax.axhline(0, color="0.6", linewidth=0.8)
 
 
-def StrandSplitCoverageTrack(fa, *args, name, **kwargs):
-    p1 = CoverageTrack(
-        fa.subset_by_fragment_strand("+"), *args, color="black", **kwargs
+# fwd, rev, rev - fwd: bright enough to read on a dark background
+STRAND_SPLIT_COLORS = ("#4dabf7", "#ff6b6b", "#ffd43b")
+
+
+def StrandSplitCoverageTrack(fa, *, name, colors=STRAND_SPLIT_COLORS, **kwargs):
+    """Plus-strand, minus-strand and minus-minus-plus coverage of ``fa``, overlaid.
+
+    On an array oriented to its region's strand (``make_data_direction_match_strand``),
+    the minus-strand fragments are the template strand and the plus-strand
+    fragments the coding strand, so the third series is template minus coding.
+
+    :param fa: fragment array with fragment strands
+    :param name: title of the overlaid track
+    :param colors: ``(fwd, rev, difference)`` line colours
+    :param kwargs: passed to all three sub-tracks, e.g. ``fraction``,
+        ``smooth_window``, ``coverage_type``, ``n_boot_coverage``
+    :return: an ``OverlaidTracks`` of two ``CoverageTrack`` and one
+        ``CoverageDifferenceTrack``
+    """
+    fwd_color, rev_color, diff_color = colors
+    track = OverlaidTracks(
+        [
+            CoverageTrack(fa, strand="+", color=fwd_color, name="fwd strand", **kwargs),
+            CoverageTrack(fa, strand="-", color=rev_color, name="rev strand", **kwargs),
+            CoverageDifferenceTrack(fa, color=diff_color, name="rev - fwd", **kwargs),
+        ]
     )
-    p1.name = name + " - Fwd Strand"
-    p2 = CoverageTrack(
-        fa.subset_by_fragment_strand("-"), *args, color="green", **kwargs
-    )
-    p2.name = name + " - Rev Strand"
-    track = p1 + p2
     track.name = name
     return track

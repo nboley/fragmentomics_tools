@@ -63,6 +63,39 @@ def _data_lines(ax):
     return [l for l in ax.get_lines() if len(l.get_xdata()) > 2]
 
 
+# --- StrandSplitCoverageTrack ------------------------------------------------
+
+
+def test_strand_split_has_fwd_rev_and_difference(fa):
+    track = StrandSplitCoverageTrack(fa, name="s", fraction=(40, 80), smooth_window=5)
+    subs = track.tracks_to_overlay
+    assert [type(t) for t in subs] == [CoverageTrack, CoverageTrack, CoverageDifferenceTrack]
+    assert [t.strand for t in subs[:2]] == ["+", "-"]
+    assert all(t.fraction == (40, 80) and t.smooth_window == 5 for t in subs)
+
+    fig, axes = _render(track)
+    lines = _data_lines(axes[0])
+    assert len(lines) == 3
+    assert [mcolors.to_hex(l.get_color()) for l in lines] == [
+        mcolors.to_hex(c) for c in tracks_module.STRAND_SPLIT_COLORS
+    ]
+    fwd, rev, diff = (l.get_ydata() for l in lines)
+    np.testing.assert_allclose(diff, rev - fwd)
+
+
+def test_strand_split_colors_argument(fa):
+    cols = ("#00ff00", "#ff00ff", "#00ffff")
+    track = StrandSplitCoverageTrack(fa, name="s", colors=cols)
+    assert [t.color for t in track.tracks_to_overlay] == list(cols)
+
+
+def test_strand_split_default_colors_readable_on_dark():
+    for c in tracks_module.STRAND_SPLIT_COLORS:
+        r, g, b = mcolors.to_rgb(c)
+        # relative luminance well above the black background
+        assert 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.35
+
+
 # --- CoverageTrack input -----------------------------------------------------
 
 
