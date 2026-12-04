@@ -349,7 +349,12 @@ def nearest(
     direction : {None, "upstream", "downstream"}
         Restrict search direction.  None means both.
     same_strand : bool
-        If True, only match same-strand intervals.
+        If True, search only B intervals on the same strand as the A row
+        (bedtools ``closest -s``). A nearer opposite-strand B is skipped,
+        not reported as a miss. Both strands must be in {"+", "-"}: an A
+        row with strand ``"."`` matches nothing and comes back as one row
+        with null ``b_pos`` and ``distance``, as does any A row with no
+        same-strand B.
 
     Returns
     -------
@@ -390,13 +395,30 @@ def nearest(
             f"'upstream' or 'downstream'"
         )
 
-    result = bioframe.closest(a, b, **bf_kwargs)
+    # Strand is a SEARCH constraint, not a filter on the answer: bedtools
+    # `closest -s` finds the nearest same-strand B. Filtering bioframe's
+    # strand-blind k nearest afterwards (the earlier implementation) dropped
+    # the A row whenever its nearest B was on the opposite strand. So each
+    # A strand is searched against only the B rows it may match.
+    all_a = np.arange(len(a))
+    all_b = np.arange(len(b))
+    if same_strand:
+        a_strand = _strand_values(a)
+        b_strand = _strand_values(b)
+        groups = [
+            (all_a[a_strand == s], all_b[b_strand == s]) for s in ("+", "-")
+        ]
+        # "." / missing strand matches nothing under bedtools -s, not even
+        # another "."; those A rows come back as unmatched null rows.
+        groups.append((all_a[(a_strand != "+") & (a_strand != "-")], all_b[:0]))
+    else:
+        groups = [(all_a, all_b)]
 
-    idx = pd.DataFrame({
-        "a_pos": result["index"],
-        "b_pos": result["index_"],
-        "distance": result["distance"],
-    })
+    idx = pd.concat(
+        [_closest_subset(a, b, a_rows, b_rows, bf_kwargs)
+         for a_rows, b_rows in groups],
+        ignore_index=True,
+    )
 
     # ── bedtools distance convention ──────────────────────────────────
     # bioframe returns the gap (0-based half-open coordinate difference)
@@ -424,14 +446,56 @@ def nearest(
             idx.loc[has_match, "distance"].values + adjustment
         )
 
-    if same_strand:
-        has_match = idx["b_pos"].notna()
-        if has_match.any():
-            strand_ok = _strand_mask(a, b, idx[has_match], same_strand=True)
-            fail = has_match & ~strand_ok.reindex(idx.index, fill_value=True)
-            idx = idx[~fail]
-
     return _deterministic_order(idx)
+
+
+def _strand_values(df) -> np.ndarray:
+    """Strand column as an object array; a frame without one is all ``"."``."""
+    if "strand" not in df.columns:
+        return np.full(len(df), ".", dtype=object)
+    return df["strand"].to_numpy(dtype=object)
+
+
+def _closest_subset(a, b, a_rows, b_rows, bf_kwargs) -> pd.DataFrame:
+    """``bioframe.closest`` of ``a[a_rows]`` against ``b[b_rows]``.
+
+    *a_rows* and *b_rows* are ascending position arrays into the positional
+    frames *a* and *b*; the result's ``a_pos``/``b_pos`` are mapped back to
+    those positions. Keeping the subsets in ascending order preserves
+    bioframe's lowest-index tie-break. An A row with no candidate B comes
+    back with null ``b_pos`` and ``distance``.
+    """
+    import bioframe
+
+    if len(a_rows) == 0:
+        return pd.DataFrame({
+            "a_pos": pd.array([], dtype="Int64"),
+            "b_pos": pd.array([], dtype="Int64"),
+            "distance": pd.array([], dtype="Int64"),
+        })
+    if len(b_rows) == 0:
+        return pd.DataFrame({
+            "a_pos": pd.array(a_rows, dtype="Int64"),
+            "b_pos": pd.array([pd.NA] * len(a_rows), dtype="Int64"),
+            "distance": pd.array([pd.NA] * len(a_rows), dtype="Int64"),
+        })
+
+    result = bioframe.closest(
+        a.iloc[a_rows].reset_index(drop=True),
+        b.iloc[b_rows].reset_index(drop=True),
+        **bf_kwargs,
+    )
+    b_local = pd.array(result["index_"], dtype="Int64")
+    b_pos = pd.array([pd.NA] * len(result), dtype="Int64")
+    found = ~b_local.isna()
+    b_pos[found] = b_rows[b_local[found].to_numpy(dtype=int)]
+    return pd.DataFrame({
+        "a_pos": pd.array(
+            a_rows[result["index"].to_numpy(dtype=int)], dtype="Int64"
+        ),
+        "b_pos": b_pos,
+        "distance": pd.array(result["distance"], dtype="Int64"),
+    })
 
 
 # ── cluster ──────────────────────────────────────────────────────────
