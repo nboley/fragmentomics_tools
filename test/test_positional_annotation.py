@@ -1,9 +1,9 @@
 """`PositionalAnnotation` protocol and `RegionFragmentArray`'s conformance.
 
-Phase 4a-i of the dataframe layering refactor: the protocol exists and
-`RegionFragmentArray` satisfies it, while the SRDF geometry overrides are
-still the code that runs. The real-data differential test (hook path vs
-override path) lives in `test_orientation_real_data.py`; these tests need no
+Phase 4a-ii of the dataframe layering refactor: layer 2 discovers values
+satisfying the protocol and calls `on_resize`. How the geometry entry points
+apply it is tested in `test_region_dataframe_ops.py`; the frozen real-data
+reference lives in `test_orientation_real_data.py`. These tests need no
 data.
 """
 
@@ -51,11 +51,13 @@ class TestDiscovery:
     def test_region_fragment_array_satisfies_protocol(self, strand):
         assert isinstance(_rfa(strand), PositionalAnnotation)
 
-    def test_shrink_only_is_readable_on_the_class(self):
+    def test_can_widen_is_false_on_the_class(self):
         # Rule 2 reads it before any row is touched, so it must be a class
-        # attribute, not something set per instance.
-        assert RegionFragmentArray.shrink_only is True
-        assert "shrink_only" in vars(RegionFragmentArray)
+        # attribute, not something set per instance. A fragment array can
+        # only narrow, so it cannot widen.
+        assert RegionFragmentArray.can_widen is False
+        assert "can_widen" in vars(RegionFragmentArray)
+        assert not hasattr(RegionFragmentArray, "shrink_only")
 
     def test_unpositioned_fragment_array_does_not_satisfy_protocol(self):
         # A FragmentArray has no region, so it cannot follow one.
@@ -77,10 +79,10 @@ class TestDiscovery:
                 return self
 
         class OnlyFlag:
-            shrink_only = True
+            can_widen = True
 
         class Both(OnlyHook):
-            shrink_only = False
+            can_widen = False
 
         assert not isinstance(OnlyHook(), PositionalAnnotation)
         assert not isinstance(OnlyFlag(), PositionalAnnotation)
@@ -155,7 +157,7 @@ class TestOnResize:
         ((990, 1110), "left trim -10"),
     ])
     def test_widening_is_refused(self, bounds, match):
-        """shrink_only=True: widening cannot be served from memory, so it is
+        """can_widen=False: widening cannot be served from memory, so it is
         a ValueError naming the offending trim, never a clamp."""
         rfa = _rfa()
         before = _fields(rfa)
@@ -247,3 +249,54 @@ class TestFlippedInputIsRefused:
         )
         assert r.returncode == 0, r.stderr
         assert r.stdout.strip() == "REFUSED True"
+
+
+class TestRefusalCrossesProcessBoundaries:
+    """`AnnotationCannotFollowError` must survive pickling. Unpickling calls
+    ``cls(*args)``; when that failed, a refusal raised in a `parallel_apply`
+    worker surfaced as `BrokenProcessPool`, and a plain `multiprocessing.Pool`
+    hung."""
+
+    def test_pickle_round_trip_keeps_type_message_and_fields(self):
+        import pickle
+
+        from fragmentomics_tools.annotation import AnnotationCannotFollowError
+        e = AnnotationCannotFollowError("fragment_array", "resize_regions", "why")
+        back = pickle.loads(pickle.dumps(e))
+        assert type(back) is AnnotationCannotFollowError
+        assert str(back) == str(e)
+        assert (back.column, back.method, back.detail) == (
+            "fragment_array", "resize_regions", "why")
+
+    def test_refusal_in_parallel_apply_worker_reaches_the_caller(self):
+        # In a subprocess with a hard timeout: the failure mode being guarded
+        # includes a hang, which must not wedge the suite.
+        code = (
+            "import numpy as np, pandas as pd\n"
+            "from fragmentomics_tools.annotation import AnnotationCannotFollowError\n"
+            "from fragmentomics_tools.dataframe import RegionDataFrame\n"
+            "from fragmentomics_tools.fragment_array.fragment_array import RegionFragmentArray\n"
+            "from fragmentomics_tools.region import Region\n"
+            "def widen(row):\n"
+            "    f = RegionDataFrame(pd.DataFrame({'contig': ['chr1'],\n"
+            "        'start': [1000], 'stop': [1100], 'strand': ['+']}), ref='hg38')\n"
+            "    f['ann'] = [RegionFragmentArray(np.array([0]), np.array([30]),\n"
+            "        Region('chr1', 1000, 1100, '+', ref='hg38'), max_frag_len=100)]\n"
+            "    f.expand_regions(0, 1)\n"
+            "rdf = RegionDataFrame(pd.DataFrame({'contig': ['chr1'] * 4,\n"
+            "    'start': [0, 10, 20, 30], 'stop': [5, 15, 25, 35]}), ref='hg38')\n"
+            "try:\n"
+            "    rdf.parallel_apply(widen, n_workers=2, verbose=False)\n"
+            "except AnnotationCannotFollowError as e:\n"
+            "    print('TYPED', e.column, e.method)\n"
+            "except BaseException as e:\n"
+            "    print('OTHER', type(e).__name__)\n"
+            "else:\n"
+            "    print('RETURNED')\n"
+        )
+        r = subprocess.run(
+            [sys.executable, "-c", code], cwd=REPO,
+            capture_output=True, text=True, timeout=120,
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == "TYPED ann expand_regions"

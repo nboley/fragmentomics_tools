@@ -1328,8 +1328,8 @@ class FragmentArray:
 class RegionFragmentArray(FragmentArray):
     # Satisfies `fragmentomics_tools.annotation.PositionalAnnotation`
     # structurally; nothing here imports it. `subset_by_region` can only
-    # narrow -- widening needs the fragments h5 -- hence shrink_only.
-    shrink_only: ClassVar[bool] = True
+    # narrow -- widening needs the fragments h5 -- hence can_widen = False.
+    can_widen: ClassVar[bool] = False
 
     @property
     def plot_region(self):
@@ -1512,7 +1512,7 @@ class RegionFragmentArray(FragmentArray):
         """`PositionalAnnotation` hook: this array subset onto `region`.
 
         Preconditions:
-          - `region` must lie within `self.region`; see `shrink_only`.
+          - `region` must lie within `self.region`; see `can_widen`.
           - `region.strand` must equal `self.region.strand` or be unset;
             `Region.intersect` returns None on a strand mismatch and this
             raises ValueError.

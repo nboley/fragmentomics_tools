@@ -277,6 +277,40 @@ class TestCenterOnSummitStrand:
         assert int(out.start.iloc[0]) == self.SUMMIT - length // 2
 
 
+class TestGeometryFamilyHasNoInplace:
+    """Owner, 2026-12-01: `inplace` is dropped from the geometry family.
+    Layer 2 computes on a copy and refuses before any row changes, which an
+    in-place mutation would contradict."""
+
+    CALLS = [
+        ("center_on_summit", (), True),
+        ("_resize_region_boundaries", (), True),
+        ("expand_regions", (1, 1), True),
+        ("truncate_regions", (1, 1), True),
+        ("resize_regions", (50,), True),
+        ("center_regions_on_tf_motif", (["CTCF"],), False),  # method only
+    ]
+
+    PARAMS = [(n, a, v) for n, a, has_free in CALLS
+              for v in (("method", "free") if has_free else ("method",))]
+
+    @pytest.mark.parametrize("name,args,via", PARAMS,
+                             ids=[f"{n}-{v}" for n, _, v in PARAMS])
+    def test_inplace_is_rejected(self, name, args, via):
+        from fragmentomics_tools import geometry
+
+        frame = mixed_rdf()
+        frame["summit"] = frame.start + 1
+        before = frame.copy()
+        if via == "method":
+            fn = getattr(frame, name)
+        else:
+            fn = lambda *a, **k: getattr(geometry, name)(frame, *a, **k)
+        with pytest.raises(TypeError, match="inplace"):
+            fn(*args, inplace=True)
+        pd.testing.assert_frame_equal(pd.DataFrame(frame), pd.DataFrame(before))
+
+
 class TestResizeSeriesNewSize:
     """A Series new_size must carry the frame's exact index, or it raises."""
 
@@ -528,21 +562,6 @@ class TestAntiJoinReplacement:
 
 
 class TestResizeBoundaryConditions:
-    def test_discard_does_not_corrupt_self(self):
-        rdf = RegionDataFrame(
-            pd.DataFrame({
-                "contig": ["chr1", "chr1"],
-                "start": [10, 1000],
-                "stop": [100, 2000],
-            }),
-            ref="hg38",
-        )
-        original_starts = list(rdf.start)
-        rdf._resize_region_boundaries(
-            left=-50, inplace=True, discard_invalid_resizes=True
-        )
-        assert list(rdf.start) == original_starts
-
     def test_no_warning_when_zero_discarded(self, caplog):
         import logging
         rdf = RegionDataFrame(
@@ -864,10 +883,8 @@ def test_srdf_bin_overlapping_windows_fragment_content():
 class TestSRDFTruncateRegionsCoupling:
     """truncate_regions on an SRDF must resize attached fragment arrays.
 
-    The SRDF override of ``_resize_region_boundaries`` is the mechanism.
-    If ``truncate_regions`` ever bypasses the method dispatch (e.g. by
-    calling ``geometry.truncate_regions`` directly), fragment arrays stop
-    following the geometry silently.
+    The layer-2 annotation hook in ``geometry`` is the mechanism, so the
+    method and the free function take the same path.
     """
 
     def test_fragment_array_follows_truncation(self):
@@ -896,19 +913,6 @@ class TestSRDFTruncateRegionsCoupling:
         assert fa.length == 600
         assert fa.region.start == 1000
         assert fa.region.stop == 1600
-
-    def test_bypass_leaves_fragment_arrays_stale(self):
-        """Prove the test is discriminating: calling geometry directly skips
-        the SRDF override, so fragment arrays do NOT follow."""
-        from fragmentomics_tools import geometry
-
-        srdf = _make_srdf_with_fragments()
-        result = geometry.truncate_regions(srdf, left_amt=200, right_amt=300)
-        fa = result.iloc[0].fragment_array
-        assert fa.length == 1000, (
-            "If this fails, it means the bypass path now ALSO resizes "
-            "fragment arrays, and this discrimination test needs updating."
-        )
 
 
 # ── shared mixed-strand multi-row fixture ─────────────────────────────
@@ -995,7 +999,7 @@ class TestMixedFrameResizeValidation:
             srdf.resize_regions(sizes)
         msg = str(exc.value)
         assert ".to_numpy()" in msg and ".reindex(rdf.index)" in msg
-        assert "can not expand" not in msg
+        assert not isinstance(exc.value, AnnotationCannotFollowError)
 
     @pytest.mark.parametrize("bad", [0, -5])
     def test_nonpositive_new_size_raises_naming_first_bad_row(self, bad):
@@ -1173,31 +1177,32 @@ def _with_summit(srdf):
     return srdf
 
 
-# (id, transform). expand_regions is absent: it refuses outright on an SRDF
-# carrying fragment arrays. center_on_summit does not touch the arrays, so
-# it passes with or without the `intersect` fix; it is here for coverage.
+def _with_centred_summit(frame):
+    """Summit already on each row's D14 site, so centring moves nothing and
+    stays inside the row's span (a contained move on an SRDF with arrays)."""
+    frame = frame.copy()
+    frame["summit"] = [r.midpoint for r in frame.iter_regions()]
+    return frame
+
+
+def _free(name, *args, **kwargs):
+    """The layer-2 free function, for `transform(frame)` tables."""
+    from fragmentomics_tools import geometry
+    return lambda f: getattr(geometry, name)(f, *args, **kwargs)
+
+
+# (id, transform). Every transform keeps each row inside its span, so all of
+# them run with fragment arrays attached. Methods and free functions take
+# the same layer-2 path; one free function is kept for coverage.
 SRDF_GEOMETRY_TRANSFORMS = [
     ("resize_regions", lambda f: f.resize_regions(90)),
     ("truncate_regions", lambda f: f.truncate_regions(left_amt=3, right_amt=4)),
     ("bin_regions_into_windows",
      lambda f: f.bin_regions_into_windows(50, stride=1)),
-    ("center_on_summit", lambda f: _with_summit(f).center_on_summit()),
-    # F10: the HOOK path (free geometry function + fa.on_resize), as the
-    # real-data tests' `_hook` runs it. Keeps the non-hg38 hook path covered
-    # until 4a-ii moves the SRDF methods onto it.
-    ("hook_resize_regions", lambda f: _hook_path(lambda g, s: g.resize_regions(s, 90), f)),
+    ("center_on_summit", lambda f: _with_centred_summit(f).center_on_summit()),
+    ("expand_regions_zero", lambda f: f.expand_regions(0, 0)),
+    ("free_resize_regions", _free("resize_regions", 90)),
 ]
-
-
-def _hook_path(free, srdf):
-    from fragmentomics_tools import geometry
-
-    moved = free(geometry, srdf.copy())
-    moved["fragment_array"] = [
-        fa.on_resize(region)
-        for region, fa in zip(moved.iter_regions(), moved["fragment_array"])
-    ]
-    return moved
 
 
 class TestHg19ContigEnd:
@@ -1290,14 +1295,26 @@ REF_PRESERVING_OPS = [
      lambda f: f.truncate_regions(left_amt=3, right_amt=4, strand_aware=True)),
     ("srdf_bin", "srdf", lambda f: f.bin_regions_into_windows(50, stride=1)),
     ("srdf_center_on_summit", "srdf",
-     lambda f: _with_summit(f).center_on_summit()),
+     lambda f: _with_centred_summit(f).center_on_summit()),
+    ("srdf_expand_zero", "srdf", lambda f: f.expand_regions(0, 0)),
+    ("srdf_resize_boundaries_shrink", "srdf",
+     lambda f: f._resize_region_boundaries(left=2, right=-3)),
+    ("srdf_free_truncate", "srdf", _free("truncate_regions", 3, 4)),
+    ("srdf_free_bin", "srdf", _free("bin_regions_into_windows", 50, stride=1)),
+    ("rdf_tf_motif", "rdf_uniform", lambda f: _motif(f, [(5, "+")] * 6)),
+    ("srdf_tf_motif", "srdf_uniform",
+     lambda f: _motif(f, [(5, s) for s in _uniform_strands(f)])),
 ]
 
 
 def _ref_frame(kind, ref="hg19"):
     if kind == "rdf":
         return mixed_rdf(ref, "chr1", REF_OFFSET)
+    if kind == "rdf_uniform":
+        return mixed_rdf(ref, "chr1", REF_OFFSET).resize_regions(100)
     srdf = mixed_srdf_with_arrays(ref, "chr1", REF_OFFSET)
+    if kind == "srdf_uniform":
+        return srdf.resize_regions(100)
     return srdf.drop(columns="fragment_array") if kind == "srdf_bare" else srdf
 
 
@@ -1306,7 +1323,8 @@ class TestGeometryOpsKeepRef:
         "kind,transform", [(k, t) for _, k, t in REF_PRESERVING_OPS],
         ids=[n for n, _, _ in REF_PRESERVING_OPS],
     )
-    def test_output_ref_equals_input_ref(self, kind, transform):
+    def test_output_ref_equals_input_ref(self, kind, transform, monkeypatch):
+        _install_fake_motif_scanner(monkeypatch)
         frame = _ref_frame(kind)
         assert frame.ref == "hg19"
         out = transform(frame)
@@ -1322,3 +1340,469 @@ class TestGeometryOpsKeepRef:
         assert len(out) > 0
         assert out.ref == "hg38"
         assert [r.ref for r in out.iter_regions()] == ["hg38"] * len(out)
+
+
+# ── center_regions_on_tf_motif without JASPAR, torch weights or a fasta ──
+#
+# The method imports `TFConv1D` and `SeqDataSet` from `motif` at call time;
+# these fakes stand in for them so a test chooses each row's motif offset and
+# strand. Only the scan is faked: the re-centring and the layer-2 path that
+# follows it are the production code.
+
+_MOTIF_PLAN = []  # [(offset, strand), ...] per row, set by `_motif`
+
+
+class _FakeSeqDataSet:
+    def __init__(self, region_dataframe, ref_path):
+        self.region_dataframe = region_dataframe
+        self.width = int((region_dataframe.stop - region_dataframe.start).iloc[0])
+
+    def __len__(self):
+        return len(self.region_dataframe)
+
+    def __getitem__(self, i):
+        import torch
+        offset, strand = _MOTIF_PLAN[i]
+        return torch.tensor([offset, 1 if strand == "-" else 0, self.width])
+
+
+class _FakeTFConv1D:
+    def __init__(self, tf_width, **kwargs):
+        import torch
+        self.tf_width = tf_width
+        self.kernel_f = torch.zeros(1)
+
+    def eval(self):
+        return self
+
+    def __call__(self, seqs):
+        # (batch, channel, strand, position); the scan's max picks the plan.
+        import torch
+        n_pos = int(seqs[0, 2]) - self.tf_width + 1
+        out = torch.zeros(len(seqs), 1, 2, n_pos)
+        for b, (offset, minus, _) in enumerate(seqs.tolist()):
+            out[b, 0, minus, offset] = 1.0
+        return out
+
+
+def _install_fake_motif_scanner(monkeypatch):
+    from fragmentomics_tools import motif
+    monkeypatch.setattr(motif, "TFConv1D", _FakeTFConv1D)
+    monkeypatch.setattr(motif, "SeqDataSet", _FakeSeqDataSet)
+
+
+def _motif(frame, plan, **kwargs):
+    """`center_regions_on_tf_motif` with the faked scan placing row i's
+    15 bp motif at ``plan[i] = (offset, strand)`` in its search window."""
+    _MOTIF_PLAN[:] = plan
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)  # short-region advisory
+        return frame.center_regions_on_tf_motif(
+            ["FAKE"], target_len=15, num_workers=0, ref_path="unused",
+            quiet=True, **kwargs,
+        )
+
+
+def _uniform_strands(frame):
+    """A motif strand per row that its array accepts: the row's own strand,
+    "+" for strandless rows."""
+    return ["-" if s == "-" else "+" for s in frame.strand]
+
+
+# ── 4a-ii: positional annotations follow every geometry entry point ───
+#
+# Owner contract (2026-12-01, 2026-12-04): seven entry points run one
+# layer-2 path -- snapshot, compute, discover, containment check, refuse,
+# hook. A row that stays inside its input row's span carries its fragment
+# array along (subset onto the new region, built WITH strand and ref); any
+# row that leaves it raises AnnotationCannotFollowError before an array is
+# touched. All tests use the mixed fixture: +/-/., even/odd, index
+# [7, 3, 11, 0, 5, 2].
+
+from fragmentomics_tools.annotation import AnnotationCannotFollowError  # noqa: E402
+
+
+def _expected_arrays(before, out):
+    """Each output row's array, computed independently of layer 2: the
+    PARENT's array (looked up by index label) subset onto the output row's
+    region with its strand and ref."""
+    parents = dict(zip(before.index, before["fragment_array"]))
+    return [
+        parents[idx].subset_by_region(
+            Region(r.contig, r.start, r.stop,
+                   None if r.strand == "." else r.strand, ref=before.ref))
+        for idx, r in zip(out.index, out.itertuples())
+    ]
+
+
+def _assert_arrays_follow(before, out):
+    assert len(out) > 0
+    want = _expected_arrays(before, out)
+    for i, (got, exp, r) in enumerate(zip(out["fragment_array"], want,
+                                          out.itertuples())):
+        assert (got.region.start, got.region.stop) == (r.start, r.stop), i
+        assert got.region.ref == before.ref
+        assert got.region.strand == exp.region.strand, i
+        np.testing.assert_array_equal(got.starts_0, exp.starts_0)
+        np.testing.assert_array_equal(got.stops_0, exp.stops_0)
+        np.testing.assert_array_equal(got.weights, exp.weights)
+
+
+def _assert_untouched(frame, coords, arrays):
+    pd.testing.assert_frame_equal(
+        pd.DataFrame(frame[["contig", "start", "stop", "strand"]]), coords)
+    assert all(a is b for a, b in zip(frame["fragment_array"], arrays))
+
+
+def _shrink_sizes():
+    return [n - 1 - (i % 2) for i, n in enumerate(MIXED_LENGTHS)]
+
+
+def _widen_row_3(lengths):
+    sizes = list(lengths)
+    sizes[3] += 2
+    return sizes
+
+
+# (id, contained transform, out-of-span transform or None). None marks an
+# entry point that cannot leave the span by construction (truncation only
+# shrinks; windows tile inside their parent).
+ENTRY_POINTS = [
+    ("expand_regions",
+     lambda f: f.expand_regions(0, 0),
+     lambda f: f.expand_regions(0, 1)),
+    ("resize_regions",
+     lambda f: f.resize_regions(_shrink_sizes()),
+     lambda f: f.resize_regions(_widen_row_3(MIXED_LENGTHS))),
+    ("_resize_region_boundaries",
+     lambda f: f._resize_region_boundaries(left=4, right=-5, strand_aware=True),
+     lambda f: f._resize_region_boundaries(left=-1)),
+    ("bin_regions_into_windows",
+     lambda f: f.bin_regions_into_windows(25, stride=1),
+     None),
+    ("truncate_regions",
+     lambda f: f.truncate_regions(7, 2, strand_aware=True),
+     None),
+    ("center_on_summit",
+     lambda f: _with_centred_summit(f).center_on_summit(),
+     lambda f: _with_summit(f).center_on_summit()),
+]
+
+
+class TestEveryEntryPointCarriesArrays:
+    @pytest.mark.parametrize("contained", [e[1] for e in ENTRY_POINTS],
+                             ids=[e[0] for e in ENTRY_POINTS])
+    def test_contained_move_follows(self, contained):
+        srdf = mixed_srdf_with_arrays()
+        coords = pd.DataFrame(srdf[["contig", "start", "stop", "strand"]]).copy()
+        arrays = list(srdf["fragment_array"])
+        out = contained(srdf)
+        _assert_arrays_follow(srdf, out)
+        _assert_untouched(srdf, coords, arrays)
+
+    REFUSABLE = [e for e in ENTRY_POINTS if e[2] is not None]
+
+    @pytest.mark.parametrize("leaves", [e[2] for e in REFUSABLE],
+                             ids=[e[0] for e in REFUSABLE])
+    def test_out_of_span_move_refused_before_any_change(self, leaves):
+        srdf = mixed_srdf_with_arrays()
+        coords = pd.DataFrame(srdf[["contig", "start", "stop", "strand"]]).copy()
+        arrays = list(srdf["fragment_array"])
+        with pytest.raises(AnnotationCannotFollowError) as e:
+            leaves(srdf)
+        msg = str(e.value)
+        assert "'fragment_array'" in msg and "re-attach" in msg
+        assert e.value.column == "fragment_array"
+        _assert_untouched(srdf, coords, arrays)
+
+    def test_error_names_method_and_first_offending_row(self):
+        srdf = mixed_srdf_with_arrays()
+        with pytest.raises(AnnotationCannotFollowError) as e:
+            srdf.resize_regions(_widen_row_3(MIXED_LENGTHS))
+        assert e.value.method == "resize_regions"
+        # Row 3 (index label 0, chr1:13000-13101, minus) is the only widened
+        # row; resize centres it 5'->3' to 12999-13102.
+        assert "output row 3 (index 0)" in str(e.value)
+        assert "13000-13101" in str(e.value)
+
+    def test_free_functions_take_the_same_path(self):
+        from fragmentomics_tools import geometry
+        srdf = mixed_srdf_with_arrays()
+        out = geometry.truncate_regions(srdf, 7, 2, strand_aware=True)
+        _assert_arrays_follow(srdf, out)
+        with pytest.raises(AnnotationCannotFollowError):
+            geometry.expand_regions(srdf, 0, 1)
+
+    def test_discard_drops_a_row_and_keeps_alignment(self):
+        # Row 0 (index 7) starts 50 bp from chr1's start, inside the 60 bp
+        # buffer, so it alone is discarded; every survivor shifts up one
+        # position and must still get its own parent's array.
+        srdf = mixed_srdf_with_arrays(offset=-950)
+        out = srdf.resize_regions(
+            [n - 2 for n in MIXED_LENGTHS], discard_invalid_resizes=True,
+            discard_buffer_bp=60,
+        )
+        assert list(out.index) == [3, 11, 0, 5, 2]
+        _assert_arrays_follow(srdf, out)
+
+    def test_discard_near_contig_end_drops_a_middle_row(self):
+        # hg38 chr1 is 248,956,422 bp. Row 5 (index 2, chr1 offset+21000,
+        # 301 bp) ends 10 bp before the contig end; shrinking by 2 keeps its
+        # stop within 60 bp of the end, so it alone is discarded. It is moved
+        # to position 2 so that later rows shift up past the dropped one.
+        chr1 = 248_956_422
+        srdf = mixed_srdf_with_arrays(offset=chr1 - 21_301 - 10)
+        srdf = srdf.iloc[[0, 1, 5, 2, 3, 4]]
+        assert list(srdf.index) == [7, 3, 2, 11, 0, 5]
+        lengths = [MIXED_LENGTHS[i] for i in [0, 1, 5, 2, 3, 4]]
+        out = srdf.resize_regions(
+            [n - 2 for n in lengths], discard_invalid_resizes=True,
+            discard_buffer_bp=60,
+        )
+        assert list(out.index) == [7, 3, 11, 0, 5]
+        _assert_arrays_follow(srdf, out)
+
+    def test_duplicated_input_index_uses_parent_position(self):
+        """F5: bin then truncate. The truncate input repeats each index label
+        once per window, so the parent must be found by position. Expected
+        arrays are built positionally from the binned frame."""
+        srdf = mixed_srdf_with_arrays()
+        binned = srdf.bin_regions_into_windows(25, stride=1)
+        assert binned.index.duplicated().any()
+        out = binned.truncate_regions(2, 3)
+        assert len(out) == len(binned)
+        assert list(out.index) == list(binned.index)
+        # Truncation by (2, 3) moves each window's start right 2, stop left 3.
+        assert list(out.start) == [s + 2 for s in binned.start]
+        assert list(out.stop) == [s - 3 for s in binned.stop]
+        for j, (parent, got, r) in enumerate(zip(
+                binned["fragment_array"], out["fragment_array"], out.itertuples())):
+            exp = parent.subset_by_region(Region(
+                r.contig, r.start, r.stop,
+                None if r.strand == "." else r.strand, ref=srdf.ref))
+            assert (got.region.start, got.region.stop) == (r.start, r.stop), j
+            np.testing.assert_array_equal(got.starts_0, exp.starts_0)
+            np.testing.assert_array_equal(got.stops_0, exp.stops_0)
+            np.testing.assert_array_equal(got.weights, exp.weights)
+
+    @pytest.mark.parametrize("move", [
+        lambda f: f.expand_regions(0, 0),
+        lambda f: _with_centred_summit(f).center_on_summit(),
+        "motif",
+    ], ids=["expand_regions", "center_on_summit", "center_regions_on_tf_motif"])
+    def test_oriented_arrays_are_refused(self, move, monkeypatch):
+        """F6: a contained move on flipped arrays reaches subset_by_region,
+        which refuses them; the caller's frame is left untouched."""
+        srdf = mixed_srdf_with_arrays()
+        if move == "motif":
+            _install_fake_motif_scanner(monkeypatch)
+            srdf = srdf.resize_regions(100)
+            plan = [(5, s) for s in _uniform_strands(srdf)]
+            move = lambda f: _motif(f, plan)  # noqa: E731
+        srdf["fragment_array"] = [a.reverse_strand() for a in srdf["fragment_array"]]
+        assert all(a.is_flipped for a in srdf["fragment_array"])
+        coords = pd.DataFrame(srdf[["contig", "start", "stop", "strand"]]).copy()
+        arrays = list(srdf["fragment_array"])
+        with pytest.raises(ValueError, match="refuses an array with is_flipped=True"):
+            move(srdf)
+        _assert_untouched(srdf, coords, arrays)
+
+    def test_bin_duplicates_parent_array_per_window(self):
+        srdf = mixed_srdf_with_arrays()
+        out = srdf.bin_regions_into_windows(25, stride=1)
+        assert out.index.value_counts()[7] == 100 - 25 + 1
+        _assert_arrays_follow(srdf, out)
+
+
+class TestMotifRecentringThroughLayer2:
+    """The seventh entry point. Re-centring rewrites start, stop AND strand."""
+
+    @pytest.mark.parametrize("length", [99, 100], ids=["oddL", "evenL"])
+    def test_contained_recentre_follows_with_new_strand(self, length, monkeypatch):
+        _install_fake_motif_scanner(monkeypatch)
+        srdf = mixed_srdf_with_arrays().resize_regions(length)
+        plan = [(i * 7, s) for i, s in enumerate(_uniform_strands(srdf))]
+        out = _motif(srdf, plan)
+        assert list(out.index) == MIXED_INDEX
+        assert list(out.start - srdf.start) == [o for o, _ in plan]
+        assert list(out.strand) == [s for _, s in plan]
+        _assert_arrays_follow(srdf, out)
+
+    def test_recentre_out_of_span_is_refused(self, monkeypatch):
+        _install_fake_motif_scanner(monkeypatch)
+        srdf = mixed_srdf_with_arrays().resize_regions(100)
+        coords = pd.DataFrame(srdf[["contig", "start", "stop", "strand"]]).copy()
+        arrays = list(srdf["fragment_array"])
+        # A 140 bp search window starts 20 bp left of each row; offset 0
+        # places the motif outside every row.
+        plan = [(0, s) for s in _uniform_strands(srdf)]
+        with pytest.raises(AnnotationCannotFollowError) as e:
+            _motif(srdf, plan, tf_search_width=140)
+        assert e.value.method == "center_regions_on_tf_motif"
+        _assert_untouched(srdf, coords, arrays)
+
+    def test_strand_flip_is_refused_by_subset_by_region(self, monkeypatch):
+        """Coordinates stay inside the span, so containment passes; the
+        `+` row's motif is on `-`. The hook must receive the new strand for
+        `Region.intersect` to refuse the flip."""
+        _install_fake_motif_scanner(monkeypatch)
+        srdf = mixed_srdf_with_arrays().resize_regions(100)
+        plan = [(5, s) for s in _uniform_strands(srdf)]
+        plan[4] = (5, "-")  # row 4 (index 5) is "+"
+        coords = pd.DataFrame(srdf[["contig", "start", "stop", "strand"]]).copy()
+        arrays = list(srdf["fragment_array"])
+        with pytest.raises(ValueError, match="ensure that strands match"):
+            _motif(srdf, plan)
+        _assert_untouched(srdf, coords, arrays)
+
+    def test_plain_rdf_still_recentres(self, monkeypatch):
+        _install_fake_motif_scanner(monkeypatch)
+        rdf = mixed_rdf().resize_regions(100)
+        out = _motif(rdf, [(3, "-")] * 6, tf_search_width=140)
+        assert list(out.start) == list(rdf.start - 20 + 3)
+        assert list(out.strand) == ["-"] * 6
+
+
+class _Track:
+    """A minimal test-only positional annotation that is not a fragment
+    array: records each region it is asked to follow."""
+    can_widen = False
+
+    def __init__(self, region, calls):
+        self.region, self.calls = region, calls
+
+    def on_resize(self, region):
+        self.calls.append(region)
+        return _Track(region, self.calls)
+
+
+class _WideTrack(_Track):
+    can_widen = True
+
+    def on_resize(self, region):
+        self.calls.append(region)
+        return _WideTrack(region, self.calls)
+
+
+def _rdf_with_track(cls=_Track, column="track"):
+    rdf = mixed_rdf()
+    calls = []
+    rdf[column] = [cls(r, calls) for r in rdf.iter_regions()]
+    return rdf, calls
+
+
+class TestDiscoveryIsByProtocol:
+    def test_non_fragment_annotation_is_discovered_and_follows(self):
+        rdf, calls = _rdf_with_track()
+        out = rdf.truncate_regions(3, 4, strand_aware=True)
+        assert len(calls) == 6
+        for t, r in zip(out["track"], out.iter_regions()):
+            assert t.region == r and t.region.strand == r.strand
+            assert t.region.ref == r.ref
+
+    def test_non_fragment_annotation_refuses_widening_with_no_hook_call(self):
+        """Refusal happens before ANY hook runs, not per row."""
+        rdf, calls = _rdf_with_track()
+        with pytest.raises(AnnotationCannotFollowError, match="'track'"):
+            rdf.resize_regions(_widen_row_3(MIXED_LENGTHS))
+        assert calls == []
+
+    def test_can_widen_annotation_follows_a_widening(self):
+        rdf, calls = _rdf_with_track(_WideTrack)
+        out = rdf.expand_regions(5, 6)
+        assert len(calls) == 6
+        assert [(t.region.start, t.region.stop) for t in out["track"]] == list(
+            zip(out.start, out.stop))
+
+    def test_on_resize_without_can_widen_is_an_error(self):
+        """The protocol guard: something that looks like an annotation but
+        fails the protocol would otherwise be silently left stale."""
+        class Stale:
+            def on_resize(self, region):
+                return self
+
+        rdf = mixed_rdf()
+        rdf["stale"] = [Stale() for _ in range(len(rdf))]
+        with pytest.raises(TypeError, match="'stale'.*PositionalAnnotation"):
+            rdf.truncate_regions(1, 1)
+
+
+class TestDiscoveryReadsEveryValue:
+    """Discovery must look past row 0 and past None, and a column mixing
+    annotation types refuses unless EVERY type can widen. These also guard
+    the scalar-column fast path in `_positional_columns`."""
+
+    def test_none_in_row_0_still_discovers_the_column(self):
+        srdf = mixed_srdf_with_arrays()
+        srdf["fragment_array"] = [None] + list(srdf["fragment_array"])[1:]
+        out = srdf.truncate_regions(7, 2, strand_aware=True)
+        assert out["fragment_array"].iloc[0] is None
+        _assert_arrays_follow(srdf.iloc[1:], out.iloc[1:])
+
+    def test_none_in_row_0_still_refuses_widening(self):
+        srdf = mixed_srdf_with_arrays()
+        srdf["fragment_array"] = [None] + list(srdf["fragment_array"])[1:]
+        with pytest.raises(AnnotationCannotFollowError):
+            srdf.resize_regions(_widen_row_3(MIXED_LENGTHS))
+
+    def test_int_in_row_0_still_refuses_widening(self):
+        # [0, array, ...] infers as "mixed-integer", which must not count as
+        # a scalar column.
+        srdf = mixed_srdf_with_arrays()
+        srdf["fragment_array"] = [0] + list(srdf["fragment_array"])[1:]
+        with pytest.raises(AnnotationCannotFollowError):
+            srdf.resize_regions(_widen_row_3(MIXED_LENGTHS))
+
+    def test_mixed_widenable_and_narrow_types_refuse(self):
+        rdf, calls = _rdf_with_track(_WideTrack)
+        rdf["track"] = [_Track(t.region, calls) if i == 5 else t
+                        for i, t in enumerate(rdf["track"])]
+        with pytest.raises(AnnotationCannotFollowError, match="'track'"):
+            rdf.expand_regions(5, 6)
+        assert calls == []
+
+    def test_scalar_columns_are_carried_unchanged(self):
+        srdf = mixed_srdf_with_arrays()
+        srdf["name"] = [f"r{i}" if i % 2 else None for i in range(len(srdf))]
+        srdf["blob"] = [b"x"] * len(srdf)
+        out = srdf.truncate_regions(7, 2, strand_aware=True)
+        assert list(out["name"]) == list(srdf["name"])
+        assert list(out["blob"]) == list(srdf["blob"])
+        _assert_arrays_follow(srdf, out)
+
+
+class TestLiftOverRefusesPositionalAnnotations:
+    """Owner, 2026-12-01: lift_over refuses while ANY positional annotation
+    is attached, found by the same protocol discovery as geometry. Lifting
+    fragment arrays is 2.1+."""
+
+    def test_refuses_fragment_arrays(self):
+        srdf = mixed_srdf_with_arrays("hg19", "chr1", REF_OFFSET)
+        with pytest.raises(AnnotationCannotFollowError) as e:
+            srdf.lift_over("hg38")
+        assert e.value.column == "fragment_array"
+        assert e.value.method == "lift_over"
+        assert "re-attach" in str(e.value) and "hg19" in str(e.value)
+
+    def test_refuses_a_non_fragment_annotation(self):
+        rdf = mixed_rdf("hg19", "chr1", REF_OFFSET)
+        calls = []
+        rdf["track"] = [_Track(r, calls) for r in rdf.iter_regions()]
+        with pytest.raises(AnnotationCannotFollowError, match="'track'"):
+            rdf.lift_over("hg38")
+        assert calls == []
+
+    def test_refuses_even_an_annotation_that_can_widen(self):
+        rdf = mixed_rdf("hg19", "chr1", REF_OFFSET)
+        rdf["track"] = [_WideTrack(r, []) for r in rdf.iter_regions()]
+        with pytest.raises(AnnotationCannotFollowError):
+            rdf.lift_over("hg38")
+
+    def test_non_positional_object_column_does_not_block(self):
+        """A column named fragment_array that holds no annotation is not
+        discovered: the refusal keys on the protocol, not the name."""
+        srdf = mixed_srdf_with_arrays("hg19", "chr1", REF_OFFSET)
+        srdf["fragment_array"] = [np.zeros(3) for _ in range(len(srdf))]
+        out = srdf.lift_over("hg38")
+        assert out.ref == "hg38" and len(out) == len(srdf)

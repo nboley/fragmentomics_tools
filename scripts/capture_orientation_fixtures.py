@@ -3,7 +3,8 @@
 
 Pins the no-autoflip behaviour of ``RegionFragmentArray.from_fragments_h5``
 and the fragment-array coupling in ``SampleAndRegionDataFrame``'s geometry
-overrides (``resize_regions``, ``bin_regions_into_windows``).
+(``resize_regions``, ``bin_regions_into_windows``), which since Phase 4a-ii
+runs through the layer-2 annotation hook rather than SRDF overrides.
 
 What is committed:
   - The manifest (counts + digests), in test/fixtures/orientation_manifest.tsv.
@@ -360,12 +361,10 @@ def capture():
 
 # ── Frozen SRDF differential reference (Phase 4a-i, F3) ──────────────────
 #
-# The live differential in test_orientation_real_data.py compares the hook
-# path against the SRDF overrides at one commit. 4a-ii deletes the overrides,
-# so that comparison cannot outlive them. This section freezes the override
-# output as DATA: every transform the differential runs, on every dataset it
-# runs them on, digesting every RegionFragmentArray.__init__ field. 4a-ii is
-# then checked against the manifest, not against code that no longer exists.
+# The manifest froze the SRDF override output as DATA, before 4a-ii deleted
+# the overrides: every transform, on every dataset, digesting every
+# RegionFragmentArray.__init__ field. The single layer-2 path is checked
+# against the manifest, not against code that no longer exists.
 #
 # The datasets, the ops and the field list live here, and the test imports
 # them, so the frozen artifact and the live test cannot drift apart.
@@ -387,8 +386,8 @@ def position_weights(starts, stops, supp_data):
     return 1.0 + (mids - mids.min()) / span
 
 
-# (label, override call, free-function call). Every transform shrinks;
-# widening is refused by the overrides and is 4a-ii's refusal problem.
+# (label, SRDF method call, geometry free-function call). Every transform
+# shrinks; widening is refused by layer 2's containment check.
 SRDF_OPS = [
     ("resize_1024",
      lambda s: s.resize_regions(1024),
@@ -502,25 +501,23 @@ def build_differential_srdfs(h5):
     return out
 
 
-def run_srdf_path(path, override, free, srdf):
-    """Apply one transform by `path` ("override" or "hook"); return the
-    resulting frame and its arrays. The hook path is what 4a-ii must do:
-    move coordinates with the layer-2 free function, then `on_resize` each
-    row onto its new region from `iter_regions` (strand and ref kept)."""
+def run_srdf_path(path, method, free, srdf):
+    """Apply one transform through the SRDF method (`path="method"`) or the
+    geometry free function (`path="free"`); return the resulting frame and
+    its arrays. Since 4a-ii both are the one layer-2 path, which moves the
+    attached arrays itself. The committed manifest was captured from the
+    since-deleted SRDF overrides."""
     from fragmentomics_tools import geometry
-    if path == "override":
-        out = override(srdf.copy())
-        return out, list(out["fragment_array"])
-    if path == "hook":
-        moved = free(geometry, srdf.copy())
-        return moved, [
-            fa.on_resize(region)
-            for region, fa in zip(moved.iter_regions(), moved["fragment_array"])
-        ]
-    raise ValueError(f"unknown path {path!r}")
+    if path == "method":
+        out = method(srdf.copy())
+    elif path == "free":
+        out = free(geometry, srdf.copy())
+    else:
+        raise ValueError(f"unknown path {path!r}")
+    return out, list(out["fragment_array"])
 
 
-def srdf_rows(path, label, override, free, dataset, srdf):
+def srdf_rows(path, label, method, free, dataset, srdf):
     """Manifest rows for one (path, transform, dataset).
 
     A refusal is recorded as ONE row with status="refused", n=0 and a digest
@@ -528,7 +525,7 @@ def srdf_rows(path, label, override, free, dataset, srdf):
     """
     op = f"srdf_{label}"
     try:
-        frame, arrays = run_srdf_path(path, override, free, srdf)
+        frame, arrays = run_srdf_path(path, method, free, srdf)
     except ValueError as e:
         msg = str(e).splitlines()[0]
         return [{
@@ -555,9 +552,10 @@ def srdf_rows(path, label, override, free, dataset, srdf):
     return rows
 
 
-def capture_srdf_differential(path="override"):
-    """All SRDF differential rows by one path. The committed manifest is
-    captured from the override path, the reference while it still runs."""
+def capture_srdf_differential(path="method"):
+    """All SRDF differential rows by one path. The committed manifest was
+    captured from the SRDF overrides, which 4a-ii deleted; never regenerate
+    it to clear a diff."""
     from fragments_h5 import FragmentsH5
     h5 = FragmentsH5(str(H5_PATH), cache_pointers=False)
     try:
@@ -568,9 +566,9 @@ def capture_srdf_differential(path="override"):
             "n": len(names), "sha256_16": _sha_str(",".join(names)),
             "status": "correct", "note": ",".join(names),
         }]
-        for label, override, free in SRDF_OPS:
+        for label, method, free in SRDF_OPS:
             for dataset in SRDF_DATASETS:
-                rows += srdf_rows(path, label, override, free, dataset, srdfs[dataset])
+                rows += srdf_rows(path, label, method, free, dataset, srdfs[dataset])
     finally:
         h5.close()
     return pd.DataFrame(rows)
@@ -586,13 +584,14 @@ def main():
     )
     ap.add_argument(
         "--srdf-out", default=None,
-        help="SRDF differential manifest output path (override path only)",
+        help="SRDF differential manifest output path (method path). The "
+             "committed manifest is a frozen reference: do not overwrite it",
     )
     args = ap.parse_args()
 
     if args.srdf_out:
         srdf = pd.concat(
-            [pd.DataFrame(input_provenance()), capture_srdf_differential("override")],
+            [pd.DataFrame(input_provenance()), capture_srdf_differential("method")],
             ignore_index=True,
         )
         out_path = Path(args.srdf_out)
