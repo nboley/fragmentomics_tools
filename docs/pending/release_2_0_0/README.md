@@ -33,3 +33,5 @@ Delete each one when it is applied or rejected.
 - `test_audit/` — test audit of the release test files 4a-ii does not touch
   (grade B-), with its probe scripts. Run a probe with `PYTHONPATH` set to the
   repo root.
+- `reviews/` — implementation-review reports for the release branches:
+  4a-ii round 1 (B+), intervals fix A (A-).
