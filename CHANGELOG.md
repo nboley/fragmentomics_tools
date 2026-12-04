@@ -436,6 +436,62 @@ removed.**
   `Region(region.chrom, s, s + size, strand, region.ref)` with
   `s = Region.get_resize_start(region.start, region.length, size, strand) + jitter`.
 
+### Plotting (`plot/tracks.py`)
+
+Rendering tests: `test/test_plot_tracks.py`.
+
+**B60. `StrandSplitCoverageTrack` draws three series and forwards all
+keyword arguments.** It now overlays plus-strand, minus-strand and
+minus-minus-plus coverage (a `CoverageDifferenceTrack`). `**kwargs` such
+as `fraction` and `smooth_window` go to all three sub-tracks; before, the
+two strand tracks got them and there was no difference series. The
+colours come from `colors=(fwd, rev, difference)`, default
+`STRAND_SPLIT_COLORS`, which read on a dark background; before they were
+hardcoded black and green. Sub-track names are `"fwd strand"`,
+`"rev strand"` and `"rev - fwd"`. `fa` and `name` are the only positional
+or required arguments; extra positional arguments raise `TypeError`. On an
+array oriented with `make_data_direction_match_strand`, minus is the
+template strand, so the third series is template minus coding.
+`CoverageDifferenceTrack` draws its zero line in mid-grey.
+
+**B61. `CoverageTrack(n_boot_coverage=0)` is the default, and `seed=`
+seeds the resamples.** The old default drew 25 multinomial resamples per
+line from an unseeded generator, so two renders of one call differed.
+Every `CoverageTrack` (and `MidpointCoverageTrack`, `EndpointCoverageTrack`,
+`SummedEndpointsCoverageTrack`, `CoverageDifferenceTrack`) built without
+`n_boot_coverage` now draws one line instead of 26. This includes the five
+coverage tracks of `FragmentArray.make_tracks` and `FragmentArray.plot`.
+To keep the resamples, pass `n_boot_coverage=25`; add `seed=` to make them
+reproducible. `CoverageTrack` also accepts a precomputed 1-D coverage
+array as `input`, plotted as given; `strand` or `fraction` with an array
+raises `ValueError`. It no longer deep-copies a fragment array input.
+
+**B62. A `CoverageTrack` legend label is its `name`.** The label was
+`"<name> | <type> coverage | (<n> sm win)"`, and `" | <type> coverage ..."`
+for an unnamed track. `legend_suffix=True` restores the suffix. An
+unnamed track, or one with several coverage types, labels each line
+`"<type> coverage"`.
+
+**B63. `Tracks.plot` tick labels are integers and the title sits above
+the top track.** Tick labels were formatted from floats (`"1000.0"`,
+`"-16384.0"`); default tick positions are now rounded to integers. The
+figure title was pinned at the figure edge (`y=1.0`); it is now 4 points
+above the top track's title. New arguments: `x_origin=` (labels read
+`position - x_origin`; the default stays the centre of an `"NA"`
+pseudo-region and 0 otherwise), `xticks=` (positions relative to
+`x_origin`), `xlabel=` (replaces the contig name, which is `"NA"` for a
+pseudo-region) and `ylabel=` (every track). `GenomeTrack.plot` takes
+`x_origin=` and `xticks=` too. `VLine`s, data and `plot_region` stay in
+data coordinates.
+
+**B64. A `VLine` is drawn once, with its `linewidth`.**
+`GenomeTrack.plot` drew each track `VLine` twice and ignored `linewidth`;
+an `OverlaidTracks` copied its children's `vlines` and `lines` and drew
+them again, four draws in all. `VLine.draw(ax)` is now the only draw
+path. `GenomeTrack._plot_extras` is removed. `OverlaidTracks.vlines` and
+`.lines` start empty; read a child's own list instead. A `VLine` with
+`alpha < 1` now looks lighter, because it is no longer drawn over itself.
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---
