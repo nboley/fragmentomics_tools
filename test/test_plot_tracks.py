@@ -20,10 +20,12 @@ from fragmentomics_tools.plot.tracks import (
     CoverageDifferenceTrack,
     CoverageTrack,
     OverlaidTracks,
+    PeakTrack,
     StrandSplitCoverageTrack,
     Tracks,
     VectorTrack,
     VLine,
+    smooth1d,
 )
 
 REGION_LEN = 200
@@ -96,6 +98,38 @@ def test_strand_split_default_colors_readable_on_dark():
         assert 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.35
 
 
+# --- CoverageTrack default colours -------------------------------------------
+
+
+def test_coverage_track_default_colors_are_not_black():
+    for coverage_type, color in CoverageTrack.coverage_type_to_color:
+        assert mcolors.to_rgb(color) != (0.0, 0.0, 0.0), coverage_type
+
+
+def test_coverage_track_rendered_line_colors_are_not_black(fa):
+    fig, axes = _render(CoverageTrack(fa, coverage_type=("midpoint", "summed_endpoints", "fragment")))
+    lines = _data_lines(axes[0])
+    assert len(lines) == 3
+    for line in lines:
+        assert mcolors.to_rgb(line.get_color()) != (0.0, 0.0, 0.0)
+
+
+def test_vline_default_color_is_not_black():
+    assert mcolors.to_rgb(VLine(0).color) != (0.0, 0.0, 0.0)
+
+
+def test_peak_track_default_color_is_not_black():
+    assert mcolors.to_rgb(PeakTrack.color) != (0.0, 0.0, 0.0)
+
+
+# --- smooth1d -----------------------------------------------------------------
+
+
+def test_smooth1d_none_returns_input_unchanged():
+    arr = [1, 2, 3]
+    assert smooth1d(arr, None) == arr
+
+
 # --- CoverageTrack input -----------------------------------------------------
 
 
@@ -105,6 +139,15 @@ def test_coverage_track_accepts_1d_array():
     (line,) = _data_lines(axes[0])
     np.testing.assert_array_equal(line.get_ydata(), cov)
     np.testing.assert_array_equal(line.get_xdata(), np.arange(REGION_LEN))
+
+
+def test_build_coverage_uses_fraction_argument_not_self_fraction(fa):
+    # self.fraction stays unset; the call below must honor the explicit
+    # `fraction` argument rather than reading `self.fraction`.
+    track = CoverageTrack(fa)
+    cov = track._build_coverage(strand=None, fraction="small", coverage_type="midpoint")
+    expected = fa.subset_fragment_lengths(0, 125).get_midpoint_coverage_array()
+    np.testing.assert_array_equal(cov, expected)
 
 
 def test_coverage_track_array_refuses_strand_or_fraction():

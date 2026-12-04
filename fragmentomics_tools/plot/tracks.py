@@ -169,7 +169,7 @@ def smooth1d(arr, window_len, filter_shape="uniform", num_std=3, mode="mirror"):
     Does 1d smoothing
 
     :param arr: 1d vector
-    :param window_len: smoothing window length
+    :param window_len: smoothing window length, or ``None`` for no smoothing (``arr`` is returned unchanged)
     :param filter_shape: "uniform" or "gaussian" smoothing
     :param num_std: number of standard deviations to use (in each direction) for gaussian filter in window
       e.g., a window_len of 12 and num_std=3 will make each std of size 2
@@ -192,18 +192,20 @@ def smooth1d(arr, window_len, filter_shape="uniform", num_std=3, mode="mirror"):
 
     >>> float(smooth1d([1, 2, 3, 4], 4)[0])
     2.0
+
+    >>> smooth1d([1, 2, 3], None)
+    [1, 2, 3]
     """
-    if window_len > len(arr):
-        raise ValueError(f"window length greater than array {window_len} > {len(arr)}")
     if window_len is None:
         return arr
+    if window_len > len(arr):
+        raise ValueError(f"window length greater than array {window_len} > {len(arr)}")
+    if filter_shape == "uniform":
+        win = numpy.ones(window_len)
+    elif filter_shape == "gaussian":
+        win = gaussian(window_len, num_std)
     else:
-        if filter_shape == "uniform":
-            win = numpy.ones(window_len)
-        elif filter_shape == "gaussian":
-            win = gaussian(window_len, num_std)
-        else:
-            raise NotImplementedError(f"{filter_shape} not implemented")
+        raise NotImplementedError(f"{filter_shape} not implemented")
 
     win /= win.sum()
     return scipy.ndimage.convolve(numpy.array(arr, dtype=float), win, mode=mode)
@@ -243,7 +245,7 @@ class VLine:
     """Vertical Line plot object (at an x coordinate)"""
 
     x: float
-    color: str = "black"
+    color: str = "white"
     alpha: float = 1
     linestyle: str = "-"
     linewidth: float = 1
@@ -1161,11 +1163,11 @@ class CoverageTrack(GenomeTrack):
     seed: Optional[int] = None
     coverage_type: tuple = "midpoint"
     coverage_type_to_color: tuple = (
-        ("midpoint", "black"),
-        ("summed_endpoints", "black"),
+        ("midpoint", "white"),
+        ("summed_endpoints", "#ffd43b"),  # reuses STRAND_SPLIT_COLORS' yellow (sum of left + right)
         ("left_endpoint", "red"),
         ("right_endpoint", "blue"),
-        ("fragment", "black"),
+        ("fragment", "#51cf66"),  # same bright palette family as STRAND_SPLIT_COLORS
     )
     bootstrap_alpha: float = 0.1
     color: str = None
@@ -1209,7 +1211,7 @@ class CoverageTrack(GenomeTrack):
 
         if fraction is None:
             pass
-        elif isinstance(self.fraction, str):
+        elif isinstance(fraction, str):
             if fraction in ("small", "sub_nucleosome"):
                 data = data.subset_fragment_lengths(0, 125)
             elif fraction == "single_nucleosome":
@@ -1333,7 +1335,7 @@ class TfRegionTrack(GenomeTrack):
         self.name = f"Factor sites for {', '.join(factors)}"
         import matplotlib.pyplot as plt
 
-        ax.axhline(0, linestyle="--", color="black", label="+/- strand split")
+        ax.axhline(0, linestyle="--", color="0.6", label="+/- strand split")
         for y, tf in enumerate(factors):
             tfdf = binding_sitedf.query("tf_name==@tf")
             for strand, mult in zip(["+", "-"], [1, -1]):
@@ -1419,7 +1421,7 @@ class MultiRegonTfRegionTrack(GenomeTrack):
         factors = sorted(list(tf_arrays.keys()))
         import matplotlib.pyplot as plt
 
-        ax.axhline(0, linestyle="--", color="black", label="+/- strand split")
+        ax.axhline(0, linestyle="--", color="0.6", label="+/- strand split")
         for i, tf in enumerate(factors):
             for same_strand in [True, False]:
                 ax.plot(
@@ -1570,7 +1572,7 @@ class PeakTrack(GenomeTrack):
     Input is a bed file or list of regions. This is different from BedTrack in that it plots all intervals on the same line
     """
 
-    color: str = "black"
+    color: str = "white"
     height: int = 1
 
     def _materialize_data(self):

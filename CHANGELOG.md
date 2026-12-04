@@ -492,6 +492,26 @@ path. `GenomeTrack._plot_extras` is removed. `OverlaidTracks.vlines` and
 `.lines` start empty; read a child's own list instead. A `VLine` with
 `alpha < 1` now looks lighter, because it is no longer drawn over itself.
 
+**B65. Default line colours that were black are now bright, so they read
+on a dark background.** `CoverageTrack.coverage_type_to_color` defaulted
+`"midpoint"`, `"summed_endpoints"` and `"fragment"` to black; they are now
+`"white"`, `"#ffd43b"` and `"#51cf66"` (the `"left_endpoint"`/`"right_endpoint"`
+`"red"`/`"blue"` defaults are unchanged). `VLine.color` and `PeakTrack.color`
+default to `"white"` instead of `"black"`. `TfRegionTrack` and
+`MultiRegonTfRegionTrack` draw their `"+/- strand split"` reference line in
+mid-grey (`"0.6"`) instead of black, matching `CoverageDifferenceTrack`'s zero
+line.
+
+**B66. `smooth1d(arr, None)` returns `arr` unchanged instead of raising
+`TypeError`.** The `window_len > len(arr)` comparison ran before the
+`window_len is None` check, so `None > len(arr)` raised. `None` now means no
+smoothing, checked first.
+
+**B67. `CoverageTrack._build_coverage(fraction=...)` honours its own
+`fraction` argument.** It tested `self.fraction` instead of the `fraction`
+parameter, so calling `_build_coverage` with a `fraction` that differed from
+`self.fraction` raised `ValueError` or silently used the wrong one.
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---

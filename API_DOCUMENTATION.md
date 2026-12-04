@@ -635,7 +635,8 @@ the window extends past the array and `mode` (a `scipy.ndimage.convolve`
 boundary mode) fills the missing values. With the default `"mirror"`, the
 outer `window_len // 2` positions at each end average real values with
 reflected copies of the values just inside the edge. An even `window_len`
-covers `[i - window_len // 2, i + window_len // 2)`.
+covers `[i - window_len // 2, i + window_len // 2)`. `window_len=None` returns
+`arr` unchanged.
 
 #### `VLine`
 
