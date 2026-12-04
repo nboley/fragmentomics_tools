@@ -459,6 +459,35 @@ removed.**
 - To keep genomic order, pass `make_data_direction_match_strand=False`.
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
+**B46. `drop_duplicate_fragments` keeps opposite-strand duplicates.**
+- The key is now (start, stop, fragment strand) when the array has fragment
+  strands; before it was (start, stop). Two fragments with the same
+  coordinates on opposite strands both survive. Same-strand duplicates still
+  collapse to one. Arrays without fragment strands are unchanged.
+- Counts go up wherever both strands of one molecule were sequenced. This
+  reaches every deduplicating caller: `background_model.band_model.preprocess`
+  (with `dedup=True`), `background_model.simulator.measure`,
+  `scripts/ctcf/ctcf_pileup_run.py`, `analysis.strand_bias` and the
+  `bias_correction` package.
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
+
+**B47. `analysis.strand_bias.calc_tss_cov_bias` is correct on minus-strand
+genes.**
+- A minus-strand `RegionFragmentArray` is now oriented inside the function
+  before the downstream slice. Before, on a genomic-order minus-strand array
+  the `[length // 2 + offset:]` slice read the gene's upstream side, so
+  `sense_cov` and `anti_sense_cov` measured the wrong region.
+- No hand swap of strand labels follows orientation: `reverse_strand()`
+  already swapped them.
+- A plus-strand gene and its mirror-image minus-strand gene now give
+  identical results, from genomic-order or already-oriented input.
+- New `offset=2000` argument replaces the module global `offset`, which is
+  removed. A strandless `RegionFragmentArray` raises `TypeError` (was
+  `AssertionError`).
+- `make_tss_exp_vs_bias_df` keeps only plus-strand rows, so its scores change
+  only through B46.
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---

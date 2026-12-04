@@ -1033,9 +1033,17 @@ class FragmentArray:
         return self.subset(mask, validate_data=False)
 
     def drop_duplicate_fragments(self):
-        _, indices = np.unique(
-            np.array([self.starts_0, self.stops_0]), axis=1, return_index=True
-        )
+        """Keep one fragment per distinct (start, stop, fragment strand).
+
+        Fragment strand is part of the key when the array has fragment
+        strands, so same-coordinate fragments on opposite strands both
+        survive. The kept fragments come out sorted by the key.
+        """
+        key = [self.starts_0, self.stops_0]
+        if self.fragment_strands is not None:
+            _, strand_codes = np.unique(self.fragment_strands, return_inverse=True)
+            key.append(strand_codes.reshape(-1))
+        _, indices = np.unique(np.array(key), axis=1, return_index=True)
         return self.subset(indices)
 
     def split_into_nonoverlapping_fas(self, sample_sizes, seed=None):

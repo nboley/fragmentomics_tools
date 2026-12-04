@@ -449,6 +449,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `downsampled_frag_lens(self, frag_len_acceptance_prbs)`
   - Downsample self where the acceptance probability for a fragment is taken from frag_len_acceptance_prbs.
 - `drop_duplicate_fragments(self)`
+  - Keep one fragment per distinct (start, stop, fragment strand); strand is part of the key when the array has fragment strands.
 - `first_covered_base_counts(self)`
 - `first_covered_bases_0(self)`
 - `frag_str(frags)`

@@ -11,42 +11,46 @@ import pandas as pd
 if TYPE_CHECKING:
     from fragmentomics_tools.dataframe import DataFrameBase
 
-offset = 2000
-
 
 def cov_score(x):
     return np.sum(x)
 
 
-def calc_tss_cov_bias(fa, condition, fl_frac):
+def calc_tss_cov_bias(fa, condition, fl_frac, offset=2000):
+    """Sense and antisense midpoint coverage downstream of a TSS.
+
+    The TSS sits at ``length // 2``. Coverage counts fragment midpoints at
+    least ``offset`` bases downstream of it, in the gene's 5' -> 3'
+    direction.
+
+    A ``RegionFragmentArray`` on a "+" or "-" region is oriented first with
+    ``make_data_direction_match_strand()``, which is a no-op on an array
+    that is already oriented. Orientation swaps fragment strand labels, so
+    afterwards fragment strand "+" is sense and "-" is antisense, and no
+    further swap is needed. Any other array (for example a merged
+    ``FragmentArray``) must already be oriented.
+
+    Returns a Series with ``anti_sense_cov`` and ``sense_cov``.
+    """
     from fragmentomics_tools.fragment_array.fragment_array import (
         _switch_plus_with_minus_and_minus_with_plus,
         RegionFragmentArray,
     )
+    if isinstance(fa, RegionFragmentArray):
+        fa = fa.make_data_direction_match_strand()
     _fa = fa.subset_fragment_lengths(*fl_frac).drop_duplicate_fragments()
     if condition == 'EMSeqMod':
         _fa = make_converted_fa(_fa)
     if condition in ['EMSeqStd']:
         _fa.fragment_strands = _switch_plus_with_minus_and_minus_with_plus(_fa.fragment_strands)
     tss_pos = _fa.length//2
-    _fa_neg = _fa.subset_by_fragment_strand('-')
-    post_neg_cov = cov_score(_fa_neg.get_midpoint_coverage_array()[tss_pos+offset:])
-    pre_neg_cov = cov_score(_fa_neg.get_midpoint_coverage_array()[:tss_pos-offset])
-    
-    _fa_pos = _fa.subset_by_fragment_strand('+')
-    post_pos_cov = cov_score(_fa_pos.get_midpoint_coverage_array()[tss_pos+offset:])
-    pre_pos_cov = cov_score(_fa_pos.get_midpoint_coverage_array()[:tss_pos-offset])
-
-    if isinstance(fa, RegionFragmentArray):
-        if fa.strand == '-':
-            post_neg_cov, post_pos_cov = post_pos_cov, post_neg_cov
-        else:
-            assert fa.strand == '+'
-
-    return pd.Series(dict(anti_sense_cov=post_neg_cov, sense_cov=post_pos_cov))
-
-    score = post_neg_cov/(post_neg_cov+post_pos_cov)
-    return score
+    anti_sense_cov = cov_score(
+        _fa.subset_by_fragment_strand('-').get_midpoint_coverage_array()[tss_pos+offset:]
+    )
+    sense_cov = cov_score(
+        _fa.subset_by_fragment_strand('+').get_midpoint_coverage_array()[tss_pos+offset:]
+    )
+    return pd.Series(dict(anti_sense_cov=anti_sense_cov, sense_cov=sense_cov))
 
 
 def calc_gene_cov_bias(
@@ -244,6 +248,7 @@ def make_gene_body_exp_vs_bias_df(
 
     # Build all (label, fl_bnd, exp_bnd) combinations
     from fragmentomics_tools.dataframe import DataFrameBase
+
     design = DataFrameBase(
         list(itertools.product(labels, fl_bnds, exp_bnds)),
         columns=["label", "fl_bnd", "exp_bnd"],
