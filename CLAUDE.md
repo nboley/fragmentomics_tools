@@ -25,7 +25,7 @@ those, but treat the *rules* as binding unless the owner says otherwise.
 
   | target | result |
   |---|---|
-  | `make test` | **2 failed / 1713 passed / 3 skipped**, total **1718** (833 s) |
+  | `make test` | **2 failed / 1713 passed**, total **1715** (833 s) |
   | `make test-realdata` | **62 passed** (228 s) |
   | `make test-equivalence` | not re-measured since **42 passed** at `b7ed13b` (2026-11-12) |
 
@@ -41,9 +41,8 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   environment difference while a differing total means tests went uncollected.
   Both failures are missing data, not defects: `test_slice_encode_big_wig`
   needs an ENCODE bigwig, `test_get_one_hot_encoded_sequence` needs the
-  in-package GRCh38 reference; the 3 skips are Region doctests needing the
-  optional `fbio`. A few `self.log()`-without-Trainer warnings in `tests/`
-  are expected and harmless.
+  in-package GRCh38 reference. A few `self.log()`-without-Trainer warnings in
+  `tests/` are expected and harmless.
   **`test_formats.py` is PATH-sensitive and this has burned two agents.**
   It drives the `bedToBigBed` and `tabix` *binaries* (plus the other `ucsc-*`
   tools `formats.py` shells out to), not `bedtools`. Without them
@@ -158,8 +157,6 @@ forward.
 
 ## Known traps (each cost real debugging time)
 
-- **`RegionFragmentArray.from_fname` is broken** — it forwards kwargs the
-  callee does not accept and raises `TypeError`. Use `from_fragments_h5`.
 - **`Region(strand=".")` normalizes `.strand` to `None`.** Asserting
   `strand == "."` therefore fails on the ordinary strandless path. Accept
   `{None, ".", "+"}`.
