@@ -1387,10 +1387,12 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         return bool("fragment_array" in self.columns)
 
     def _check_has_fragment_array(self):
-        assert self.has_fragment_array, (
-            "Please first call `srdf = srdf.attach_fragment_array(...)` to generate "
-            "the required/missing fragment_array column"
-        )
+        # A raise, not an assert: `python -O` must not strip a check on user input.
+        if not self.has_fragment_array:
+            raise ValueError(
+                "Please first call `srdf = srdf.attach_fragment_arrays(...)` to generate "
+                "the required/missing fragment_array column"
+            )
 
     def load_fragment_arrays(
         self,
