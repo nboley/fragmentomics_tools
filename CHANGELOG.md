@@ -476,6 +476,14 @@ time. The input frame is not modified. `load_fragment_arrays` and
 `fragment_array_callback` and how `frag_h5` paths are opened.
 [Verified: `test/fragment_array/test_map_fragment_arrays.py`]
 
+**B54. `SampleDataFrame.from_tsv(path, sample_ids=None)`.** New. Reads a
+tab-separated sample sheet with `sample_id` and one of `frag_h5` or `h5_path`
+(renamed to `frag_h5`, the layout of the lupus frag-h5 sheet). Other columns
+are kept; `sample_id` is read as a string. `sample_ids` selects and orders
+rows and raises `KeyError` on an unknown id. The `SampleDataFrame` docstring
+now says that `frag_h5` paths are opened once per worker process by
+`load_fragment_arrays`. [Verified: `test/test_sdf_from_tsv.py`]
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---

@@ -288,7 +288,12 @@
 
 **Location**: dataframe.py
 
+**Description**: One row per sample: `sample_id`, `frag_h5` and any metadata. `frag_h5` holds fragments-h5 paths (or live handles); `load_fragment_arrays` opens each path once per worker process.
+
 **Methods**:
+
+- `from_tsv(cls, path, sample_ids)`
+  - Read a sample sheet with `sample_id` and one of `frag_h5` or `h5_path` (renamed to `frag_h5`). `sample_ids` selects and orders rows; an unknown id raises `KeyError`.
 
 - `close_handles(self)`
   - Close all live HDF5 handles and replace them with file paths.

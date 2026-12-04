@@ -1526,6 +1526,13 @@ class SampleAndRegionDataFrame(RegionDataFrame):
 
 
 class SampleDataFrame(DataFrameBase):
+    """One row per sample: ``sample_id`` and ``frag_h5``, plus any metadata.
+
+    ``frag_h5`` holds fragments-h5 paths (or live ``FragmentsH5`` handles).
+    Paths are not opened here: ``load_fragment_arrays`` opens each one once
+    per worker process when fragments are loaded.
+    """
+
     # Must stay a LIST, even though it is empty. The base class uses a tuple
     # to avoid a shared mutable default, but pandas concatenates _metadata
     # with a list during propagation, and `tuple + list` is a TypeError.
@@ -1538,6 +1545,34 @@ class SampleDataFrame(DataFrameBase):
     # whether to build inspected only `iloc[0]`, so a mixed frag_h5 column
     # either crashed inside FlDist or silently dropped the distribution for
     # every sample.
+
+    @classmethod
+    def from_tsv(cls, path, sample_ids=None):
+        """Read a sample sheet with a ``sample_id`` column and an h5 path column.
+
+        The path column is ``frag_h5`` or ``h5_path``; ``h5_path`` is renamed
+        to ``frag_h5``. Other columns are kept. ``sample_id`` is read as a
+        string. Paths are stored as strings and opened later, once per worker
+        process, by ``load_fragment_arrays``.
+
+        :param sample_ids: keep only these samples, in this order. Raises
+            ``KeyError`` naming any id not in the file.
+        """
+        df = pd.read_table(path, dtype={"sample_id": str})
+        path_columns = [c for c in ("frag_h5", "h5_path") if c in df.columns]
+        if "sample_id" not in df.columns or len(path_columns) != 1:
+            raise ValueError(
+                f"{path} needs a sample_id column and exactly one of frag_h5 "
+                f"or h5_path; it has {list(df.columns)}"
+            )
+        df = df.rename(columns={"h5_path": "frag_h5"})
+        if sample_ids is not None:
+            sample_ids = list(sample_ids)
+            missing = sorted(set(sample_ids) - set(df["sample_id"]))
+            if missing:
+                raise KeyError(f"sample_ids not in {path}: {missing}")
+            df = df.set_index("sample_id").loc[sample_ids].reset_index()
+        return cls(df)
 
     def detach_h5(self):
         """Replace live FragmentsH5 handles with their file paths.
