@@ -24,6 +24,12 @@ Delete each one when it is applied or rejected.
   (target 3,431), plus the replayable edit scripts (`proto_edits/`, `replay.py`)
   and caller counts. Public-API removals in `PLAN.md` §5 await the owner. Each
   edit script asserts its exact preimage, so it fails loudly on a moved base.
+- `mutants_all/` — one runner (`run_all.py`) for every review mutant harness,
+  run against a `git archive` export, never a worktree. The validation run at
+  `b3ece21` was still in progress when committed; results land in
+  `/efs/analytics/nathanboley/em_evidence/version_2/mutants_all/`. R1, R3b and
+  R7 survive at `b3ece21` as expected: the tests that kill them landed later
+  (`7707da5`, `fa5b450`).
 - `test_audit/` — test audit of the release test files 4a-ii does not touch
   (grade B-), with its probe scripts. Run a probe with `PYTHONPATH` set to the
   repo root.
