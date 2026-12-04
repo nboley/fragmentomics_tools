@@ -63,6 +63,57 @@ def _data_lines(ax):
     return [l for l in ax.get_lines() if len(l.get_xdata()) > 2]
 
 
+# --- CoverageTrack input -----------------------------------------------------
+
+
+def test_coverage_track_accepts_1d_array():
+    cov = np.arange(REGION_LEN, dtype=float)
+    fig, axes = _render(CoverageTrack(cov, smooth_window=None, name="arr"))
+    (line,) = _data_lines(axes[0])
+    np.testing.assert_array_equal(line.get_ydata(), cov)
+    np.testing.assert_array_equal(line.get_xdata(), np.arange(REGION_LEN))
+
+
+def test_coverage_track_array_refuses_strand_or_fraction():
+    cov = np.ones(REGION_LEN)
+    with pytest.raises(ValueError, match="1-D"):
+        _render(CoverageTrack(cov, strand="+"))
+    with pytest.raises(ValueError, match="1-D"):
+        _render(CoverageTrack(cov, fraction=(40, 80)))
+
+
+def test_coverage_track_does_not_deep_copy_fragment_array(fa, monkeypatch):
+    def _no_deepcopy(memo):
+        raise AssertionError("fragment array deep-copied")
+
+    monkeypatch.setattr(fa, "__deepcopy__", _no_deepcopy, raising=False)
+    with pytest.raises(AssertionError, match="deep-copied"):
+        copy.deepcopy(fa)
+    _render(CoverageTrack(fa, strand="+", fraction=(40, 80)))
+    _render(CoverageDifferenceTrack(fa))
+
+
+# --- bootstrap ---------------------------------------------------------------
+
+
+def test_coverage_track_default_draws_one_line(fa):
+    assert CoverageTrack(fa).n_boot_coverage == 0
+    fig, axes = _render(CoverageTrack(fa))
+    assert len(_data_lines(axes[0])) == 1
+
+
+def test_bootstrap_reproducible_with_seed(fa):
+    def ys(seed):
+        fig, axes = _render(CoverageTrack(fa, n_boot_coverage=4, seed=seed))
+        return [l.get_ydata().copy() for l in _data_lines(axes[0])]
+
+    a, b, c = ys(7), ys(7), ys(8)
+    assert len(a) == 5
+    for x, y in zip(a, b):
+        np.testing.assert_array_equal(x, y)
+    assert any(not np.array_equal(x, y) for x, y in zip(a[1:], c[1:]))
+
+
 # --- VLine -------------------------------------------------------------------
 
 

@@ -14,7 +14,6 @@ import matplotlib.patheffects as path_effects
 import numpy
 import numpy as np
 import seaborn
-import copy
 
 import pysam
 
@@ -1080,8 +1079,22 @@ class MotifTrack(GenomeTrack):
 
 @dataclass
 class CoverageTrack(GenomeTrack):
+    """Coverage of a fragment array, or a precomputed 1-D coverage array.
+
+    ``input`` is either a fragment array, from which the track builds
+    ``coverage_type`` coverage after applying ``strand`` and ``fraction``, or
+    a 1-D array that is plotted as given (``strand`` and ``fraction`` must
+    then be unset). An array input without a ``region`` is drawn on the
+    pseudo-region ``Region("NA", 0, len(input))``.
+
+    ``n_boot_coverage`` multinomial resamples of the coverage are drawn
+    behind it when it is greater than 0; ``seed`` seeds them, so two plots
+    with the same seed are identical.
+    """
+
     smooth_window: int = 10
-    n_boot_coverage: int = 25
+    n_boot_coverage: int = 0
+    seed: Optional[int] = None
     coverage_type: tuple = "midpoint"
     coverage_type_to_color: tuple = (
         ("midpoint", "black"),
@@ -1111,7 +1124,20 @@ class CoverageTrack(GenomeTrack):
             return cov
 
     def _build_coverage(self, strand=None, fraction=None, coverage_type=None):
-        data = copy.deepcopy(self.data)
+        data = self.data
+
+        if isinstance(data, numpy.ndarray):
+            if data.ndim != 1:
+                raise ValueError(f"coverage array must be 1-D, got shape {data.shape}")
+            if strand not in (None, (None,)) or fraction is not None:
+                raise ValueError(
+                    "strand and fraction need a fragment array; a 1-D coverage array is plotted as given"
+                )
+            if len(data) != self.region.length:
+                raise ValueError(
+                    f"coverage array length {len(data)} != region length {self.region.length}"
+                )
+            return data
 
         if strand in (b"+", b"-", "+", "-"):
             data = data.subset_by_fragment_strand(strand)
@@ -1153,6 +1179,7 @@ class CoverageTrack(GenomeTrack):
         else:
             coverage_types = self.coverage_type
 
+        rng = numpy.random.default_rng(self.seed)
         for coverage_type in coverage_types:
             if self.color is None:
                 color = dict(self.coverage_type_to_color)[coverage_type]
@@ -1197,7 +1224,6 @@ class CoverageTrack(GenomeTrack):
             ):
                 ps = numpy.array(cov, dtype=float)
                 ps = ps / ps.sum()
-                rng = numpy.random.default_rng()
                 for i in range(self.n_boot_coverage):
                     cov = self._smooth(rng.multinomial(n, ps))
                     ax.plot(
