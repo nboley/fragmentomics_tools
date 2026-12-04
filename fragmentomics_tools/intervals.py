@@ -519,13 +519,10 @@ def cluster(
     if b is not None:
         _assert_same_ref(a, b)
 
-    # Empty input (M6): bioframe cannot cluster zero rows, and an empty B
-    # from `from_bed` has object-dtype columns that would leak into the concat.
+    # Empty input: bioframe cannot cluster zero rows.
     if len(a) == 0:
         return pd.Series([], index=a.index, name="cluster",
                          dtype="Int64" if same_strand else "int64")
-    if b is not None and len(b) == 0:
-        b = None
 
     df = a if b is None else pd.concat([
         a[list(_COLS) + (["strand"] if "strand" in a.columns else [])].reset_index(drop=True),
