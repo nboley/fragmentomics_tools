@@ -427,7 +427,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `__repr__(self)`
 - `__str__(self)`
 - `_get_coverage_index(strands, fl_bands, positions)`
-  - Return a cached MultiIndex for the given strand/fl_band combination.
+  - Return a cached MultiIndex for the given strand/fl_band/position combination.
 - `_get_covered_base_array(self, positions_attr, weights_attr, return_sparse)`
 - `_ones_if_none(self, _x)`
 - `_replace(self, validate_data: bool)`
