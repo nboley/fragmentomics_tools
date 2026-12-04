@@ -4,8 +4,9 @@ Updated for the intervals module API (overlap_indices, overlaps, merge, cluster)
 The old bedtools-backed methods have been removed; these tests now exercise
 the bioframe-backed replacements.
 
-Fixture movements from the Phase 0 baseline are recorded in the design doc
-(docs/architecture/interval_api_design.md, §Fixture movements).
+Deliberate movements from the Phase 0 baseline are recorded in the design
+doc's deliberate-differences table (docs/architecture/interval_api_design.md,
+§"The real-data baseline").
 
 **Parameter conventions.**  Overlap functions (``overlap_indices``,
 ``overlaps``) take ``pad``: gap < pad (``bedtools window -w`` convention).
@@ -262,7 +263,8 @@ class TestOverlapIndicesCornerCases:
         """Invalid how values raise ValueError."""
         a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
         b = _rdf({"contig": ["chr1"], "start": [150], "stop": [250]})
-        with pytest.raises(ValueError, match="how="):
+        # Match the echoed bad value, not the wording.
+        with pytest.raises(ValueError, match="bogus"):
             overlap_indices(a, b, how="bogus")
 
     def test_anti_join(self):
@@ -1205,6 +1207,9 @@ class TestRefMismatchRaises:
     This is the guard that stops an hg19 frame being joined against hg38,
     a silent scientific error.  Previously only ``nearest`` had a test;
     audit finding M1.
+
+    Each test matches the type plus the offending ref, which the message must
+    name, rather than the sentence around it.
     """
 
     def _pair(self, ref_a="hg38", ref_b="hg19"):
@@ -1214,23 +1219,23 @@ class TestRefMismatchRaises:
 
     def test_overlap_indices_rejects_ref_mismatch(self):
         a, b = self._pair()
-        with pytest.raises(ValueError, match="same reference"):
+        with pytest.raises(ValueError, match="hg19"):
             overlap_indices(a, b)
 
     def test_overlaps_rejects_ref_mismatch(self):
         a, b = self._pair()
-        with pytest.raises(ValueError, match="same reference"):
+        with pytest.raises(ValueError, match="hg19"):
             overlaps(a, b)
 
     def test_cluster_two_frame_rejects_ref_mismatch(self):
         a, b = self._pair()
-        with pytest.raises(ValueError, match="same reference"):
+        with pytest.raises(ValueError, match="hg19"):
             cluster(a, b)
 
     def test_nearest_rejects_ref_mismatch(self):
         """Already existed as a standalone; duplicated here for completeness."""
         a, b = self._pair()
-        with pytest.raises(ValueError, match="same reference"):
+        with pytest.raises(ValueError, match="hg19"):
             nearest(a, b)
 
 
@@ -1338,6 +1343,60 @@ class TestJoinTypes:
         assert r["b_pos"].isna().all()
 
 
+def _rows(r):
+    return [tuple(None if pd.isna(v) else int(v) for v in row)
+            for row in r[["a_pos", "b_pos", "overlap_bases"]].itertuples(index=False)]
+
+
+# A0 has one pair that passes the filter (with B0) and one that fails (B1).
+# A1's only pair (with B2) fails. So A1, B1 and B2 are unmatched and A0 is not.
+_FILTERED_EXPECTED = {
+    "inner": [(0, 0, 10)],
+    "left": [(0, 0, 10), (1, None, 0)],
+    "anti": [(1, None, 0)],
+    "right": [(0, 0, 10), (None, 1, None), (None, 2, None)],
+    "outer": [(0, 0, 10), (1, None, 0), (None, 1, None), (None, 2, None)],
+}
+
+
+class TestFilteredJoinTypes:
+    """A strand or fraction filter removes pairs before unmatched rows are
+    added: a row is unmatched only when every one of its pairs fails."""
+
+    @pytest.mark.parametrize("how", sorted(_FILTERED_EXPECTED))
+    def test_same_strand(self, how):
+        """A0 100-200 +, A1 300-400 +. B0 150-160 + (A0, 10 bp);
+        B1 170-180 - (A0, opposite); B2 350-360 - (A1, opposite)."""
+        a = _rdf({"contig": ["chr1"] * 2, "start": [100, 300],
+                  "stop": [200, 400], "strand": ["+", "+"]})
+        b = _rdf({"contig": ["chr1"] * 3, "start": [150, 170, 350],
+                  "stop": [160, 180, 360], "strand": ["+", "-", "-"]})
+        r = overlap_indices(a, b, how=how, same_strand=True)
+        assert _rows(r) == _FILTERED_EXPECTED[how]
+
+    @pytest.mark.parametrize("how", sorted(_FILTERED_EXPECTED))
+    def test_min_frac_a(self, how):
+        """min_frac_a=0.05 of a 100 bp A is 5 bp. A0 100-200, A1 300-400.
+        B0 100-110 (A0, 10 bp, passes); B1 198-205 (A0, 2 bp, fails);
+        B2 398-450 (A1, 2 bp, fails)."""
+        a = _rdf({"contig": ["chr1"] * 2, "start": [100, 300],
+                  "stop": [200, 400]})
+        b = _rdf({"contig": ["chr1"] * 3, "start": [100, 198, 398],
+                  "stop": [110, 205, 450]})
+        r = overlap_indices(a, b, how=how, min_frac_a=0.05)
+        assert _rows(r) == _FILTERED_EXPECTED[how]
+
+    @pytest.mark.parametrize("how", sorted(_FILTERED_EXPECTED))
+    def test_dtypes(self, how):
+        a = _rdf({"contig": ["chr1"] * 2, "start": [100, 300],
+                  "stop": [200, 400], "strand": ["+", "+"]})
+        b = _rdf({"contig": ["chr1"] * 3, "start": [150, 170, 350],
+                  "stop": [160, 180, 360], "strand": ["+", "-", "-"]})
+        r = overlap_indices(a, b, how=how, same_strand=True)
+        assert list(r.columns) == ["a_pos", "b_pos", "overlap_bases"]
+        assert all(str(t) == "Int64" for t in r.dtypes)
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # Audit fix 4: nearest secondary parameters — k>1, ignore_overlaps,
 #              direction (including strandless/dot-strand case)
@@ -1431,32 +1490,64 @@ class TestNearestParameters:
         assert int(r["b_pos"].iloc[0]) == 1
 
     def test_direction_with_strandless(self):
-        """direction with strand='.' (normalises to None).
+        """direction on strandless A rows, with and without a strand column.
 
-        Region(strand='.') normalises .strand to None. The strandless path
-        is the default in this codebase, and strand-aware direction is the
-        area it gets wrong most often.
+        A strandless A row is oriented as '+' (bedtools -D a), so upstream is
+        lower coordinates. A 500-600; B0 100-200 (gap 300 -> 301);
+        B1 800-900 (gap 200 -> 201).
         """
-        a = _rdf({
-            "contig": ["chr1"],
-            "start": [500],
-            "stop": [600],
-            "strand": ["."],
-        })
-        b = _rdf({
-            "contig": ["chr1", "chr1"],
-            "start": [100, 800],
-            "stop": [200, 900],
-            "strand": [".", "."],
-        })
-        # With strandless data, direction should still work — bioframe
-        # treats strandless as +.
+        coords = {"contig": ["chr1"], "start": [500], "stop": [600]}
+        b_coords = {"contig": ["chr1", "chr1"], "start": [100, 800],
+                    "stop": [200, 900]}
+        # A RegionDataFrame always carries a strand column, so the
+        # no-column case needs plain frames.
+        for a, b in [
+            (_rdf(dict(coords, strand=["."])),
+             _rdf(dict(b_coords, strand=[".", "."]))),
+            (pd.DataFrame(coords), pd.DataFrame(b_coords)),
+        ]:
+            r_up = nearest(a, b, direction="upstream")
+            r_down = nearest(a, b, direction="downstream")
+            assert list(zip(r_up.b_pos, r_up.distance)) == [(0, 301)]
+            assert list(zip(r_down.b_pos, r_down.distance)) == [(1, 201)]
+
+    @pytest.mark.parametrize("k", [0, -1])
+    @pytest.mark.parametrize("empty_b", [False, True])
+    def test_k_below_one_raises(self, k, empty_b):
+        """Rejected with our message before the empty-input shortcut."""
+        a = _rdf({"contig": ["chr1"], "start": [500], "stop": [600]})
+        b = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
+        if empty_b:
+            b = b.iloc[[]]
+        with pytest.raises(ValueError, match=f"k must be >= 1, got {k}"):
+            nearest(a, b, k=k)
+
+    def test_direction_minus_a_against_b_without_strand_column(self):
+        """Orientation comes from A alone: a '-' A against a B frame with no
+        strand column still has upstream at higher coordinates.
+        A 500-600 -; B0 100-200 (gap 300 -> 301); B1 800-900 (gap 200 -> 201).
+        """
+        a = _rdf({"contig": ["chr1"], "start": [500], "stop": [600],
+                  "strand": ["-"]})
+        b = pd.DataFrame({"contig": ["chr1", "chr1"], "start": [100, 800],
+                          "stop": [200, 900]})
         r_up = nearest(a, b, direction="upstream")
         r_down = nearest(a, b, direction="downstream")
-        assert len(r_up) == 1
-        assert len(r_down) == 1
-        # They should find different B intervals.
-        assert int(r_up["b_pos"].iloc[0]) != int(r_down["b_pos"].iloc[0])
+        assert list(zip(r_up.b_pos, r_up.distance)) == [(1, 201)]
+        assert list(zip(r_down.b_pos, r_down.distance)) == [(0, 301)]
+
+    def test_tie_returns_lowest_b_position(self):
+        """Equidistant B rows: k=1 returns one row, the lowest B position.
+
+        A 1000-1100. B0 1200-1220 (gap 100 -> 101) and B1 880-900
+        (gap 100 -> 101) tie. B0 wins on row position although B1 has the
+        lower coordinate.
+        """
+        a = _rdf({"contig": ["chr1"], "start": [1000], "stop": [1100]})
+        b = _rdf({"contig": ["chr1", "chr1"], "start": [1200, 880],
+                  "stop": [1220, 900]})
+        r = nearest(a, b)
+        assert list(zip(r.a_pos, r.b_pos, r.distance)) == [(0, 0, 101)]
 
     def test_direction_invalid_raises(self):
         a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
@@ -1530,6 +1621,66 @@ class TestReplacementExpressions:
         a, b = self._frames()
         mask = overlaps(a, b)
         assert list(mask.values) == [True, True, False]
+
+    @staticmethod
+    def _max_counts(a, b):
+        """CHANGELOG B6 recipe, verbatim."""
+        ob = overlap_indices(a, b).groupby("a_pos").overlap_bases
+        return ob.max().reindex(range(len(a)), fill_value=0)
+
+    @pytest.mark.parametrize(
+        "min_size, expected",
+        [
+            # max overlaps per A row are 50, 100, 0 (A[2] has none).
+            (0, [True, True, False]),
+            (49, [True, True, False]),
+            (50, [False, True, False]),  # strict `>`: 50 > 50 is False
+            (99, [False, True, False]),
+            (100, [False, False, False]),
+        ],
+    )
+    def test_overlaps_with_bed_min_size(self, min_size, expected):
+        """``a.overlaps_with_bed(path, min_size=m)`` → ``max_counts > m``."""
+        a, b = self._frames()
+        mask = self._max_counts(a, b) > min_size
+        assert [bool(x) for x in mask] == expected
+
+    def test_overlaps_with_bed_invert(self):
+        """``a.overlaps_with_bed(path, invert=True, min_size=60)`` → ``~mask``."""
+        a, b = self._frames()
+        mask = ~(self._max_counts(a, b) > 60)
+        assert [bool(x) for x in mask] == [True, False, True]
+
+    def _write_bed(self, rdf, path):
+        with open(path, "w") as f:
+            for r in rdf.itertuples():
+                f.write(f"{r.contig}\t{r.start}\t{r.stop}\n")
+
+    def test_intersect_with_bed_from_path(self, tmp_path):
+        """``a.intersect_with_bed(path)`` →
+        ``overlap_indices(a, RegionDataFrame.from_bed(path, ref=a.ref))`` (B5).
+        """
+        a, b = self._frames()
+        path = tmp_path / "b.bed"
+        self._write_bed(b, path)
+        idx = overlap_indices(a, RegionDataFrame.from_bed(str(path), ref=a.ref))
+        # A[0]∩B[0] = [150,200) = 50; A[1]∩B[1] = [350,450) = 100.
+        assert idx.astype(int).values.tolist() == [[0, 0, 50], [1, 1, 100]]
+
+    def test_overlaps_with_beds_from_paths(self, tmp_path):
+        """``a.overlaps_with_beds(paths)`` → a list comprehension over paths (B6)."""
+        a, b = self._frames()
+        paths = [tmp_path / "b0.bed", tmp_path / "b1.bed"]
+        self._write_bed(b.iloc[[0]], paths[0])
+        self._write_bed(b.iloc[[1]], paths[1])
+        masks = [
+            overlaps(a, RegionDataFrame.from_bed(str(p), ref=a.ref))
+            for p in paths
+        ]
+        assert [list(m) for m in masks] == [
+            [True, False, False],
+            [False, True, False],
+        ]
 
     def test_bases_overlap_with_bed_replacement(self):
         """``a.bases_overlap_with_bed(path)``

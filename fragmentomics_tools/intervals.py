@@ -7,6 +7,9 @@ Layer 2 of the three-layer model (load → operate → write).  Takes and
 returns ``RegionDataFrame``; imports it lazily so that ``import
 fragmentomics_tools.intervals`` does not pull in the heavy stack.
 
+Every argument may also be a plain ``pandas.DataFrame`` with the same
+columns. It carries no ref, so it never fails the same-ref check.
+
 See ``docs/architecture/interval_api_design.md`` for the design rationale.
 """
 
@@ -26,12 +29,40 @@ _COLS = ("contig", "start", "stop")
 _VALID_HOW = frozenset({"inner", "left", "right", "outer", "anti"})
 
 
+def _ref(frame):
+    """The frame's ref, or None for a plain DataFrame (which carries none).
+
+    Same test as ``dataframe._raise_if_mixed_refs``: only ``ref`` in
+    ``_metadata`` counts, so a plain frame with a ``ref`` COLUMN has no ref.
+    """
+    if "ref" not in getattr(frame, "_metadata", ()):
+        return None
+    return getattr(frame, "ref", None)
+
+
 def _assert_same_ref(a: "RegionDataFrame", b: "RegionDataFrame") -> None:
-    if a.ref != b.ref:
+    """Raise on two different refs. A plain DataFrame carries no ref and never
+    conflicts (ref rule; CHANGELOG B19), so it is accepted on either side."""
+    ref_a, ref_b = _ref(a), _ref(b)
+    if ref_a is not None and ref_b is not None and ref_a != ref_b:
         raise ValueError(
             f"RegionDataFrames must have the same reference: "
-            f"{a.ref!r} vs {b.ref!r}"
+            f"{ref_a!r} vs {ref_b!r}"
         )
+
+
+def _strand_values(df) -> np.ndarray:
+    """Each row's strand, as an object array: the one strand rule for every op.
+
+    Every value is ``"+"``, ``"-"`` or ``"."``. A frame without a ``strand``
+    column is strandless, so every row is ``"."``; so is any value other
+    than ``"+"``/``"-"``, including ``None``, ``NaN`` and ``pd.NA``. Under
+    ``same_strand`` a ``"."`` row matches nothing (bedtools ``-s``).
+    """
+    if "strand" not in df.columns:
+        return np.full(len(df), ".", dtype=object)
+    s = df["strand"]
+    return np.where(s.isin(["+", "-"]).to_numpy(), s.to_numpy(dtype=object), ".")
 
 
 def _strand_mask(a, b, idx, same_strand: bool) -> pd.Series:
@@ -47,8 +78,8 @@ def _strand_mask(a, b, idx, same_strand: bool) -> pd.Series:
         return pd.Series(True, index=idx.index)
 
     # Positional: callers pass frames already normalised by `_positional`.
-    a_strand = a["strand"].values[idx["a_pos"].values.astype(int)]
-    b_strand = b["strand"].values[idx["b_pos"].values.astype(int)]
+    a_strand = _strand_values(a)[idx["a_pos"].values.astype(int)]
+    b_strand = _strand_values(b)[idx["b_pos"].values.astype(int)]
 
     stranded_a = (a_strand == "+") | (a_strand == "-")
     stranded_b = (b_strand == "+") | (b_strand == "-")
@@ -74,13 +105,32 @@ def _positional(*frames):
     return tuple(f.reset_index(drop=True) for f in frames)
 
 
+def _unmatched_pairs(a_pos, b_pos, extra_col, extra_fill):
+    """Pair rows with no partner: the one builder of unmatched rows.
+
+    Used for rows that no pair survived, and for an empty input. An empty
+    frame is an ordinary input -- the result of a filter -- but ``bioframe``
+    cannot take one: a zero-row slice fails inside
+    ``closest``/``overlap(how="left")``, and ``from_bed`` on an empty file
+    gives object-dtype columns that bioframe rejects as an invalid bedFrame.
+    *a_pos* rows get a null partner, then *b_pos* rows get a null partner.
+    *a_pos* rows carry *extra_fill* in *extra_col*; *b_pos* rows carry
+    ``pd.NA``, as unmatched B rows do on the non-empty path.
+    """
+    n_a, n_b = len(a_pos), len(b_pos)
+    return pd.DataFrame({
+        "a_pos": pd.array(list(a_pos) + [pd.NA] * n_b, dtype="Int64"),
+        "b_pos": pd.array([pd.NA] * n_a + list(b_pos), dtype="Int64"),
+        extra_col: pd.array([extra_fill] * n_a + [pd.NA] * n_b, dtype="Int64"),
+    })
+
+
 def _deterministic_order(idx):
     """Sort pair results by ``(a_pos, b_pos)`` and renumber.
 
-    Row order here is **not** incidental. The Phase 0 design made it part of
-    the contract deliberately: two implementations can agree on the set of
-    pairs and still differ on ordering, which silently breaks any caller that
-    zips or positionally indexes the result.
+    Row order is part of the contract: two implementations can agree on the
+    set of pairs and still differ on ordering, which silently breaks any
+    caller that zips or positionally indexes the result.
 
     Without this, the order is **not stable across processes**. Measured on
     964,593 CTCF regions against the hg38 blacklist: three runs of identical
@@ -89,10 +139,9 @@ def _deterministic_order(idx):
     set or dict whose order follows Python's hash randomisation. It is stable
     *within* a process, which is exactly what makes it easy to miss.
 
-    This predates the position-space refactor: the original implementation
-    shows the same instability. A library that returns rows in a different
-    order on every run cannot be used as a baseline and cannot be reasoned
-    about, so it is sorted here rather than documented as a caveat.
+    A library that returns rows in a different order on every run cannot be
+    used as a baseline and cannot be reasoned about, so it is sorted here
+    rather than documented as a caveat.
 
     Sorted on positions, which are always plain integers — no mixed-type
     comparison risk.
@@ -170,6 +219,15 @@ def overlap_indices(
 
     _assert_same_ref(a, b)
 
+    if len(a) == 0 or len(b) == 0:
+        keep_a = how in ("left", "outer", "anti")
+        keep_b = how in ("right", "outer")
+        return _unmatched_pairs(
+            range(len(a)) if keep_a else [],
+            range(len(b)) if keep_b else [],
+            "overlap_bases", 0,
+        )
+
     # Pad: expand B intervals so a gap < pad still produces an overlap.
     # Half-open overlap: [a_start, a_stop) and [b_start, b_stop) overlap iff
     # b_start < a_stop AND a_start < b_stop.  Expanding B by `pad` on each
@@ -186,15 +244,9 @@ def overlap_indices(
         b["start"] = b["start"] - pad
         b["stop"] = b["stop"] + pad
 
-    bf_how = how
-    if how == "anti":
-        bf_how = "left"
-    elif how == "outer":
-        bf_how = "outer"
-
     result = bioframe.overlap(
         a, b,
-        how=bf_how,
+        how="inner",
         return_index=True,
         return_overlap=True,
         return_input=False,
@@ -202,83 +254,53 @@ def overlap_indices(
         cols2=_COLS,
     )
 
+    # Every row is a pair. The filters below remove pairs; the unmatched rows
+    # are added only after them, from the pairs that survive.
+    a_pos = result["index"].to_numpy(dtype=int)
+    b_pos = result["index_"].to_numpy(dtype=int)
+    if pad > 0:
+        # Actual overlap against the original (un-expanded) B intervals.
+        o_start = np.maximum(a["start"].values[a_pos], b_orig_start[b_pos])
+        o_stop = np.minimum(a["stop"].values[a_pos], b_orig_stop[b_pos])
+        overlap_bases = np.maximum(o_stop - o_start, 0)
+    else:
+        overlap_bases = (result["overlap_stop"] - result["overlap_start"]).to_numpy()
     idx = pd.DataFrame({
-        "a_pos": result["index"],
-        "b_pos": result["index_"],
+        "a_pos": pd.array(a_pos, dtype="Int64"),
+        "b_pos": pd.array(b_pos, dtype="Int64"),
+        "overlap_bases": pd.array(overlap_bases, dtype="Int64"),
     })
 
-    # Compute overlap_bases from the overlap coordinates bioframe returns.
-    has_overlap = idx["b_pos"].notna()
-    overlap_bases = pd.array([0] * len(result), dtype="Int64")
-    if has_overlap.any():
-        if pad > 0:
-            # Compute actual overlap against original (un-expanded) B intervals.
-            a_pos = idx.loc[has_overlap, "a_pos"].values.astype(int)
-            b_pos = idx.loc[has_overlap, "b_pos"].values.astype(int)
-            a_starts = a["start"].values[a_pos]
-            a_stops = a["stop"].values[a_pos]
-            b_starts = b_orig_start[b_pos]
-            b_stops = b_orig_stop[b_pos]
-            o_start = np.maximum(a_starts, b_starts)
-            o_stop = np.minimum(a_stops, b_stops)
-            raw = np.maximum(o_stop - o_start, 0)
-            overlap_bases[has_overlap.values] = raw
-        else:
-            o_start = result.loc[has_overlap, "overlap_start"]
-            o_stop = result.loc[has_overlap, "overlap_stop"]
-            overlap_bases[has_overlap.values] = (o_stop - o_start).values
+    if same_strand:
+        idx = idx[_strand_mask(a, b, idx, same_strand=True)]
 
-    idx["overlap_bases"] = overlap_bases
-
-    # Strand filter — applied before fraction filters and before anti.
-    if same_strand and has_overlap.any():
-        matched_rows = idx[has_overlap].copy()
-        strand_ok = _strand_mask(a, b, matched_rows, same_strand=True)
-        fail_mask = has_overlap & ~strand_ok.reindex(idx.index, fill_value=True)
-        if how in ("inner", "right"):
-            idx = idx[~fail_mask]
-        else:
-            idx.loc[fail_mask, "b_pos"] = pd.NA
-            idx.loc[fail_mask, "overlap_bases"] = 0
-        has_overlap = idx["b_pos"].notna()
-
-    # Fraction filters (applied on matched rows only).
-    if (min_frac_a > 0 or min_frac_b > 0) and has_overlap.any():
-        matched = idx[has_overlap]
+    if min_frac_a > 0 or min_frac_b > 0:
         a_lens = (a["stop"].values - a["start"].values)[
-            matched["a_pos"].values.astype(int)
+            idx["a_pos"].to_numpy(dtype=int)
         ]
-        b_lens = (b_orig_stop - b_orig_start)[matched["b_pos"].values.astype(int)]
-        ob = matched["overlap_bases"].values
+        b_lens = (b_orig_stop - b_orig_start)[idx["b_pos"].to_numpy(dtype=int)]
+        ob = idx["overlap_bases"].to_numpy(dtype=int)
 
         # bedtools `-r`: the fraction requirement applies reciprocally, i.e.
         # `min_frac_a` must be met against BOTH A and B. Without it the two
-        # thresholds are independent. An earlier version made `reciprocal`
-        # compute `frac_a_ok & frac_b_ok`, which is identical to the branch
-        # below it whenever both thresholds are set and a no-op otherwise --
-        # the flag could not change any result.
+        # thresholds are independent.
         if reciprocal:
             keep = (ob >= (min_frac_a * a_lens)) & (ob >= (min_frac_a * b_lens))
         else:
             frac_a_ok = ob >= (min_frac_a * a_lens) if min_frac_a > 0 else True
             frac_b_ok = ob >= (min_frac_b * b_lens) if min_frac_b > 0 else True
             keep = frac_a_ok & frac_b_ok
+        idx = idx[keep]
 
-        fail = has_overlap.copy()
-        fail[has_overlap] = ~keep
-        if how in ("inner", "right"):
-            idx = idx[~fail]
-        else:
-            idx.loc[fail, "b_pos"] = pd.NA
-            idx.loc[fail, "overlap_bases"] = 0
-        has_overlap = idx["b_pos"].notna()
-
-    # Anti: keep only A rows with no match in B.
-    if how == "anti":
-        no_match = ~has_overlap
-        idx = idx[no_match].copy()
-        idx["b_pos"] = pd.NA
-        idx["overlap_bases"] = 0
+    # An A (or B) row whose every pair failed is unmatched, and appears once.
+    lone = _unmatched_pairs(
+        np.setdiff1d(np.arange(len(a)), idx["a_pos"].to_numpy(dtype=int))
+        if how in ("left", "outer", "anti") else [],
+        np.setdiff1d(np.arange(len(b)), idx["b_pos"].to_numpy(dtype=int))
+        if how in ("right", "outer") else [],
+        "overlap_bases", 0,
+    )
+    idx = lone if how == "anti" else pd.concat([idx, lone], ignore_index=True)
 
     return _deterministic_order(idx)
 
@@ -297,12 +319,9 @@ def overlaps(
     The most-used operation in the family, which is why it has its own name
     rather than being spelled out at each call site.
 
-    Computed **per row**, not per index label. An earlier version was
-    `a.index.isin(pairs.a_index)`, which is label membership: when two rows
-    share an index label and only one of them overlaps, `isin` marks *both*
-    True. `pd.concat` without `ignore_index=True` produces exactly that frame.
-    Building the mask positionally makes the result independent of whatever
-    index the caller happens to carry.
+    Computed **per row**, not per index label: when two rows share an index
+    label and only one of them overlaps, only that row is True. The mask is
+    built positionally, so the result does not depend on the caller's index.
 
     Parameters
     ----------
@@ -343,13 +362,29 @@ def nearest(
     ----------
     a, b : RegionDataFrame
     k : int
-        Number of nearest neighbours to return per A row.
+        Number of nearest neighbours to return per A row.  Each rank holds
+        exactly one B row.  Among B rows at equal distance, the one with the
+        lowest row position in *b* wins.  bedtools ``closest`` instead
+        reports every tied B by default (``-t all``), so on tied input the
+        two give different row counts.
     ignore_overlaps : bool
         If True, skip B intervals that overlap A.
     direction : {None, "upstream", "downstream"}
-        Restrict search direction.  None means both.
+        Restrict the search to one side of each A row.  None means both.
+        The side is relative to **A's strand**, as in bedtools
+        ``closest -D a -id`` (upstream) / ``-D a -iu`` (downstream): on a
+        ``"+"`` A, upstream is lower coordinates; on a ``"-"`` A, upstream
+        is higher coordinates.  An A row with strand ``"."`` is treated as
+        ``"+"``.  B's strand plays no part.  An overlapping B (distance 0)
+        lies on neither side and is reported in both directions unless
+        ``ignore_overlaps`` is set.
     same_strand : bool
-        If True, only match same-strand intervals.
+        If True, search only B intervals on the same strand as the A row
+        (bedtools ``closest -s``). A nearer opposite-strand B is skipped,
+        not reported as a miss. Both strands must be in {"+", "-"}: an A
+        row with strand ``"."`` matches nothing and comes back as one row
+        with null ``b_pos`` and ``distance``, as does any A row with no
+        same-strand B.
 
     Returns
     -------
@@ -363,9 +398,19 @@ def nearest(
     ``bioframe``, which returns the raw gap (0 for both overlapping
     and book-ended).
     """
-    import bioframe
+    if direction not in (None, "upstream", "downstream"):
+        raise ValueError(
+            f"direction={direction!r} is not valid; must be None, "
+            f"'upstream' or 'downstream'"
+        )
+    if k < 1:
+        raise ValueError(f"k must be >= 1, got {k}")
 
     _assert_same_ref(a, b)
+
+    if len(a) == 0 or len(b) == 0:
+        # Every A row has no neighbour: null b_pos and distance.
+        return _unmatched_pairs(range(len(a)), [], "distance", pd.NA)
 
     # Enter position space -- same invariant as overlap_indices.
     a, b = _positional(a, b)
@@ -380,23 +425,41 @@ def nearest(
         cols2=_COLS,
     )
 
-    if direction == "upstream":
-        bf_kwargs["ignore_downstream"] = True
-    elif direction == "downstream":
-        bf_kwargs["ignore_upstream"] = True
-    elif direction is not None:
-        raise ValueError(
-            f"direction={direction!r} is not valid; must be None, "
-            f"'upstream' or 'downstream'"
-        )
+    # Strand restricts the search, not the answer: bedtools `closest -s`
+    # returns the nearest same-strand B even when an opposite-strand B is
+    # nearer. So each A strand is searched against only the B rows it may
+    # match.
+    all_a = np.arange(len(a))
+    all_b = np.arange(len(b))
+    if same_strand:
+        a_strand = _strand_values(a)
+        b_strand = _strand_values(b)
+        groups = [
+            (all_a[a_strand == s], all_b[b_strand == s]) for s in ("+", "-")
+        ]
+        # "." / missing strand matches nothing under bedtools -s, not even
+        # another "."; those A rows come back as unmatched null rows.
+        groups.append((all_a[(a_strand != "+") & (a_strand != "-")], all_b[:0]))
+    else:
+        groups = [(all_a, all_b)]
 
-    result = bioframe.closest(a, b, **bf_kwargs)
+    # Direction is relative to A's strand (bedtools `closest -D a`): on a
+    # "-" A, upstream is HIGHER coordinates. bioframe's `direction_col`
+    # orients every A row whose strand is not "-" as "+", which is how
+    # bedtools -D a treats "."; the bedtools differentials pin this. It reads
+    # the strand from _strand_values, so a frame without a strand column is
+    # all "." and uses genomic orientation.
+    if direction is not None:
+        upstream = direction == "upstream"
+        bf_kwargs.update(ignore_downstream=upstream, ignore_upstream=not upstream,
+                         direction_col="strand")
+        a = a.assign(strand=_strand_values(a))
 
-    idx = pd.DataFrame({
-        "a_pos": result["index"],
-        "b_pos": result["index_"],
-        "distance": result["distance"],
-    })
+    idx = pd.concat(
+        [_closest_subset(a, b, a_rows, b_rows, bf_kwargs)
+         for a_rows, b_rows in groups],
+        ignore_index=True,
+    )
 
     # ── bedtools distance convention ──────────────────────────────────
     # bioframe returns the gap (0-based half-open coordinate difference)
@@ -424,14 +487,39 @@ def nearest(
             idx.loc[has_match, "distance"].values + adjustment
         )
 
-    if same_strand:
-        has_match = idx["b_pos"].notna()
-        if has_match.any():
-            strand_ok = _strand_mask(a, b, idx[has_match], same_strand=True)
-            fail = has_match & ~strand_ok.reindex(idx.index, fill_value=True)
-            idx = idx[~fail]
-
     return _deterministic_order(idx)
+
+
+def _closest_subset(a, b, a_rows, b_rows, bf_kwargs) -> pd.DataFrame:
+    """``bioframe.closest`` of ``a[a_rows]`` against ``b[b_rows]``.
+
+    *a_rows* and *b_rows* are ascending position arrays into the positional
+    frames *a* and *b*; the result's ``a_pos``/``b_pos`` are mapped back to
+    those positions. Keeping the subsets in ascending order preserves
+    bioframe's lowest-index tie-break. An A row with no candidate B comes
+    back with null ``b_pos`` and ``distance``.
+    """
+    import bioframe
+
+    if len(a_rows) == 0 or len(b_rows) == 0:
+        return _unmatched_pairs(a_rows, [], "distance", pd.NA)
+
+    result = bioframe.closest(
+        a.iloc[a_rows].reset_index(drop=True),
+        b.iloc[b_rows].reset_index(drop=True),
+        **bf_kwargs,
+    )
+    b_local = pd.array(result["index_"], dtype="Int64")
+    b_pos = pd.array([pd.NA] * len(result), dtype="Int64")
+    found = ~b_local.isna()
+    b_pos[found] = b_rows[b_local[found].to_numpy(dtype=int)]
+    return pd.DataFrame({
+        "a_pos": pd.array(
+            a_rows[result["index"].to_numpy(dtype=int)], dtype="Int64"
+        ),
+        "b_pos": b_pos,
+        "distance": pd.array(result["distance"], dtype="Int64"),
+    })
 
 
 # ── cluster ──────────────────────────────────────────────────────────
@@ -461,26 +549,39 @@ def cluster(
         intervals (book-ended stay separate).  Passed straight through to
         ``bioframe.cluster``.
     same_strand : bool
-        If True, only connect same-strand intervals.
+        If True, only connect same-strand intervals. A row whose strand is
+        not ``+``/``-`` belongs to no cluster and gets a null label, as
+        ``bedtools cluster -s`` leaves it out.
 
     Returns
     -------
-    pd.Series[int], index-aligned to *a*.
+    pd.Series[int], index-aligned to *a*. Nullable ``Int64`` when
+    *same_strand* is True.
     """
     _check_min_dist(min_dist)
 
     if b is not None:
         _assert_same_ref(a, b)
 
+    # Empty input: bioframe cannot cluster zero rows.
+    if len(a) == 0:
+        return pd.Series([], index=a.index, name="cluster",
+                         dtype="Int64" if same_strand else "int64")
+
     df = a if b is None else pd.concat([
         a[list(_COLS) + (["strand"] if "strand" in a.columns else [])].reset_index(drop=True),
         b[list(_COLS) + (["strand"] if "strand" in b.columns else [])].reset_index(drop=True),
     ], ignore_index=True)
 
-    labels = _cluster_df(df, min_dist, same_strand)
+    labels = _cluster_df(df, min_dist, same_strand)[:len(a)]
 
-    n_a = len(a)
-    return pd.Series(labels[:n_a], index=a.index, name="cluster")
+    if same_strand:
+        # Unstranded rows belong to no cluster (bedtools `cluster -s`).
+        return pd.Series(
+            pd.array(np.where(labels == -1, None, labels), dtype="Int64"),
+            index=a.index, name="cluster",
+        )
+    return pd.Series(labels, index=a.index, name="cluster")
 
 
 def _check_min_dist(min_dist):
@@ -517,16 +618,22 @@ def _cluster_df(df, min_dist, same_strand):
     diverge on exactly this one — and strandless is the DEFAULT path in this
     codebase, since ``Region(strand=".")`` normalises to ``None``. Delegating
     here would invert the result on the common case with no error, which is
-    why the loop below iterates only ``+`` and ``-`` and leaves every
-    unstranded row in a cluster of its own.
+    why the loop below iterates only ``+`` and ``-``.
+
+    Under ``same_strand`` an unstranded row (``.``, ``None``, or no strand
+    column at all) gets the label ``-1``: it belongs to no cluster.
+    ``bedtools merge -s`` and ``cluster -s`` drop such rows from their output
+    (verified on 2.31.1), so ``merge`` drops them and ``cluster`` reports a
+    null label.
     """
     import bioframe
 
     if same_strand:
         labels = np.full(len(df), -1, dtype=int)
+        strands = _strand_values(df)
         offset = 0
         for strand_val in ("+", "-"):
-            mask = (df["strand"] == strand_val).values
+            mask = strands == strand_val
             if not mask.any():
                 continue
             sub = df[mask].copy()
@@ -536,10 +643,6 @@ def _cluster_df(df, min_dist, same_strand):
             sub_labels = result["cluster"].values
             labels[mask] = sub_labels + offset
             offset += sub_labels.max() + 1 if len(sub_labels) > 0 else 0
-        # Unstranded rows each get their own cluster.
-        unstranded = labels == -1
-        if unstranded.any():
-            labels[unstranded] = np.arange(offset, offset + unstranded.sum())
         return labels
     else:
         result = bioframe.cluster(
@@ -568,7 +671,9 @@ def merge(
         intervals (book-ended do **not** merge).  Passed straight through
         to ``bioframe.cluster``.
     same_strand : bool
-        If True, only merge intervals on the same strand.
+        If True, only merge intervals on the same strand, and report that
+        strand. A row whose strand is not ``+``/``-`` is dropped, as
+        ``bedtools merge -s`` drops it. If False, every output strand is ``.``.
 
     Returns
     -------
@@ -577,6 +682,15 @@ def merge(
     from fragmentomics_tools.dataframe import RegionDataFrame
 
     _check_min_dist(min_dist)
+
+    if len(a) == 0:
+        # Empty input: bioframe cannot cluster zero rows.
+        empty = pd.DataFrame({
+            "contig": pd.Series([], dtype=object),
+            "start": pd.Series([], dtype="int64"),
+            "stop": pd.Series([], dtype="int64"),
+        })
+        return RegionDataFrame(empty, ref=_ref(a))
 
     labels = _cluster_df(
         a[list(_COLS) + (["strand"] if "strand" in a.columns else [])],
@@ -588,6 +702,9 @@ def merge(
     if same_strand and "strand" in a.columns:
         df["strand"] = a["strand"].values
     df["_cluster"] = labels
+    if same_strand:
+        # Unstranded rows belong to no cluster: drop them (bedtools merge -s).
+        df = df[df["_cluster"] != -1]
 
     group_cols = ["_cluster"]
     agg = {"contig": "first", "start": "min", "stop": "max"}
@@ -597,4 +714,4 @@ def merge(
     result = df.groupby(group_cols, sort=False).agg(agg).reset_index(drop=True)
     result = result.sort_values(["contig", "start", "stop"]).reset_index(drop=True)
 
-    return RegionDataFrame(result, ref=a.ref)
+    return RegionDataFrame(result, ref=_ref(a))

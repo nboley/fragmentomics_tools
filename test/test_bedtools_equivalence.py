@@ -31,6 +31,7 @@ from fragmentomics_tools.intervals import (
     overlap_indices,
     overlaps,
 )
+from test_interval_nearest_strand import _triples
 
 # ── bedtools discovery ──────────────────────────────────────────────
 
@@ -235,6 +236,9 @@ class TestIntersectSynthetic:
         assert len(bt) == mask.sum(), (
             f"intersect -u: bedtools={len(bt)}, ours={mask.sum()}"
         )
+        hit = _SMALL_A[mask.values]
+        our_set = set(zip(hit.contig, hit.start.astype(int), hit.stop.astype(int)))
+        assert _parse_bed3_lines(bt) == our_set
 
     def test_intersect_v(self, request, tmp_path):
         """bedtools intersect -v == overlap_indices(how='anti')."""
@@ -285,6 +289,13 @@ class TestIntersectSynthetic:
         )
         idx = overlap_indices(_SMALL_A, _SMALL_B, min_frac_a=0.5)
         assert len(bt) == len(idx)
+        ar = _SMALL_A.iloc[idx.a_pos.values.astype(int)]
+        br = _SMALL_B.iloc[idx.b_pos.values.astype(int)]
+        our_set = set(zip(
+            ar.contig, ar.start.astype(int), ar.stop.astype(int),
+            br.contig, br.start.astype(int), br.stop.astype(int),
+        ))
+        assert _parse_wa_wb_bed3(bt) == our_set
 
 
 @pytest.mark.requires_bedtools
@@ -634,12 +645,264 @@ class TestClosestSynthetic:
             a_key = (ar.contig, int(ar.start), int(ar.stop))
             our_dists[a_key] = int(row.distance)
 
+        # Not vacuous: bedtools reported every A row, and we report no extra
+        # or missing keys.
+        assert len(bt_dists) == len(gaps)
+        assert our_dists.keys() == bt_dists.keys()
         for key in bt_dists:
-            assert key in our_dists, f"Missing from our result: {key}"
             assert bt_dists[key] == our_dists[key], (
                 f"Distance mismatch at {key}: "
                 f"bedtools={bt_dists[key]}, ours={our_dists[key]}"
             )
+
+
+@pytest.mark.requires_bedtools
+class TestSameStrandMergeCluster:
+    """``merge``/``cluster(same_strand=True)`` against ``merge -s``/``cluster -s``.
+
+    bedtools leaves out rows whose strand is ``.``. The frame mixes
+    overlapping ``.`` rows, overlapping ``+`` rows and a ``-`` row nested
+    inside the ``+`` pair.
+    """
+
+    def _frame(self):
+        return _rdf({
+            "contig": ["chr1"] * 6,
+            "start": [100, 150, 300, 350, 360, 500],
+            "stop": [200, 250, 400, 450, 370, 600],
+            "strand": [".", ".", "+", "+", "-", "."],
+        })
+
+    def test_merge_s_row_set(self, request, tmp_path):
+        _require_bedtools(request)
+        rdf = self._frame()
+        bed = tmp_path / "a.bed"
+        _write_bed6(rdf, bed, "r")
+        bt = set()
+        for line in _run_bedtools(
+            ["merge", "-s", "-c", "6", "-o", "distinct", "-i", str(bed)]
+        ):
+            p = line.split("\t")
+            bt.add((p[0], int(p[1]), int(p[2]), p[3]))
+        ours = {
+            (r.contig, int(r.start), int(r.stop), r.strand)
+            for r in merge(rdf, same_strand=True).itertuples()
+        }
+        assert ours == bt
+        assert len(bt) == 2  # not vacuous: one '+' and one '-' interval
+
+    def test_cluster_s_groupings(self, request, tmp_path):
+        _require_bedtools(request)
+        rdf = self._frame()
+        bed = tmp_path / "a.bed"
+        _write_bed6(rdf, bed, "r")
+        bt = {}
+        for line in _run_bedtools(["cluster", "-s", "-i", str(bed)]):
+            p = line.split("\t")
+            bt[int(p[3][1:])] = p[6]
+        labels = cluster(rdf, same_strand=True)
+        # Rows bedtools leaves out are exactly the rows we label null.
+        assert set(bt) == {i for i in range(len(rdf)) if pd.notna(labels.iloc[i])}
+        # Same partition of the remaining rows.
+        bt_groups = {frozenset(i for i in bt if bt[i] == c) for c in bt.values()}
+        our_groups = {
+            frozenset(i for i in bt if labels.iloc[i] == labels.iloc[j])
+            for j in bt
+        }
+        assert our_groups == bt_groups
+        assert len(bt) == 3
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Strand, direction, -k and -io differentials on a strand-mixed fixture
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def _write_bed6(rdf, path, prefix):
+    """BED6 whose name column is the row position, so bedtools output maps
+    back to ``a_pos``/``b_pos`` exactly rather than by coordinates."""
+    rows = sorted(
+        zip(rdf.contig, rdf.start.astype(int), rdf.stop.astype(int),
+            rdf.strand, range(len(rdf))),
+        key=lambda r: (r[0], r[1], r[2]),
+    )
+    with open(path, "w") as f:
+        for contig, start, stop, strand, pos in rows:
+            f.write(f"{contig}\t{start}\t{stop}\t{prefix}{pos}\t0\t{strand}\n")
+
+
+# Strands on both sides include "." ; per-A distances are tie-free so
+# bedtools' default `-t all` prints one row per (A, rank).
+_DIFF_A = {
+    "contig": ["chr1"] * 5 + ["chr2"],
+    "start": [1000, 3000, 5000, 7000, 9000, 1000],
+    "stop": [1100, 3100, 5100, 7100, 9100, 1100],
+    "strand": ["+", "-", ".", "+", "-", "+"],
+}
+_DIFF_B = {
+    "contig": ["chr1"] * 13 + ["chr2"],
+    "start": [700, 1130, 1050, 2600, 3170, 2930, 4880, 5300, 6820, 7330,
+              8700, 9200, 9100, 1500],
+    "stop": [760, 1150, 1200, 2650, 3180, 2960, 4890, 5320, 6830, 7400,
+             8710, 9260, 9150, 1600],
+    "strand": ["-", "+", "-", "+", "-", "-", "+", ".", "-", "+",
+               "+", "-", ".", "-"],
+}
+
+
+def _bt_closest(tmp_path, a, b, opts):
+    """bedtools closest as a set of ``(a_pos, b_pos, |distance|)`` triples."""
+    _write_bed6(a, tmp_path / "a.bed", "a")
+    _write_bed6(b, tmp_path / "b.bed", "b")
+    dist_opt = [] if "-D" in opts else ["-d"]
+    out = set()
+    for line in _run_bedtools(["closest", "-a", str(tmp_path / "a.bed"),
+                               "-b", str(tmp_path / "b.bed")] + opts + dist_opt):
+        p = line.split("\t")
+        a_pos = int(p[3][1:])
+        if p[9] == ".":
+            out.add((a_pos, None, None))
+        else:
+            out.add((a_pos, int(p[9][1:]), abs(int(p[-1]))))
+    return out
+
+
+@pytest.mark.requires_bedtools
+class TestClosestStrandDifferentials:
+    """``closest -s`` / ``-D a`` / ``-k`` / ``-io`` == ``nearest``, as row sets."""
+
+    @pytest.mark.parametrize("opts,kwargs", [
+        (["-s"], dict(same_strand=True)),
+        (["-D", "a", "-id"], dict(direction="upstream")),
+        (["-D", "a", "-iu"], dict(direction="downstream")),
+        (["-s", "-D", "a", "-id"], dict(same_strand=True, direction="upstream")),
+        (["-s", "-D", "a", "-iu"], dict(same_strand=True, direction="downstream")),
+        (["-k", "2"], dict(k=2)),
+        (["-k", "2", "-s"], dict(k=2, same_strand=True)),
+        (["-k", "2", "-D", "a", "-iu"], dict(k=2, direction="downstream")),
+        (["-io"], dict(ignore_overlaps=True)),
+        (["-io", "-s"], dict(ignore_overlaps=True, same_strand=True)),
+        (["-io", "-D", "a", "-id"], dict(ignore_overlaps=True, direction="upstream")),
+    ])
+    def test_closest_row_set(self, request, tmp_path, opts, kwargs):
+        _require_bedtools(request)
+        a, b = _rdf(_DIFF_A), _rdf(_DIFF_B)
+        bt = _bt_closest(tmp_path, a, b, opts)
+        assert len(bt) >= len(a)  # every A row reported, matched or not
+        ours_list = _triples(nearest(a, b, **kwargs))
+        ours = set(ours_list)
+        assert len(ours_list) == len(ours), "duplicate rows in nearest output"
+        assert ours == bt, (
+            f"bedtools-only {sorted(bt - ours, key=str)}, "
+            f"ours-only {sorted(ours - bt, key=str)}"
+        )
+
+    @pytest.mark.parametrize("opts,kwargs,n_expected", [
+        (["-f", "0.5"], dict(min_frac_a=0.5), 2),
+        (["-f", "0.5", "-r"], dict(min_frac_a=0.5, reciprocal=True), 1),
+    ])
+    def test_intersect_fraction_nonzero(self, request, tmp_path, opts, kwargs,
+                                        n_expected):
+        """A 100-200. B0 150-260: overlap 50 = 0.5 of A, 50/110 < 0.5 of B.
+        B1 120-220: overlap 80, >= 0.5 of both. B2 190-400: overlap 10.
+        So -f 0.5 keeps B0 and B1; -f 0.5 -r keeps only B1."""
+        _require_bedtools(request)
+        a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200],
+                  "strand": ["."]})
+        b = _rdf({"contig": ["chr1"] * 3, "start": [150, 120, 190],
+                  "stop": [260, 220, 400], "strand": ["."] * 3})
+        _write_bed6(a, tmp_path / "a.bed", "a")
+        _write_bed6(b, tmp_path / "b.bed", "b")
+        bt = {
+            (int(p[3][1:]), int(p[9][1:]))
+            for p in (line.split("\t") for line in _run_bedtools(
+                ["intersect", "-a", str(tmp_path / "a.bed"),
+                 "-b", str(tmp_path / "b.bed"), "-wa", "-wb"] + opts))
+        }
+        idx = overlap_indices(a, b, **kwargs)
+        ours = set(zip(idx.a_pos.astype(int), idx.b_pos.astype(int)))
+        assert len(bt) == n_expected
+        assert ours == bt
+
+
+# A0 overlaps a same-strand B (B0, 10 bp) and an opposite-strand B (B1, 60 bp);
+# A3 likewise (B4 same, 40 bp; B5 opposite, 60 bp). A1's only overlap is
+# opposite-strand and 10 bp. A2 is "." and overlaps B3 by exactly half.
+# B6 overlaps nothing. So -s and -f 0.5 each fail some pairs of an A row
+# that has another pair that passes.
+_FILT_A = {
+    "contig": ["chr1"] * 4,
+    "start": [100, 300, 600, 900],
+    "stop": [200, 400, 700, 1000],
+    "strand": ["+", "+", ".", "-"],
+}
+_FILT_B = {
+    "contig": ["chr1"] * 7,
+    "start": [150, 120, 350, 650, 950, 905, 5000],
+    "stop": [160, 180, 360, 700, 990, 965, 5100],
+    "strand": ["+", "-", "-", ".", "-", "+", "+"],
+}
+
+
+def _bt_intersect_pairs(tmp_path, a, b, opts, swap=False):
+    """bedtools intersect ``-v``/``-loj`` as ``(a_pos, b_pos)`` pairs, null as
+    ``None``. With *swap*, *b* is passed as ``-a`` and the pairs are flipped
+    back, which gives a right join from ``-loj``."""
+    _write_bed6(a, tmp_path / "a.bed", "a")
+    _write_bed6(b, tmp_path / "b.bed", "b")
+    first, second = ("b.bed", "a.bed") if swap else ("a.bed", "b.bed")
+    out = []
+    for line in _run_bedtools(["intersect", "-a", str(tmp_path / first),
+                               "-b", str(tmp_path / second)] + opts):
+        p = line.split("\t")
+        left = int(p[3][1:])
+        right = None if len(p) == 6 or p[9] == "." else int(p[9][1:])
+        out.append((right, left) if swap else (left, right))
+    return out
+
+
+def _pairs(idx):
+    return [(None if pd.isna(a) else int(a), None if pd.isna(b) else int(b))
+            for a, b in zip(idx.a_pos, idx.b_pos)]
+
+
+@pytest.mark.requires_bedtools
+class TestIntersectFilteredJoins:
+    """Strand and fraction filters combined with a non-inner join.
+
+    A filter removes pairs; an A row (or B row) is unmatched only when every
+    one of its pairs fails, and it then appears exactly once.
+    """
+
+    @pytest.mark.parametrize("opts,kwargs", [
+        (["-s"], dict(same_strand=True)),
+        (["-f", "0.5"], dict(min_frac_a=0.5)),
+    ])
+    @pytest.mark.parametrize("how", ["anti", "left", "right", "outer"])
+    def test_row_set(self, request, tmp_path, how, opts, kwargs):
+        _require_bedtools(request)
+        a, b = _rdf(_FILT_A), _rdf(_FILT_B)
+        left = _bt_intersect_pairs(tmp_path, a, b, ["-loj"] + opts)
+        # The swapped run's -f must still apply to our A, now the -b file.
+        swapped_opts = ["-F", "0.5"] if "-f" in opts else opts
+        right = _bt_intersect_pairs(tmp_path, a, b, ["-loj"] + swapped_opts,
+                                    swap=True)
+        if how == "anti":
+            bt = _bt_intersect_pairs(tmp_path, a, b, ["-v"] + opts)
+            assert bt == [p for p in left if p[1] is None]
+        elif how == "left":
+            bt = left
+        elif how == "right":
+            bt = right
+        else:
+            bt = left + [p for p in right if p[0] is None]
+        assert len(bt) == len(set(bt))
+        ours = _pairs(overlap_indices(a, b, how=how, **kwargs))
+        assert len(ours) == len(set(ours)), f"duplicate rows: {ours}"
+        assert set(ours) == set(bt), (
+            f"bedtools-only {sorted(set(bt) - set(ours), key=str)}, "
+            f"ours-only {sorted(set(ours) - set(bt), key=str)}"
+        )
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -652,7 +915,7 @@ class TestRealDataIntersect:
     """Run bedtools intersect variants on real data and compare row sets."""
 
     def test_intersect_u_count(self, request, real_data, real_bed_files):
-        """bedtools intersect -u row count matches overlaps()."""
+        """bedtools intersect -u row count and row set match overlaps()."""
         _require_real_data(request)
         ctcf, bl = real_data
         ctcf_bed, bl_bed, _ = real_bed_files
@@ -660,6 +923,9 @@ class TestRealDataIntersect:
         bt = _run_bedtools(["intersect", "-a", ctcf_bed, "-b", bl_bed, "-u"])
         mask = overlaps(ctcf, bl)
         assert len(bt) == mask.sum()
+        hit = ctcf[mask.values]
+        our_set = set(zip(hit.contig, hit.start.astype(int), hit.stop.astype(int)))
+        assert _parse_bed3_lines(bt) == our_set
 
     def test_intersect_v_count(self, request, real_data, real_bed_files):
         """bedtools intersect -v row count matches anti-join."""
@@ -718,9 +984,22 @@ class TestRealDataIntersect:
         )
         idx = overlap_indices(ctcf, bl, min_frac_a=0.5)
         assert len(bt) == len(idx)
+        ar = ctcf.iloc[idx.a_pos.values.astype(int)]
+        br = bl.iloc[idx.b_pos.values.astype(int)]
+        our_set = set(zip(
+            ar.contig, ar.start.astype(int), ar.stop.astype(int),
+            br.contig, br.start.astype(int), br.stop.astype(int),
+        ))
+        assert _parse_wa_wb_bed3(bt) == our_set
 
     def test_intersect_f_half_reciprocal(self, request, real_data, real_bed_files):
-        """bedtools intersect -f 0.5 -r count matches."""
+        """bedtools intersect -f 0.5 -r count and row set match.
+
+        On this data the oracle is EMPTY (0 = 0), so this test alone cannot
+        tell a correct `reciprocal` from one that returns nothing. The
+        non-zero reciprocal differential is
+        TestClosestStrandDifferentials::test_intersect_fraction_nonzero.
+        """
         _require_real_data(request)
         ctcf, bl = real_data
         ctcf_bed, bl_bed, _ = real_bed_files
@@ -731,6 +1010,13 @@ class TestRealDataIntersect:
         )
         idx = overlap_indices(ctcf, bl, min_frac_a=0.5, reciprocal=True)
         assert len(bt) == len(idx)
+        ar = ctcf.iloc[idx.a_pos.values.astype(int)]
+        br = bl.iloc[idx.b_pos.values.astype(int)]
+        our_set = set(zip(
+            ar.contig, ar.start.astype(int), ar.stop.astype(int),
+            br.contig, br.start.astype(int), br.stop.astype(int),
+        ))
+        assert _parse_wa_wb_bed3(bt) == our_set
 
 
 @pytest.mark.requires_bedtools
@@ -746,12 +1032,15 @@ class TestRealDataSubtract:
         )
         anti = overlap_indices(ctcf, bl, how="anti")
         assert len(bt) == len(anti)
+        kept = ctcf.iloc[anti.a_pos.values.astype(int)]
+        our_set = set(zip(kept.contig, kept.start.astype(int), kept.stop.astype(int)))
+        assert _parse_bed3_lines(bt) == our_set
 
 
 @pytest.mark.requires_bedtools
 class TestRealDataWindow:
     def test_window_w10(self, request, real_data, real_bed_files):
-        """bedtools window -w 10 matches overlap_indices(pad=10)."""
+        """bedtools window -w 10 matches overlap_indices(pad=10), row set."""
         _require_real_data(request)
         ctcf, bl = real_data
         ctcf_bed, bl_bed, _ = real_bed_files
@@ -761,6 +1050,13 @@ class TestRealDataWindow:
         )
         idx = overlap_indices(ctcf, bl, pad=10)
         assert len(bt) == len(idx)
+        ar = ctcf.iloc[idx.a_pos.values.astype(int)]
+        br = bl.iloc[idx.b_pos.values.astype(int)]
+        our_set = set(zip(
+            ar.contig, ar.start.astype(int), ar.stop.astype(int),
+            br.contig, br.start.astype(int), br.stop.astype(int),
+        ))
+        assert _parse_wa_wb_bed3(bt) == our_set
 
 
 @pytest.mark.requires_bedtools
@@ -782,7 +1078,7 @@ class TestRealDataMerge:
         assert bt_set == our_set
 
     def test_merge_d10(self, request, real_data, real_bed_files):
-        """bedtools merge -d 10 count matches merge(min_dist=10)."""
+        """bedtools merge -d 10 row set matches merge(min_dist=10)."""
         _require_real_data(request)
         ctcf, bl = real_data
         ctcf_bed, _, _ = real_bed_files
@@ -790,19 +1086,90 @@ class TestRealDataMerge:
         bt = _run_bedtools(["merge", "-i", ctcf_bed, "-d", "10"])
         merged = merge(ctcf, min_dist=10)
         assert len(bt) == len(merged)
+        our_set = set(zip(
+            merged.contig, merged.start.astype(int), merged.stop.astype(int)
+        ))
+        assert _parse_bed3_lines(bt) == our_set
+
+
+@pytest.mark.requires_bedtools
+class TestRealDataClosest:
+    """bedtools closest on CTCF x blacklist, compared as row sets.
+
+    A is the BED6 CTCF file itself, so bedtools sees its strand ('+' on
+    every row). B is the BED3 blacklist, which has no strand, so under
+    ``-s`` every A row is unmatched: this pins that a '.' B never matches.
+    """
+
+    @staticmethod
+    def _row_set(ctcf, bl, ctcf_bed6, bl_sorted, opts, kwargs):
+        bt = set()
+        lines = _run_bedtools(["closest", "-a", ctcf_bed6, "-b", bl_sorted] + opts)
+        for line in lines:
+            p = line.split("\t")
+            b = None if p[6] == "." else (p[6], int(p[7]), int(p[8]))
+            bt.add((p[0], int(p[1]), int(p[2]), b,
+                    None if b is None else abs(int(p[9]))))
+
+        r = nearest(ctcf, bl, **kwargs)
+        ours = []
+        for a_pos, b_pos, dist in zip(r.a_pos, r.b_pos, r.distance):
+            ar = ctcf.iloc[int(a_pos)]
+            b = None
+            if not pd.isna(b_pos):
+                br = bl.iloc[int(b_pos)]
+                b = (br.contig, int(br.start), int(br.stop))
+            ours.append((ar.contig, int(ar.start), int(ar.stop), b,
+                         None if b is None else int(dist)))
+        return lines, bt, ours
+
+    @pytest.mark.parametrize("opts,kwargs", [
+        (["-d", "-s"], dict(same_strand=True)),
+        (["-D", "a", "-id"], dict(direction="upstream")),
+    ])
+    def test_closest_row_set(self, request, real_data, real_bed_files,
+                             opts, kwargs):
+        _require_real_data(request)
+        ctcf, bl = real_data
+        _, _, bl_sorted = real_bed_files
+
+        lines, bt, ours = self._row_set(
+            ctcf, bl, str(CTCF_BED), bl_sorted, opts, kwargs)
+        assert len(lines) == len(ctcf)
+        assert len(ours) == len(ctcf)
+        assert set(ours) == bt, (
+            f"Row sets differ: {len(bt - set(ours))} bedtools-only, "
+            f"{len(set(ours) - bt)} ours-only"
+        )
 
 
 @pytest.mark.requires_bedtools
 class TestRealDataCluster:
     def test_cluster_count(self, request, real_data, real_bed_files):
-        """Same number of clusters as bedtools."""
+        """Same clusters as bedtools: identical groupings, not only the count.
+
+        A cluster is compared as the sorted list of its member intervals, so
+        duplicate intervals count once per row on both sides.
+        """
         _require_real_data(request)
         ctcf, bl = real_data
         ctcf_bed, _, _ = real_bed_files
 
         bt = _run_bedtools(["cluster", "-i", ctcf_bed])
-        bt_n = len(set(line.split("\t")[-1] for line in bt))
+        bt_groups = {}
+        for line in bt:
+            p = line.split("\t")
+            bt_groups.setdefault(p[-1], []).append((p[0], int(p[1]), int(p[2])))
 
         labels = cluster(ctcf)
-        our_n = labels.nunique()
-        assert bt_n == our_n
+        our_groups = {}
+        for lbl, c, s, e in zip(
+            labels.values, ctcf.contig, ctcf.start.astype(int), ctcf.stop.astype(int)
+        ):
+            our_groups.setdefault(lbl, []).append((c, s, e))
+
+        assert len(bt_groups) == len(our_groups)
+        assert (
+            sorted(sorted(g) for g in bt_groups.values())
+            == sorted(sorted(g) for g in our_groups.values())
+        )
