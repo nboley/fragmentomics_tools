@@ -25,6 +25,7 @@ overlap every later frame, once each, with the first frame's columns only
 (CHANGELOG B17). test_intersect_region_dataframe pins this.
 """
 import tempfile
+import warnings
 
 import numpy as np
 import pysam
@@ -398,3 +399,23 @@ class TestSequence:
         )
         with pytest.raises(ValueError, match="same length"):
             rdf.get_pfm(fasta)
+
+    def test_get_pfm_all_plus_strand_does_not_warn(self, fasta):
+        rdf = RegionDataFrame(
+            pd.DataFrame({"contig": ["chr1", "chr1"], "start": [0, 4],
+                          "stop": [3, 7], "strand": ["+", "+"]}),
+            ref="hg38",
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            rdf.get_pfm(fasta, verbose=False)
+
+    @pytest.mark.parametrize("strand", [[None, None], [".", "."], ["+", None]])
+    def test_get_pfm_missing_strand_warns(self, fasta, strand):
+        rdf = RegionDataFrame(
+            pd.DataFrame({"contig": ["chr1", "chr1"], "start": [0, 4],
+                          "stop": [3, 7], "strand": strand}),
+            ref="hg38",
+        )
+        with pytest.warns(UserWarning, match="strand information"):
+            rdf.get_pfm(fasta, verbose=False)

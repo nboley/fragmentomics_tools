@@ -1127,7 +1127,8 @@ class RegionDataFrame(DataFrameBase):
         if len(region_lengths) > 1:
             raise ValueError("all regions must have the same length")
 
-        if not set(self.strand) == {"-", "+"}:
+        strand_set = set(self.strand)
+        if not (strand_set & {"-", "+"}) or (strand_set & {".", None}):
             warnings.warn(
                 "RegionDataFrame does not seem to have strand information. Finding PFM may be problematic"
             )
