@@ -189,8 +189,7 @@ class TestLiftOverWithoutAnnotations:
     test_region_dataframe_ops.py (TestLiftOverRefusesPositionalAnnotations)."""
 
     @staticmethod
-    def _srdf(with_fragment_arrays):
-        assert not with_fragment_arrays
+    def _srdf():
         cols = {
             "contig": ["chr1", "chr1"],
             "start": [1000, 2000],
@@ -208,7 +207,7 @@ class TestLiftOverWithoutAnnotations:
         that is fine and distinguishable, because only the guard mentions
         fragment arrays.
         """
-        srdf = self._srdf(with_fragment_arrays=False)
+        srdf = self._srdf()
         assert not srdf.has_fragment_array
         try:
             srdf.lift_over("hg38")

@@ -999,7 +999,7 @@ class TestMixedFrameResizeValidation:
             srdf.resize_regions(sizes)
         msg = str(exc.value)
         assert ".to_numpy()" in msg and ".reindex(rdf.index)" in msg
-        assert "can not expand" not in msg
+        assert not isinstance(exc.value, AnnotationCannotFollowError)
 
     @pytest.mark.parametrize("bad", [0, -5])
     def test_nonpositive_new_size_raises_naming_first_bad_row(self, bad):
@@ -1545,6 +1545,68 @@ class TestEveryEntryPointCarriesArrays:
         )
         assert list(out.index) == [3, 11, 0, 5, 2]
         _assert_arrays_follow(srdf, out)
+
+    def test_discard_near_contig_end_drops_a_middle_row(self):
+        # hg38 chr1 is 248,956,422 bp. Row 5 (index 2, chr1 offset+21000,
+        # 301 bp) ends 10 bp before the contig end; shrinking by 2 keeps its
+        # stop within 60 bp of the end, so it alone is discarded. It is moved
+        # to position 2 so that later rows shift up past the dropped one.
+        chr1 = 248_956_422
+        srdf = mixed_srdf_with_arrays(offset=chr1 - 21_301 - 10)
+        srdf = srdf.iloc[[0, 1, 5, 2, 3, 4]]
+        assert list(srdf.index) == [7, 3, 2, 11, 0, 5]
+        lengths = [MIXED_LENGTHS[i] for i in [0, 1, 5, 2, 3, 4]]
+        out = srdf.resize_regions(
+            [n - 2 for n in lengths], discard_invalid_resizes=True,
+            discard_buffer_bp=60,
+        )
+        assert list(out.index) == [7, 3, 11, 0, 5]
+        _assert_arrays_follow(srdf, out)
+
+    def test_duplicated_input_index_uses_parent_position(self):
+        """F5: bin then truncate. The truncate input repeats each index label
+        once per window, so the parent must be found by position. Expected
+        arrays are built positionally from the binned frame."""
+        srdf = mixed_srdf_with_arrays()
+        binned = srdf.bin_regions_into_windows(25, stride=1)
+        assert binned.index.duplicated().any()
+        out = binned.truncate_regions(2, 3)
+        assert len(out) == len(binned)
+        assert list(out.index) == list(binned.index)
+        # Truncation by (2, 3) moves each window's start right 2, stop left 3.
+        assert list(out.start) == [s + 2 for s in binned.start]
+        assert list(out.stop) == [s - 3 for s in binned.stop]
+        for j, (parent, got, r) in enumerate(zip(
+                binned["fragment_array"], out["fragment_array"], out.itertuples())):
+            exp = parent.subset_by_region(Region(
+                r.contig, r.start, r.stop,
+                None if r.strand == "." else r.strand, ref=srdf.ref))
+            assert (got.region.start, got.region.stop) == (r.start, r.stop), j
+            np.testing.assert_array_equal(got.starts_0, exp.starts_0)
+            np.testing.assert_array_equal(got.stops_0, exp.stops_0)
+            np.testing.assert_array_equal(got.weights, exp.weights)
+
+    @pytest.mark.parametrize("move", [
+        lambda f: f.expand_regions(0, 0),
+        lambda f: _with_centred_summit(f).center_on_summit(),
+        "motif",
+    ], ids=["expand_regions", "center_on_summit", "center_regions_on_tf_motif"])
+    def test_oriented_arrays_are_refused(self, move, monkeypatch):
+        """F6: a contained move on flipped arrays reaches subset_by_region,
+        which refuses them; the caller's frame is left untouched."""
+        srdf = mixed_srdf_with_arrays()
+        if move == "motif":
+            _install_fake_motif_scanner(monkeypatch)
+            srdf = srdf.resize_regions(100)
+            plan = [(5, s) for s in _uniform_strands(srdf)]
+            move = lambda f: _motif(f, plan)  # noqa: E731
+        srdf["fragment_array"] = [a.reverse_strand() for a in srdf["fragment_array"]]
+        assert all(a.is_flipped for a in srdf["fragment_array"])
+        coords = pd.DataFrame(srdf[["contig", "start", "stop", "strand"]]).copy()
+        arrays = list(srdf["fragment_array"])
+        with pytest.raises(ValueError, match="refuses an array with is_flipped=True"):
+            move(srdf)
+        _assert_untouched(srdf, coords, arrays)
 
     def test_bin_duplicates_parent_array_per_window(self):
         srdf = mixed_srdf_with_arrays()
