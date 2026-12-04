@@ -4,8 +4,9 @@ Updated for the intervals module API (overlap_indices, overlaps, merge, cluster)
 The old bedtools-backed methods have been removed; these tests now exercise
 the bioframe-backed replacements.
 
-Fixture movements from the Phase 0 baseline are recorded in the design doc
-(docs/architecture/interval_api_design.md, §Fixture movements).
+Deliberate movements from the Phase 0 baseline are recorded in the design
+doc's deliberate-differences table (docs/architecture/interval_api_design.md,
+§"The real-data baseline").
 
 **Parameter conventions.**  Overlap functions (``overlap_indices``,
 ``overlaps``) take ``pad``: gap < pad (``bedtools window -w`` convention).
@@ -262,7 +263,8 @@ class TestOverlapIndicesCornerCases:
         """Invalid how values raise ValueError."""
         a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
         b = _rdf({"contig": ["chr1"], "start": [150], "stop": [250]})
-        with pytest.raises(ValueError, match="how="):
+        # Match the echoed bad value, not the wording (2.0.0 audit L3).
+        with pytest.raises(ValueError, match="bogus"):
             overlap_indices(a, b, how="bogus")
 
     def test_anti_join(self):
@@ -1200,6 +1202,9 @@ class TestRefMismatchRaises:
     This is the guard that stops an hg19 frame being joined against hg38,
     a silent scientific error.  Previously only ``nearest`` had a test;
     audit finding M1.
+
+    Each test matches the type plus the offending ref, which the message must
+    name, rather than the sentence around it (2.0.0 audit L3).
     """
 
     def _pair(self, ref_a="hg38", ref_b="hg19"):
@@ -1209,23 +1214,23 @@ class TestRefMismatchRaises:
 
     def test_overlap_indices_rejects_ref_mismatch(self):
         a, b = self._pair()
-        with pytest.raises(ValueError, match="same reference"):
+        with pytest.raises(ValueError, match="hg19"):
             overlap_indices(a, b)
 
     def test_overlaps_rejects_ref_mismatch(self):
         a, b = self._pair()
-        with pytest.raises(ValueError, match="same reference"):
+        with pytest.raises(ValueError, match="hg19"):
             overlaps(a, b)
 
     def test_cluster_two_frame_rejects_ref_mismatch(self):
         a, b = self._pair()
-        with pytest.raises(ValueError, match="same reference"):
+        with pytest.raises(ValueError, match="hg19"):
             cluster(a, b)
 
     def test_nearest_rejects_ref_mismatch(self):
         """Already existed as a standalone; duplicated here for completeness."""
         a, b = self._pair()
-        with pytest.raises(ValueError, match="same reference"):
+        with pytest.raises(ValueError, match="hg19"):
             nearest(a, b)
 
 
@@ -1525,6 +1530,66 @@ class TestReplacementExpressions:
         a, b = self._frames()
         mask = overlaps(a, b)
         assert list(mask.values) == [True, True, False]
+
+    @staticmethod
+    def _max_counts(a, b):
+        """CHANGELOG B6 recipe, verbatim."""
+        ob = overlap_indices(a, b).groupby("a_pos").overlap_bases
+        return ob.max().reindex(range(len(a)), fill_value=0)
+
+    @pytest.mark.parametrize(
+        "min_size, expected",
+        [
+            # max overlaps per A row are 50, 100, 0 (A[2] has none).
+            (0, [True, True, False]),
+            (49, [True, True, False]),
+            (50, [False, True, False]),  # strict `>`: 50 > 50 is False
+            (99, [False, True, False]),
+            (100, [False, False, False]),
+        ],
+    )
+    def test_overlaps_with_bed_min_size(self, min_size, expected):
+        """``a.overlaps_with_bed(path, min_size=m)`` → ``max_counts > m``."""
+        a, b = self._frames()
+        mask = self._max_counts(a, b) > min_size
+        assert [bool(x) for x in mask] == expected
+
+    def test_overlaps_with_bed_invert(self):
+        """``a.overlaps_with_bed(path, invert=True, min_size=60)`` → ``~mask``."""
+        a, b = self._frames()
+        mask = ~(self._max_counts(a, b) > 60)
+        assert [bool(x) for x in mask] == [True, False, True]
+
+    def _write_bed(self, rdf, path):
+        with open(path, "w") as f:
+            for r in rdf.itertuples():
+                f.write(f"{r.contig}\t{r.start}\t{r.stop}\n")
+
+    def test_intersect_with_bed_from_path(self, tmp_path):
+        """``a.intersect_with_bed(path)`` →
+        ``overlap_indices(a, RegionDataFrame.from_bed(path, ref=a.ref))`` (B5).
+        """
+        a, b = self._frames()
+        path = tmp_path / "b.bed"
+        self._write_bed(b, path)
+        idx = overlap_indices(a, RegionDataFrame.from_bed(str(path), ref=a.ref))
+        # A[0]∩B[0] = [150,200) = 50; A[1]∩B[1] = [350,450) = 100.
+        assert idx.astype(int).values.tolist() == [[0, 0, 50], [1, 1, 100]]
+
+    def test_overlaps_with_beds_from_paths(self, tmp_path):
+        """``a.overlaps_with_beds(paths)`` → a list comprehension over paths (B6)."""
+        a, b = self._frames()
+        paths = [tmp_path / "b0.bed", tmp_path / "b1.bed"]
+        self._write_bed(b.iloc[[0]], paths[0])
+        self._write_bed(b.iloc[[1]], paths[1])
+        masks = [
+            overlaps(a, RegionDataFrame.from_bed(str(p), ref=a.ref))
+            for p in paths
+        ]
+        assert [list(m) for m in masks] == [
+            [True, False, False],
+            [False, True, False],
+        ]
 
     def test_bases_overlap_with_bed_replacement(self):
         """``a.bases_overlap_with_bed(path)``

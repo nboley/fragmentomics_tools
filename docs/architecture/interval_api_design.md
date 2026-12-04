@@ -567,7 +567,7 @@ answer.
 
 What the fixtures are still good for is the narrower and more useful question:
 **did something move that nobody intended to move?** Record movements in the
-section below as they are found, so the diff is visible rather than silently
+deliberate-differences table under §"The real-data baseline" below as they are found, so the diff is visible rather than silently
 absorbed. That costs a line per movement and is the only thing standing between
 "we changed the semantics deliberately" and "we changed them by accident".
 
