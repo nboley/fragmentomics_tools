@@ -5,8 +5,8 @@ import pysam
 from typing import List, Optional
 
 from fragmentomics_tools.util.liftover import RegionLiftOver
-from fragmentomics_tools.region import Region
-from fragmentomics_tools.contig import get_reference_path
+from fragmentomics_tools.region import OutOfBoundsError, Region
+from fragmentomics_tools.contig import CONTIG_LENGTHS, get_reference_path
 
 
 @pytest.mark.parametrize(
@@ -368,7 +368,7 @@ def test_convert_region_fails_ref_mismatch():
 def test_convert_region_fails_chrom_length():
     lo = RegionLiftOver("hg19", "hg38")
     orig_r = Region("chr4", 44974182, 54978782, ref="hg19")
-    r = orig_r.liftover(lo)
+    r = orig_r.convert_region(lo)
     assert r is None
 
 
@@ -403,34 +403,37 @@ def test_get_one_hot_encoded_sequence():
         )
 
 
-def test_get_subregion_from_jitter_and_strand():
-    contig = "chr1"
-    start = 100000
-    stop = 120000
-    center = (start + stop) // 2
-    region = Region(contig, start, stop, ref="hg38")
+# Region strand shifts
 
-    for output_size in [1000, 2000, 5000, 10000]:
-        for jitter in [1000, 100, 50, 0, -50, -100, -1000]:
-            for strand in [None, "+", "-"]:
-                assert region.get_subregion_from_jitter_and_strand(
-                    output_size, jitter, strand
-                ) == Region(
-                    contig,
-                    center + jitter - (output_size // 2),
-                    center + jitter + (output_size // 2),
-                    strand,
-                )
 
-    # Odd output_size from an even-length region: the extra base
-    # goes on the 3' side (D14), which is the left for "-". L = 20000,
-    # midpoint 110000, 1001 // 2 = 500.
-    #   "+" / None: start 110000 - 500     = 109500, stop 110501
-    #   "-":        start 110000 - 500 - 1 = 109499, stop 110500
-    for jitter in [0, 50, -50]:
-        for strand, (lo, hi) in {
-            None: (109500, 110501), "+": (109500, 110501), "-": (109499, 110500),
-        }.items():
-            assert region.get_subregion_from_jitter_and_strand(
-                1001, jitter, strand
-            ) == Region(contig, lo + jitter, hi + jitter, strand, ref="hg38")
+@pytest.mark.parametrize("method", ["five_prime_shift", "three_prime_shift"])
+def test_prime_shift_on_strandless_region_raises_type_error(method):
+    region = Region("chr1", 100, 200)
+    with pytest.raises(TypeError, match="strand set"):
+        getattr(region, method)(10)
+
+
+@pytest.mark.parametrize(
+    "method, strand, expected",
+    [
+        ("five_prime_shift", "+", (90, 200)),
+        ("five_prime_shift", "-", (100, 210)),
+        ("three_prime_shift", "+", (100, 190)),
+        ("three_prime_shift", "-", (110, 200)),
+    ],
+)
+def test_prime_shift_on_stranded_region(method, strand, expected):
+    region = Region("chr1", 100, 200, strand)
+    rv = getattr(region, method)(-10)
+    assert (rv.start, rv.stop) == expected
+
+
+# Region.resize past a contig end
+
+
+@pytest.mark.parametrize("ref", ["hg38", "hg19"])
+def test_resize_past_contig_end_raises_out_of_bounds(ref):
+    chrom_len = CONTIG_LENGTHS[ref]["chr1"]
+    region = Region("chr1", chrom_len - 100, chrom_len - 50, ref=ref)
+    with pytest.raises(OutOfBoundsError, match=f"chrom length is '{chrom_len}'"):
+        region.resize(1000)

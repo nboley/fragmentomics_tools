@@ -10,7 +10,7 @@ dependencies:
   - python >=3.10,<3.13
   - setuptools >=61
   - numpy >=1.26
-  - pandas
+  - pandas >=2.2
   # Parquet I/O, used by fragmentomics_tools/checkpoint_hooks.py. Declared for
   # scripts/count_cut_site_hexamers.py and read by
   # scripts/analyze_hexamer_distributions.py (both now in

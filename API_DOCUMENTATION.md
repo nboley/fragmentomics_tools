@@ -43,8 +43,6 @@
   - >>> Region('chr2', 1, 2)
 - `__repr__(self)`
 - `__str__(self)`
-- `bed_strand(self)`
-  - Return strand if strand in '+-.' and '.' if None
 - `cmp(self, region, chrom_ordering)`
   - If regions intersect, return 0
 - `convert_region(self, unique_liftoverer: RegionLiftOver)`
@@ -54,24 +52,17 @@
   - Shift the five prime end of region 'offset' basepairs towards the three prime end.
 - `flip_strand(self)`
 - `from_region_str(cls, region_str, ref: str, data)`
-- `get_annotation_coverage_array(self, annotation_names)`
-  - :param annotation_names: ex: ['repeat_masker'] one of fbio.annotation.ANNOTATION.keys()
 - `get_coverage_array(self, regions)`
   - Gets a coverage array of the number of pileup intersections with the regions in regions.
 - `get_one_hot_encoded_sequence(self, reference_fasta, reverse_complement_sequence_if_minus_strand: bool)`
   - get the sequence of a region from a fasta file
-- `get_overlaps_repeat_or_blacklist_mask_array(self)`
-  - :return: A boolean array which is True everywhere the region intersects a repeat element or an element
 - `get_resize_start(start: int, current_size: int, new_size: int, strand)`
 - `get_resize_starts(start, current_size, new_size, strand)`
 - `get_sequence(self, reference_fasta)`
   - get the sequence of a region from a fasta file
-- `get_subregion_from_jitter_and_strand(self, output_size: int, jitter: int, strand)`
 - `intersect(self, other: Region)`
   - Return the overlapping Region, or None if they do not overlap.
   - Raises `ValueError` if the refs differ; the result keeps the operands' `ref`.
-- `intersect_annotation(self, annotation_name: str)`
-  - Intersects this Region with a annotation_name
 - `intersects(self, other: Region)`
   - >>> x = Region('chr1', 10, 20)
 - `is_minus_strand(self)`
@@ -81,15 +72,11 @@
 - `left_resize(self, new_length)`
 - `left_shift(self, offset: int)`
 - `length(self)`
-- `liftover(self)`
-  - Alias for convert_region.
 - `midpoint(self)`
   - The genomic base at oriented 5'->3' index `length // 2`. Strand-aware: on the minus strand it is `stop - 1 - length // 2`, one base lower than `start + length // 2` for even lengths.
 - `name(self)`
 - `parse_region_str(s)`
   - Parses a string into chrom, start, stop, strand
-- `plot_annotations(self, annotation_names)`
-  - Plots annotation tracks over this region
 - `random(cls, length, assembly, chroms, strand)`
   - :param length: length of the region
 - `resize(self, new_size, truncate_when_out_of_bounds)`
@@ -103,10 +90,6 @@
 - `three_prime_resize(self, new_length)`
 - `three_prime_shift(self, offset: int)`
   - Shift the three prime end of region 'offset' basepairs in the three prime direction.
-- `to_bed3_line(self)`
-  - contig start stop
-- `to_bed6_line(self, name, score)`
-  - contig start stop
 - `truncate(left_amt, right_amt)`
   - Raises `ValueError` if either amount is negative.
 
@@ -179,7 +162,6 @@
 - `_repr_html_(self)`
 - `df(self)`
   - Cast to a normal pandas dataframe
-- `from_fname_s3_or_local(cls, fname)`
 - `parallel_apply(self, fn, n_workers, verbose)`
   - Apply `fn` to each row across worker processes.
 - `reorder_columns(self)`
@@ -198,13 +180,14 @@
 - `__finalize__(self, other, method, **kwargs)`
   - Refuse a `pd.concat` that combines different refs. `merge` and `join` build their result through concat, so they raise too.
 - `__init__(self, data)`
-- `_get_seq(self, fasta_path, seq_type, reverse_complement_sequence_if_minus_strand, left_pad, right_pad, verbose)`
-  - Fetch one sequence per region.
 - `_resize_region_boundaries(self, left: int, right: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
 - `attach_blacklist_regions(self, bed_fname)`
   - Attach a list of overlapping blacklist regions to each row. Always returns a new frame.
-- `attach_one_hot_encoded_sequence(self)`
-- `attach_sequence(self)`
+- `attach_sequence(self, fasta_path, *, one_hot, rebuild, **kwargs)`
+  - Join `get_sequence`'s result onto the frame. `one_hot=True` attaches
+    `one_hot_encoded_sequence` instead of `sequence`; `rebuild=True` replaces
+    an existing column rather than skipping the attach. Other keyword
+    arguments go to `get_sequence`.
 - `bed_df(self)`
   - BED6 columns `contig`, `start`, `stop`, `name`, `score`, `strand`. `name` and `score` come from the frame's own columns when present, else `.` and `0`; a missing strand is `.`. No other column is included, so an SRDF drops `sample_id` and `frag_h5`.
 - `bin_regions_into_windows(self, window_size, stride)`
@@ -224,25 +207,18 @@
   - Convenience function to load from a bed file.
 - `from_beds_merged(cls, in_bed_files, ref, chroms)`
   - Read one or more BED files, concatenate and merge with `intervals.merge`. The result has `contig`, `start`, `stop` (and `strand` "."), even for a single file.
-- `from_fname_s3_or_local(cls, fname)`
-- `from_random_regions(cls, size, region_lengths, ref, chroms)`
-  - Create a RegionDataFrame from a random set of regions
 - `from_regions(cls, regions, ref: str)`
   - Create a RegionDataFrame from a set of regions
 - `get_fasta_path(self)`
-- `get_one_hot_encoded_sequence(self, fasta_path, reverse_complement_sequence_if_minus_strand, left_pad, right_pad, verbose)`
-- `get_pfm(self, reverse_complement_sequence_if_minus_strand, verbose)`
-  - Get the pfm by stacking up the sequence over all regions.
-- `get_pwm(self)`
-- `get_sequence(self, fasta_path, reverse_complement_sequence_if_minus_strand, left_pad, right_pad, verbose)`
-  - One bytes sequence per region, optionally with flanking context.
-- `iter_region_row(self)`
-  - iterates over dataframe rows with the region, each item yielded will be: (region, row). The Region carries the frame's `ref`; it does not carry strand.
+- `get_pfm(self, fasta_path, reverse_complement_sequence_if_minus_strand, verbose)`
+  - Stack the one-hot sequences of all regions into a `motif.Pfm`.
+- `get_sequence(self, fasta_path, one_hot, reverse_complement_sequence_if_minus_strand, left_pad, right_pad, verbose)`
+  - One sequence per region, optionally with flanking context. `one_hot=True`
+    returns a 4 x length int8 one-hot array per region instead of bytes.
 - `iter_regions(self)`
 - `lift_over(self, new_ref, transfer_columns, remove_non_liftoverable_regions)`
   - Lifts over RegionDataFrame to a new reference. The only operation that changes `ref`.
 - `nrow(self)`
-- `rdf_from_bed3(cls, fname, ref, nrows, label)`
 - `region_lengths(self)`
 - `reorder_columns(self)`
   - Return a frame with `contig`, `start`, `stop` first.
@@ -252,13 +228,8 @@
   - Write `bed_df` as tab-separated BED6, no header. `from_bed` and `bedtools` read the strand back.
 - `sort(self, inplace)`
   - Sorts dataframe by contig, start, and stop
-- `split(self, num_sections)`
 - `split_on_column(self, column_name, value_groups)`
 - `split_on_contig(self, contig_groups)`
-- `split_on_query(self, query)`
-  - Split self into two dataframes.
-- `to_tsv(self, path_or_buf, columns)`
-  - Using this function to write regions dataframes to disk facilitates writing and also
 - `truncate_regions(left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
   - Raises `ValueError` on a negative amount, or when a truncation would consume a whole region.
 - `unique_regions(self, by, best_by, ascending_best: bool)`
@@ -319,7 +290,6 @@
   - Close all live HDF5 handles and replace them with file paths.
 - `detach_h5(self)`
   - Replace live FragmentsH5 handles with their file paths.
-- `dropna(self)`
 
 #### Module functions
 
@@ -355,14 +325,6 @@ Free functions behind the `RegionDataFrame` geometry methods. Called directly on
   - Tile fixed-width windows across each region, inside it.
 - `center_on_summit(rdf, inplace)`
   - Move each region, keeping its length `L`, so it is centred on its summit.
-- `check_new_size_alignment(rdf, new_size)`
-  - Refuse a Series `new_size` whose index is not exactly `rdf.index`.
-- `check_new_size_positive(rdf, new_size)`
-  - Refuse any `new_size < 1`, naming the first bad row.
-- `check_nonneg_resize_amounts(left_amt, right_amt)`
-  - Shared precondition for expand/truncate.
-- `check_truncation_fits(rdf, left_amt, right_amt)`
-  - Refuse a truncation that would consume a whole region.
 - `expand_regions(rdf, /, left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
   - Grow each region by `left_amt` and `right_amt`.
 - `region_lengths(rdf)`
@@ -483,8 +445,6 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `downsampled_frag_lens(self, frag_len_acceptance_prbs)`
   - Downsample self where the acceptance probability for a fragment is taken from frag_len_acceptance_prbs.
 - `drop_duplicate_fragments(self)`
-- `filter_by_methyl(self, num_cpgs, num_meth_cpgs, pct_meth_cpgs)`
-  - Filters by the min and max number of CpGs, max and min number that are methylated, and / or pct methylated
 - `first_covered_base_counts(self)`
 - `first_covered_bases_0(self)`
 - `frag_str(frags)`
@@ -515,9 +475,6 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `n_fragments(self)`
 - `n_frags(self)`
 - `new_starts_stops_mask_for_resize(self, new_size: int)`
-- `oversampled(self, n)`
-  - Takes fragments, returns all of them, plus some oversampled
-- `pct_meth_cpgs(self)`
 - `plot(self)`
 - `plot_region(self)`
   - The Region instance to use for plotting
@@ -531,13 +488,11 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `right_resize(self, new_length)`
   - Resize self to new_length by modifying self.stop
 - `sample_with_replacement(self, n)`
-- `sampled_to_frac(self, frac, random_state)`
 - `shape(self)`
 - `shift_and_zero_pad(self, shift_amt)`
   - Shift all fragments by shift_amt and then remove all fragments that don't overlap self.
-- `sort_in_place(self)`
-- `split_into_2_nonoverlapping_fas(self, sample_size, seed)`
-  - Split into 2 fragment arrays with 'sample_size' distinct fragments in the first, and the
+- `sorted_copy(self)`
+  - Return a copy sorted by start, stop, fragment strand, the methylation counts and, last, weight. `self` is not modified.
 - `split_into_k_nonoverlapping_fas(self, sample_size, k)`
   - Split into 'k' fragment arrays with 'sample_size' distinct fragments in each.
 - `split_into_nonoverlapping_fas(self, sample_sizes, seed)`
@@ -547,7 +502,6 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `subset_by_fragment_strand(self, strand)`
   - Return two fragment arrays each containing the fragments on either strand.
 - `subset_fragment_lengths(self, min_frag_len, max_frag_len)`
-- `to_fragment_matrix(self)`
 - `truncate(left_amt, right_amt)`
   - Make self smaller by left_amt and/or right_amt. Raises `ValueError` if either amount is negative.
 - `valid_idxs(starts_0, stops_0, length: int)`
@@ -580,15 +534,12 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `five_prime_resize(self, new_length)`
   - Resize self by modifying the five prime end.
 - `fragment_matrix(self)`
-- `from_fname(cls, fname: str, region: Region, min_mapq: int, max_frag_len: int, include_fragment_strand, flip_data_to_match_region_strand, background_model, min_background_scaling_factor: float, max_background_scaling_factor: float)`
-  - Broken: forwards kwargs `from_fragments_h5` does not accept and raises `TypeError`. Use `from_fragments_h5`.
 - `from_frag_length_midpoint_dense_array(cls, dense_array, region)`
 - `from_fragments_h5(cls, in_fragments_h5, region: Region, max_frag_len: int, generate_weights_callback, fetch_array_kwargs: dict, min_mapq: int, return_gc: bool, check_ref: bool)`
   - Load the fragments overlapping `region`, in genomic order (`is_flipped=False`, whatever the region's strand). With `check_ref=True` (the default) it raises `ValueError` if the h5's contig length for `region.chrom` differs from `region.ref`'s.
 - `init_from_fragment_array(cls, fa: FragmentArray, region: Region)`
   - Convenience function to add a region toa  base fragmnet array
 - `is_minus_strand(self)`
-- `load(cls, fname)`
 - `make_data_direction_match_strand(self)`
 - `mask_overlapping_fragments(self, mask_regions, expansion)`
 - `midpoint(self)`
@@ -604,7 +555,6 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
   - Return the offset for fragment starts/ends when asking for a resize of this region
 - `reverse_strand(self)`
   - Create a copy of self with the strand and fragment matrix reversed
-- `save(self, fname)`
 - `shift_and_zero_pad(self, shift_amt)`
 - `start(self)`
 - `starts(self)`

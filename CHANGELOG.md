@@ -291,13 +291,54 @@ order.**
   a bare `assert`, which `python -O` stripped (and then returned the array
   unchanged). (`3737d50`) [Verified by reading code]
 
+**B70. Three errors now raise their intended type.** [Verified]
+- `Region.five_prime_shift` and `three_prime_shift` on a strandless region
+  raise `TypeError`. They raised `AssertionError("Unreachable ...")`.
+- `Region.resize` past a contig end raises `OutOfBoundsError` with the
+  contig length for the region's `ref`. It raised `KeyError: 'chr1'`.
+- `FragmentArray.__add__` raises `ValueError` on a `max_frag_len` or shape
+  mismatch, with both values in the message. It raised `AssertionError`, and
+  the `max_frag_len` message printed its placeholders literally.
+- `RegionFragmentArray.__add__` makes the same two checks. On a length
+  mismatch it raised `AssertionError`, and under `python -O` it summed the
+  arrays silently. On a `max_frag_len` mismatch it raised nothing and kept
+  one of the two values. [Verified: `test_region_add_*` in
+  `test/fragment_array/test_fragment_array.py`]
+
 ### Fixes that change results
 
-**B24. `Region.intersect` and `RegionDataFrame.iter_region_row` keep `ref`.**
-Both built their `Region` without `ref`, so it defaulted to hg38. On an hg19
-frame, any SRDF fragment-array subset (resize, truncate, bin) past an hg38
-contig end raised. `Region.intersects` and `is_subregion` inherit the fix.
-`iter_region_row` still does not pass strand. (`6ee4f68`) [Verified]
+**B71. `FragmentArray ==` and `RegionFragmentArray ==` ignore fragment
+order.** [Verified]
+- Two arrays holding the same fragments in a different order now compare
+  equal. On `main` the comparison was order-sensitive: it meant to sort both
+  operands first but discarded the sorted copies.
+- Neither operand is modified.
+- `sort_in_place` is renamed `sorted_copy`. It always returned a sorted copy
+  and never sorted in place. The sort keys are now start, stop, fragment
+  strand, the methylation counts and, last, weight (on `main`: start, stop,
+  weight, then the methylation counts). Weight is last because `==` compares
+  weights with `numpy.allclose` (`rtol=1e-05`, `atol=1e-08`) and every
+  other field exactly. [Verified:
+  `test_eq_weights_within_tolerance_do_not_decide_order` in
+  `test/fragment_array/test_fragment_array_eq.py`]
+- Migration: replace `fa.sort_in_place()` with `fa.sorted_copy()`.
+
+**B72. `bin_regions_into_windows` works on a frame with a named index.**
+[Verified]
+- On `main` it raised `KeyError: "None of ['index'] are in the columns"`.
+  The output keeps the input index name and repeats each label once per
+  window.
+- A `MultiIndex` raises `ValueError`. Call `reset_index()` first.
+- A column named `index` raises `ValueError`. On `main` its values silently
+  replaced the index labels, and the real index came back as a `level_0`
+  column. [Verified: `test_refuses_column_named_index` in
+  `test/test_region_dataframe_ops.py`]
+
+**B24. `Region.intersect` keeps `ref`.** It built its `Region` without
+`ref`, so it defaulted to hg38. On an hg19 frame, any SRDF fragment-array
+subset (resize, truncate, bin) past an hg38 contig end raised.
+`Region.intersects` and `is_subregion` inherit the fix. (`6ee4f68`)
+[Verified]
 
 ### Structural and import changes
 
@@ -341,7 +382,141 @@ the clean break over a shim on 2.0.0 day (2026-12-04); the known callers in
 `biomarker-projects` (3 scripts, 16 notebooks) are migrated in a companion
 branch there.
 
-**Count: 30 breaking or result-changing entries (B1–B30).**
+### Sequence methods (`55a2f04`)
+
+**B31. `RegionDataFrame.get_one_hot_encoded_sequence` and
+`attach_one_hot_encoded_sequence` folded into `get_sequence` /
+`attach_sequence`.**
+- Old: `rdf.get_one_hot_encoded_sequence(fasta_path, ...)`,
+  `rdf.attach_one_hot_encoded_sequence(fasta_path, ...)`
+- New: `rdf.get_sequence(fasta_path, one_hot=True, ...)`,
+  `rdf.attach_sequence(fasta_path, one_hot=True, ...)`. The Series names and
+  attached column names are unchanged: `sequence` for bytes,
+  `one_hot_encoded_sequence` for one-hot.
+- `reverse_complement_sequence_if_minus_strand=True` without `one_hot=True`
+  still raises `NotImplementedError`.
+- `Region.get_one_hot_encoded_sequence` is unchanged.
+- Every argument after `fasta_path` on `get_sequence`, `attach_sequence` and
+  `get_pfm` is now keyword-only, so a positional `one_hot`/padding/strand
+  argument raises `TypeError` instead of landing on the wrong parameter.
+- [Verified: `TestSequence` in `test/test_dataframe.py`]
+
+**B32. `RegionDataFrame.get_pfm` takes `fasta_path`; `get_pwm` removed.**
+- Old: `rdf.get_pfm()` and `rdf.get_pwm()` always raised `TypeError` (the
+  FASTA was never passed on).
+- New: `rdf.get_pfm(fasta_path)`. Minus-strand regions are still
+  reverse-complemented by default. For the PWM use
+  `rdf.get_pfm(fasta_path).pwm`.
+- [Verified: hand-counted PFMs on a 10-base FASTA,
+  `TestSequence.test_get_pfm_*`]
+
+### Removed: no callers, or always raised (`d6041e5`)
+
+None of these had a caller in this repo or in `biomarker-projects` `.py`
+files. [Verified: `git grep` of both repos]
+
+**B33. `RegionDataFrame` constructors and helpers removed.**
+- `from_fname_s3_or_local` (also on `DataFrameBase`; it emitted
+  `DeprecationWarning`): use `RegionDataFrame.from_bed(path, ref=...)` for a
+  BED, or `RegionDataFrame(pd.read_table(path), ref=...)`.
+  `GeneExpression.from_fname_s3_or_local` is a separate method and stays.
+- `rdf_from_bed3(fname, ref, nrows, label)`: use
+  `RegionDataFrame.from_bed(fname, ref=ref)` and add columns.
+- `from_random_regions(size, region_lengths, ref, chroms=None)`: use
+  `RegionDataFrame.from_regions([Region.random(region_lengths, ref, chroms) for _ in range(size)], ref=ref)`.
+- `split_on_query(query)`: use `rdf.query(q)` and `rdf.query(f"not ({q})")`.
+
+**B34. `dataframe.NUM_CORES` and `dataframe.DEFAULT_MIN_MAPQ` removed.**
+Define your own. `fragmentomics_tools.constants.DEFAULT_MIN_MAPQ` (value 0)
+is unchanged; the removed `dataframe` one was 10.
+[Verified: `changelog_snippets.py`]
+
+**B35. `FragmentArray` methods removed.**
+- `pct_meth_cpgs` and `filter_by_methyl`: both always raised
+  `AssertionError`. No replacement.
+- `to_fragment_matrix()`: use the `fragment_matrix` property.
+- `split_into_2_nonoverlapping_fas(sample_size, seed)`: use
+  `split_into_nonoverlapping_fas([sample_size, fa.n_fragments - sample_size], seed=seed)`.
+  The old default, when `sample_size` was omitted, was
+  `fa.n_fragments // 2`; pass it explicitly now.
+[Verified: `changelog_snippets.py`]
+
+**B36. `RegionFragmentArray.from_fname` removed, with
+`fragment_array.DEFAULT_MIN_SCALING_FACTOR` and `DEFAULT_MAX_SCALING_FACTOR`.**
+It always raised `TypeError`. Use `RegionFragmentArray.from_fragments_h5`.
+
+**B37. `fragment_array.get_start_end_densities` and
+`unpack_starts_and_stop_vals` removed.** No replacement.
+`frag_len_midpoint_dense_array_to_start_stops` stays.
+
+**B38. fbio annotation helpers removed from `Region`.**
+`intersect_annotation`, `get_annotation_coverage_array`,
+`get_overlaps_repeat_or_blacklist_mask_array`, `plot_annotations`, and the
+module cache `region.CACHED_READERS`. They needed `fbio`. Migration: load
+the annotation with `RegionDataFrame.from_bed(path, ref=...)`, then use
+`intervals.overlaps(a, annotation)` for a mask or
+`intervals.overlap_indices(a, annotation)` for the pairs.
+[Verified: `changelog_snippets.py`]
+
+**B39. BED-line and intersection helpers removed from `region`.**
+- `regions_intersect(x_chrom, x_start, x_stop, y_chrom, y_start, y_stop)`:
+  use `Region(...).intersects(other)`.
+- `Region.to_bed3_line`, `to_bed6_line`, `bed_strand` are gone.
+  `RegionDataFrame.from_regions(regions, ref=...).save_as_bed(path)` is NOT
+  equivalent: it writes 4 columns and strand `.` for every row. For the old
+  3- and 6-column line text, build it with pandas instead. Convert to a plain
+  `pandas.DataFrame` first: selecting columns on a `RegionDataFrame` adds
+  `strand` back.
+  - BED3: `pd.DataFrame(rdf)[["contig", "start", "stop"]].to_csv(path, sep="\t", header=False, index=False)`
+  - BED6: `pd.DataFrame(rdf).assign(name=".", score=1000, strand=rdf.strand.fillna("."))[["contig", "start", "stop", "name", "score", "strand"]].to_csv(path, sep="\t", header=False, index=False)`
+- `region.GLOBAL_FASTA_FILE_CACHE`: unused; no replacement.
+- [Verified: `scripts/check_bed_line_migration.py` extracts the two lines
+  above from this file, runs them, and compares the output to the old
+  `to_bed3_line`/`to_bed6_line` (strand `+`, `-`, `.`, `None`); identical
+  line text]
+
+### Removed: callers only in tests (`7fd847c`)
+
+None of these had a caller in this repo or in `biomarker-projects` `.py`
+files outside their own tests. [Verified: `git grep` of both repos]
+
+**B40. `RegionDataFrame.to_tsv`, `split` and `iter_region_row` removed.**
+- `rdf.to_tsv(path, columns=cols)`: use
+  `rdf.to_csv(path, sep="\t", columns=cols, index=False)`. The header is
+  written by default, as before.
+- `rdf.split(n)`: use
+  `[rdf.iloc[pos] for pos in np.array_split(np.arange(len(rdf)), n)]`.
+  The section sizes match: the first `len(rdf) % n` sections get one extra row.
+- `for region, row in rdf.iter_region_row()`: use
+  `for region, row in zip(rdf.iter_regions(), rdf.itertuples())`. The rows
+  are namedtuples, not Series. `iter_regions` sets `strand` from the `strand`
+  column, so the frame needs one; `iter_region_row` ignored strand.
+
+**B41. `SampleDataFrame.dropna` override removed.** The inherited pandas
+`dropna` returns a `SampleDataFrame`. The override ignored `inplace=True`:
+it returned a new frame and left `sdf` unchanged. Now `inplace=True` drops
+the rows from `sdf` and returns `None`. [Verified:
+`TestSampleDataFrameDropna` in `test/test_sdf_findings.py`]
+
+**B42. `FragmentArray.oversampled` and `sampled_to_frac` removed.**
+`oversampled(n)` passed a negative `size` for every `n > n_frags`, so it
+raised. No replacement. For `frac < 1`, `sampled_to_frac(frac, random_state)`
+equals `fa.downsampled(n=round(frac * fa.n_frags), random_state=random_state)`.
+For sampling with replacement use `fa.sample_with_replacement(n)`.
+[Verified: `changelog_snippets.py`]
+
+**B43. `RegionFragmentArray.save` and `load` removed.** No replacement.
+Rebuild arrays with `RegionFragmentArray.from_fragments_h5`.
+
+**B44. `Region.liftover` and `get_subregion_from_jitter_and_strand`
+removed.**
+- `region.liftover(lo)`: use `region.convert_region(lo)`.
+- `region.get_subregion_from_jitter_and_strand(size, jitter, strand)`: use
+  `Region(region.chrom, s, s + size, strand, region.ref)` with
+  `s = Region.get_resize_start(region.start, region.length, size, strand) + jitter`.
+[Verified: `changelog_snippets.py`]
+
+**Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---
 
@@ -373,9 +548,6 @@ branch there.
   `SampleAndRegionDataFrame` with fragment arrays attached move the regions
   but leave the arrays stale, with no error. [Inferred: no SRDF override
   exists at HEAD; handoff records a measured case]
-- `iter_region_row` does not pass strand to the `Region` it yields. [Verified]
-- `RegionFragmentArray.from_fname` raises `TypeError`; use
-  `from_fragments_h5`. (Unchanged from 1.5.0.)
 - Deferred to after 2.0.0: Phase 4b annotation helpers, the `joblib` →
   `parallel_apply` consolidation, a `combine_first` cross-ref fix, profiling
   `subset_by_region`.

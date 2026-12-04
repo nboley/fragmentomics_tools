@@ -215,3 +215,23 @@ class TestLiftOverWithoutAnnotations:
             assert "fragment array" not in str(e), (
                 f"guard fired on a frame with no fragment arrays: {e}"
             )
+
+
+class TestSampleDataFrameDropna:
+    """pandas' own ``dropna`` keeps the subclass through ``_constructor``."""
+
+    def test_dropna_returns_sample_dataframe(self):
+        sdf = SampleDataFrame(
+            pd.DataFrame({"sample_id": ["s1", "s2", None], "x": [1.0, np.nan, 3.0]})
+        )
+        for result in (sdf.dropna(), sdf.dropna(subset=["x"]), sdf.dropna(axis=1)):
+            assert type(result) is SampleDataFrame
+        assert list(sdf.dropna()["sample_id"]) == ["s1"]
+        assert list(sdf.dropna(subset=["x"])["sample_id"]) == ["s1", None]
+        assert list(sdf.dropna(axis=1).columns) == []
+
+    def test_dropna_inplace(self):
+        sdf = SampleDataFrame(pd.DataFrame({"sample_id": ["s1", None]}))
+        assert sdf.dropna(inplace=True) is None
+        assert type(sdf) is SampleDataFrame
+        assert list(sdf["sample_id"]) == ["s1"]

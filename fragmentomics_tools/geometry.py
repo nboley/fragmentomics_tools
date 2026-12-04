@@ -320,7 +320,7 @@ def _resize_region_boundaries(
 
 # ── expand_regions ─────────────────────────────────────────────────
 
-def check_nonneg_resize_amounts(left_amt, right_amt) -> None:
+def _check_nonneg_resize_amounts(left_amt, right_amt) -> None:
     """Shared precondition for expand/truncate.
 
     Called from `expand_regions` and `truncate_regions` before any
@@ -332,7 +332,7 @@ def check_nonneg_resize_amounts(left_amt, right_amt) -> None:
         raise ValueError("right_amt must be non-negative")
 
 
-def check_truncation_fits(rdf: "RegionDataFrame", left_amt, right_amt) -> None:
+def _check_truncation_fits(rdf: "RegionDataFrame", left_amt, right_amt) -> None:
     """Refuse a truncation that would consume a whole region.
 
     Called from `truncate_regions` before any coordinate moves.
@@ -358,7 +358,7 @@ def expand_regions(
     Positional annotations that cannot widen (fragment arrays) make any
     row that actually grows raise `AnnotationCannotFollowError`.
     """
-    check_nonneg_resize_amounts(left_amt, right_amt)
+    _check_nonneg_resize_amounts(left_amt, right_amt)
     return _shift_boundaries(
         rdf, -left_amt, right_amt, strand_aware,
         discard_invalid_resizes,
@@ -381,8 +381,8 @@ def truncate_regions(
     Positional annotations (fragment arrays) follow each row onto its new,
     narrower region.
     """
-    check_nonneg_resize_amounts(left_amt, right_amt)
-    check_truncation_fits(rdf, left_amt, right_amt)
+    _check_nonneg_resize_amounts(left_amt, right_amt)
+    _check_truncation_fits(rdf, left_amt, right_amt)
     return _shift_boundaries(
         rdf, left_amt, -right_amt, strand_aware,
         discard_invalid_resizes,
@@ -391,7 +391,7 @@ def truncate_regions(
 
 # ── resize_regions ─────────────────────────────────────────────────
 
-def check_new_size_alignment(rdf: "RegionDataFrame", new_size) -> None:
+def _check_new_size_alignment(rdf: "RegionDataFrame", new_size) -> None:
     """Refuse a Series `new_size` whose index is not exactly `rdf.index`.
 
     Such a Series is ambiguous: matching by position and by label give
@@ -417,7 +417,7 @@ def check_new_size_alignment(rdf: "RegionDataFrame", new_size) -> None:
         )
 
 
-def check_new_size_positive(rdf: "RegionDataFrame", new_size) -> None:
+def _check_new_size_positive(rdf: "RegionDataFrame", new_size) -> None:
     """Refuse any ``new_size < 1``, naming the first bad row.
 
     A zero size gives an empty region and a negative one an inverted
@@ -446,14 +446,14 @@ def resize_regions(
 
     rdf = rdf.copy()
 
-    check_new_size_alignment(rdf, new_size)
+    _check_new_size_alignment(rdf, new_size)
     # Normalise once: per-row sizes become an array, so every use below is
     # elementwise by construction rather than by pandas list coercion. The
     # check above guarantees a Series reaching here has the frame's exact
     # index, so position and label agree.
     if not np.isscalar(new_size):
         new_size = np.asarray(new_size)
-    check_new_size_positive(rdf, new_size)
+    _check_new_size_positive(rdf, new_size)
     sizes = rdf.stop - rdf.start
     new_start = Region.get_resize_starts(rdf.start, sizes, new_size, rdf.strand)
     new_stop = new_start + new_size
@@ -570,8 +570,19 @@ def bin_regions_into_windows(
                 f"(row {i}, length {lengths[i]}) {what}; {migration}"
             )
 
+    if isinstance(rdf.index, pd.MultiIndex):
+        raise ValueError(
+            "bin_regions_into_windows does not support a MultiIndex; "
+            "reset_index() first"
+        )
+    # The input index is carried through a temporary column named "index".
+    if "index" in rdf.columns:
+        raise ValueError(
+            "bin_regions_into_windows needs the column name 'index' free; "
+            "rename the 'index' column first"
+        )
     index_name = rdf.index.name
-    rdf_copy = rdf.reset_index()
+    rdf_copy = rdf.reset_index(names="index")
     all_windows = []
     for _, row in tqdm(
         rdf_copy.iterrows(), total=rdf_copy.shape[0], disable=False

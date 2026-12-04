@@ -1,8 +1,7 @@
-import os
 import re
 from dataclasses import dataclass, fields
 from enum import Enum
-from typing import List, Optional, Sequence, Union
+from typing import Optional
 
 import numpy
 
@@ -15,7 +14,6 @@ from fragmentomics_tools.contig import (
     CONTIG_LENGTHS,
     CONTIGS,
     STANDARD_CHROMS,
-    get_reference_path,
 )
 
 from sequence import one_hot_encode_sequences
@@ -34,10 +32,6 @@ class OutOfBoundsError(ValueError):
 class ChromOrdering(Enum):
     natural = "natural"
     lexicographical = "lexicographical"
-
-
-CACHED_READERS = {}
-GLOBAL_FASTA_FILE_CACHE = {}
 
 
 def cmp(x, y):
@@ -77,9 +71,6 @@ class Region(DataClassMixin):
     def flip_strand(self):
         return self.replace(strand=flip_strand(self.strand))
 
-    def shift(self, offset: int = 0):
-        return self.replace(start=self.start + offset, stop=self.stop + offset)
-
     def left_shift(self, offset: int = 0):
         return self.replace(start=self.start + offset)
 
@@ -104,7 +95,7 @@ class Region(DataClassMixin):
         # Region(100, 200, '-').five_prime_shift(-50) == Region(100, 250, '-')
         # TODO -- add some doc tests
         """
-        if not self.strand_is_set:
+        if not self.strand_is_set():
             raise TypeError("Region must have strand set to resize the five prime end")
 
         if self.strand == "+":
@@ -126,7 +117,7 @@ class Region(DataClassMixin):
         # Region(100, 200, '-').three_prime_shift(-50) == Region(50, 200, '-')
         # TODO -- add some doc tests
         """
-        if not self.strand_is_set:
+        if not self.strand_is_set():
             raise TypeError("Region must have strand set to resize the three prime end")
 
         if self.strand == "+":
@@ -218,37 +209,6 @@ class Region(DataClassMixin):
             chrom=self.chrom, start=start, stop=stop, strand=strand, ref=self.ref
         )
 
-    def intersect_annotation(self, annotation_name: str) -> List:
-        """
-        Intersects this Region with a annotation_name
-
-        :param annotation_name: ex: 'repeat_masker' or 'anshul_blacklist'.  See fbio.annotation.ANNOTATIONS.keys()
-          for options.
-        :return: A List of Records
-
-        SKIPPED: needs `fbio`, an optional dependency absent from the test
-        environment, plus its real annotation data.
-
-        >>> list(Region('chr1',10000,10010).intersect_annotation('repeat_masker'))  # doctest: +SKIP
-        [Bed6Record(chrom='chr1', start=10000, stop=10468, name='(TAACCC)n', score=463.0, strand='+')]
-        >>> list(Region('chr1',10000,10010).intersect_annotation('anshul_blacklist'))  # doctest: +SKIP
-        [Bed3Record(chrom='chr1', start=0, stop=792500)]
-        >>> list(Region('chr1',10000,10010).intersect_annotation('not-a-track'))  # doctest: +SKIP
-        Traceback (most recent call last):
-        ....
-        KeyError: 'Could not find annotation for name `not-a-track` and reference `hg38`'
-        """
-        from fbio.annotations import ANNOTATIONS
-
-        if (annotation_name, self.ref) not in CACHED_READERS:
-            CACHED_READERS[(annotation_name, self.ref)] = ANNOTATIONS.get(
-                annotation_name, self.ref
-            ).get_reader()
-        for record in CACHED_READERS[(annotation_name, self.ref)].fetch(
-            self.chrom, self.start, self.stop
-        ):
-            yield record
-
     def get_coverage_array(self, regions) -> numpy.ndarray:
         """
         Gets a coverage array of the number of pileup intersections with the regions in regions.
@@ -283,63 +243,6 @@ class Region(DataClassMixin):
             ] += 1
         return arr
 
-    def get_annotation_coverage_array(self, annotation_names) -> numpy.ndarray:
-        """
-        :param annotation_names: ex: ['repeat_masker'] one of fbio.annotation.ANNOTATION.keys()
-        :returns:
-        """
-        if isinstance(annotation_names, str):
-            annotation_names = [annotation_names]
-
-        return sum(
-            self.get_coverage_array(self.intersect_annotation(annotation_name))
-            for annotation_name in annotation_names
-        )
-
-    def get_overlaps_repeat_or_blacklist_mask_array(self):
-        """
-        :return: A boolean array which is True everywhere the region intersects a repeat element or an element
-          in Anshul's blacklist.
-
-        SKIPPED: needs `fbio`, an optional dependency absent from the test
-        environment, plus its real annotation data.
-
-        >>> is_repeat = Region('chr1',794555-5,794555+5).get_overlaps_repeat_or_blacklist_mask_array()  # doctest: +SKIP
-        >>> is_repeat  # doctest: +SKIP
-        array([False, False, False, False, False,  True,  True,  True,  True,  True])
-        >>> is_repeat.mean()  # doctest: +SKIP
-        0.5
-        """
-        return self.get_annotation_coverage_array(
-            ["repeat_masker", "anshul_blacklist"]
-        ).astype(bool)
-
-    def plot_annotations(self, annotation_names: List[str] = None):
-        """
-        Plots annotation tracks over this region
-
-        :param annotation_names: a list of annotation names from fbio.annotations.ANNOTATIONS
-
-        SKIPPED: needs `fbio`, an optional dependency absent from the test
-        environment, plus its real annotation data.
-
-        >>> _ = Region('chr1', 10000, 10100).plot_annotations()  # doctest: +SKIP
-        """
-        from fbio.plot.tracks import BedTrack, Tracks
-        from fbio.annotations import ANNOTATIONS
-
-        if annotation_names is None:
-            annotation_names = ["repeat_masker", "anshul_blacklist"]
-
-        tracks = []
-        for annotation_name in annotation_names:
-            annotation = ANNOTATIONS.get(annotation_name, self.ref)
-            tracks.append(
-                BedTrack(annotation.local_path, region=self, name=annotation.name)
-            )
-
-        return Tracks(tracks).plot()
-
     def convert_region(self, unique_liftoverer: RegionLiftOver):
         """Returns a copy of converted into the new reference."""
         if not isinstance(unique_liftoverer, RegionLiftOver):
@@ -370,10 +273,6 @@ class Region(DataClassMixin):
             ref=unique_liftoverer.dest,
             data=self.data,
         )
-
-    def liftover(self, *args, **kwargs):
-        """Alias for convert_region."""
-        return self.convert_region(*args, **kwargs)
 
     @property
     def midpoint(self):
@@ -490,7 +389,7 @@ class Region(DataClassMixin):
                 raise OutOfBoundsError(
                     f"There is not enough flanking sequence to center this region "
                     f"(would result in a stop coordinate of '{new_stop}' but the "
-                    f"chrom length is '{CONTIG_LENGTHS[self.chrom]}')"
+                    f"chrom length is '{CONTIG_LENGTHS[self.ref][self.chrom]}')"
                 )
 
         rv = type(self)(
@@ -769,22 +668,6 @@ class Region(DataClassMixin):
             )
         )
 
-    def to_bed3_line(self):
-        """contig start stop"""
-        return f"{self.chrom}\t{self.start}\t{self.stop}"
-
-    @property
-    def bed_strand(self):
-        """Return strand if strand in '+-.' and '.' if None"""
-        if self.strand is None:
-            return "."
-        assert self.strand in ".+-"
-        return self.strand
-
-    def to_bed6_line(self, name=".", score=1000):
-        """contig start stop"""
-        return f"{self.chrom}\t{self.start}\t{self.stop}\t{name}\t{score}\t{self.bed_strand}"
-
     @classmethod
     def random(cls, length, assembly, chroms=None, strand=None) -> "Region":
         """
@@ -898,21 +781,6 @@ class Region(DataClassMixin):
         else:
             return one_hot.T
 
-    def get_subregion_from_jitter_and_strand(
-        self, output_size: int, jitter: int, strand: Optional[str] = None
-    ):
-        new_resize_start = self.get_resize_start(
-            start=self.start,
-            current_size=self.length,
-            new_size=output_size,
-            strand=strand,
-        )
-        new_jittered_start = new_resize_start + jitter
-        new_stop = new_jittered_start + output_size
-        return type(self)(
-            self.chrom, new_jittered_start, new_stop, strand, self.ref, self.data
-        )
-
 
 def intervals_intersect(x_start, x_stop, y_start, y_stop):
     """Test whether two closed-open intervals intersect.
@@ -954,12 +822,6 @@ def intervals_intersect_with_none(x_start, x_stop, y_start, y_stop):
         y_stop = float("inf")
 
     return intervals_intersect(x_start, x_stop, y_start, y_stop)
-
-
-def regions_intersect(x_chrom, x_start, x_stop, y_chrom, y_start, y_stop):
-    assert x_chrom is not None
-    assert y_chrom is not None
-    return x_chrom == y_chrom and intervals_intersect(x_start, x_stop, y_start, y_stop)
 
 
 def region_to_region_str(chrom=None, start=None, stop=None):

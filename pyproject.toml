@@ -22,7 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "numpy>=1.26",
-    "pandas",
+    "pandas>=2.2",
     "pyarrow",
     "scipy",
     "scikit-learn",

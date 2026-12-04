@@ -1,11 +1,8 @@
 import os
-import copy
 import logging
 import warnings
-from collections import defaultdict
-from functools import reduce
 from itertools import chain
-from typing import Dict, List, Union, Optional, Sequence, Iterable, Tuple
+from typing import List, Union, Optional, Sequence, Iterable
 from zlib import crc32
 import pandas.core.internals
 import numpy
@@ -15,29 +12,24 @@ import pandas as pd
 from smart_open import open
 from scipy.stats.mstats import trimmed_std
 
-from tqdm.contrib.concurrent import process_map
 from tqdm import tqdm
 
 tqdm.pandas()
-from joblib import delayed, Parallel
 
 import multiprocessing
 import threading
-import pickle
 from concurrent.futures import ProcessPoolExecutor
-import traceback
 
 # from tqdm.contrib.concurrent import process_map
 # from p_tqdm import p_map
 
 
 import pysam
-import logging
 
 from fragments_h5 import FragmentsH5
 
-from fragmentomics_tools.region import Region, OutOfBoundsError
-from fragmentomics_tools.formats import BedReader, BigWigReader
+from fragmentomics_tools.region import Region
+from fragmentomics_tools.formats import BedReader
 # Pfm import deferred to avoid top-level torch dependency (see motif.py)
 # from fragmentomics_tools.motif import Pfm
 from fragmentomics_tools.util.liftover import RegionLiftOver
@@ -61,8 +53,6 @@ logger = logging.getLogger(__name__)
 # time.  See docs/architecture/interval_api_design.md §import-graph.
 
 
-NUM_CORES = -1
-DEFAULT_MIN_MAPQ = 10
 DEFAULT_MAX_FRAG_LEN = 511
 
 
@@ -179,16 +169,6 @@ class DataFrameBase(pandas.DataFrame):
         never worked on this class.
         """
         return self[list(self.columns)]
-
-    @classmethod
-    def from_fname_s3_or_local(cls, fname, *args, **kwargs):
-        warnings.warn("deprecated, use pd.read_table()", DeprecationWarning)
-        # allow this to be initialized from a path
-        if not isinstance(fname, (str, bytes)):
-            raise TypeError("Expecting a file path, got {}".format(repr(fname)))
-
-        data = pandas.read_table(fname)
-        return cls(data, *args, **kwargs)
 
     @property
     def df(self):
@@ -480,13 +460,6 @@ class RegionDataFrame(DataFrameBase):
             return "/scratch/karius/annotation/GRCh38.p12.genome.fa.gz"
         else:
             raise ValueError(f"No fasta associated with reference '{self.ref}'")
-
-    @classmethod
-    def from_fname_s3_or_local(cls, fname, *args, **kwargs):
-        if fname.endswith(".bed") or fname.endswith(".bed.gz"):
-            return cls.from_bed(fname, *args, **kwargs)
-
-        return super().from_fname_s3_or_local(fname, *args, **kwargs)
 
     def __init__(self, data, *args, **kwargs):
         # hack around pandas not correctly using _constructor internally
@@ -798,16 +771,6 @@ class RegionDataFrame(DataFrameBase):
         )
 
     @classmethod
-    def rdf_from_bed3(cls, fname, ref, nrows, label):
-        df = BedReader.load_dataframe(fname, nrows=nrows).rename(
-            columns=dict(chrom="contig")
-        )
-        df["id"] = [f"{r.contig}:{r.start}-{r.stop}" for _, r in df.iterrows()]
-        df["strand"] = None
-        df["label"] = label
-        return cls(df, ref=ref)
-
-    @classmethod
     def from_regions(cls, regions: List[Region], ref: str) -> "RegionDataFrame":
         """
         Create a RegionDataFrame from a set of regions
@@ -831,25 +794,6 @@ class RegionDataFrame(DataFrameBase):
             dict(contig=chroms, start=starts, stop=stops, strand=strands)
         )
         return cls(df, ref=ref)
-
-    @classmethod
-    def from_random_regions(
-        cls, size, region_lengths, ref, chroms=None
-    ) -> "RegionDataFrame":
-        """
-        Create a RegionDataFrame from a random set of regions
-        :param size: number of regions
-        :param region_lengths: length of each region
-        :param ref: 'hg38' or 'hg19'
-        :param chroms: chromosomes to use, defaults to STANDARD_CHROMS
-        """
-        return cls.from_regions(
-            [
-                Region.random(region_lengths, assembly=ref, chroms=chroms)
-                for _ in range(size)
-            ],
-            ref=ref,
-        )
 
     def sort(self, inplace=False):
         """
@@ -1009,7 +953,7 @@ class RegionDataFrame(DataFrameBase):
         for r in self.itertuples():
             strand = (
                 None
-                if r.strand in (".", "None", None) or pandas.isnull(r.strand)
+                if pandas.isnull(r.strand) or r.strand in (".", "None", None)
                 else r.strand
             )
             # if "name" in r.columns:
@@ -1074,17 +1018,6 @@ class RegionDataFrame(DataFrameBase):
         from fragmentomics_tools.geometry import bin_regions_into_windows
         return bin_regions_into_windows(self, window_size, stride)
 
-    def split_on_query(self, query):
-        """Split self into two dataframes.
-
-        Returns:
-        df1: subset of self selected by 'query'
-        df2: subset of self *not* selected by 'query'
-        """
-        df1 = self.query(query)
-        df2 = self.query("not ({})".format(query))
-        return df1, df2
-
     def split_on_column(
         self, column_name: Union[bytes, str], value_groups: Iterable[str]
     ):
@@ -1135,54 +1068,29 @@ class RegionDataFrame(DataFrameBase):
 
         return dfs
 
-    def iter_region_row(self):
-        """
-        iterates over dataframe rows with the region, each item yielded will be: (region, row)
-        """
-        # `ref=self.ref`: without it the Region defaulted to hg38, and every
-        # SRDF fragment-array subset past an hg38 contig end raised on hg19.
-        # Strand is still not passed; see the Ref-phase report.
-        for _, row in self.iterrows():
-            yield Region(row.contig, row.start, row.stop, ref=self.ref), row
-
-    def to_tsv(
-        self,
-        path_or_buf=None,
-        columns=None,
-    ):
-        """
-        Using this function to write regions dataframes to disk facilitates writing and also
-        prevents discrepancies and corrupt dataframes by enforcing certain keywords
-        :param path_or_buf: a file path or buffer
-        :param columns: list of column names
-        :return:
-        """
-
-        self.to_csv(
-            path_or_buf=path_or_buf,
-            sep="\t",
-            columns=columns,
-            header=True,
-            index=False,
-            index_label=None,
-        )
-
-    def _get_seq(
+    def get_sequence(
         self,
         fasta_path,
-        seq_type,
-        reverse_complement_sequence_if_minus_strand,
+        *,
+        one_hot=False,
+        reverse_complement_sequence_if_minus_strand=False,
         left_pad=0,
         right_pad=0,
         verbose=False,
     ):
-        """Fetch one sequence per region.
+        """One sequence per region, optionally with flanking context.
 
-        ``fasta_path`` is REQUIRED. It used to default to
-        ``self.get_fasta_path()``, which for ``ref='hg38'`` returns a
-        hardcoded ``/scratch`` path to a DIFFERENT assembly patch
-        (GRCh38.p12) -- so the default either failed on a machine without
-        ``/scratch`` or silently answered from another reference.
+        :param fasta_path: the reference FASTA; required, there is no default
+        :param one_hot: return a 4 x length int8 one-hot array per region
+            (Series name ``one_hot_encoded_sequence``) instead of bytes
+            (Series name ``sequence``)
+        :param reverse_complement_sequence_if_minus_strand: reverse-complement
+            minus-strand regions; supported only with ``one_hot=True``
+        :param left_pad: extra bases before each region's ``start``
+        :param right_pad: extra bases after each region's ``stop``
+
+        Padding is applied at the fetch, so regions are NOT resized and
+        positions stay expressible relative to the original ``start``.
         """
         if fasta_path is None:
             raise ValueError(
@@ -1191,34 +1099,19 @@ class RegionDataFrame(DataFrameBase):
                 "GRCh38.p12, a different assembly patch from the hg38 FASTA "
                 "callers normally use."
             )
-
-        assert seq_type in ["one_hot_encoded", "bytearray"]
-        if seq_type == "one_hot_encoded":
-            name = "one_hot_encoded_sequence"
-        elif seq_type == "bytearray":
-            name = "sequence"
-            # Region.get_sequence returns raw bytes and has no strand
-            # handling, and this package has no reverse-complement helper to
-            # give it one. Forwarding this flag is what made
-            # get_sequence/attach_sequence raise TypeError from the callee --
-            # they had never worked. Refuse explicitly rather than ignore.
-            if reverse_complement_sequence_if_minus_strand:
-                raise NotImplementedError(
-                    "reverse_complement_sequence_if_minus_strand is not "
-                    "supported for raw sequence; it is implemented only for "
-                    "the one-hot path, which can flip the encoded array. Use "
-                    "get_one_hot_encoded_sequence, or reverse-complement the "
-                    "bytes yourself."
-                )
-        else:
-            assert False, "UNREACHABLE"
+        if reverse_complement_sequence_if_minus_strand and not one_hot:
+            raise NotImplementedError(
+                "reverse_complement_sequence_if_minus_strand is supported "
+                "only with one_hot=True, which can flip the encoded array. "
+                "Reverse-complement the bytes yourself."
+            )
 
         seqs = []
         with pysam.FastaFile(fasta_path) as fasta:
             for region in tqdm(
                 self.iter_regions(), total=len(self), disable=(not verbose), desc="get sequences"
             ):
-                if seq_type == "one_hot_encoded":
+                if one_hot:
                     seqs.append(
                         region.get_one_hot_encoded_sequence(
                             fasta,
@@ -1229,123 +1122,51 @@ class RegionDataFrame(DataFrameBase):
                     )
                 else:
                     seqs.append(region.get_sequence(fasta, left_pad, right_pad))
+        name = "one_hot_encoded_sequence" if one_hot else "sequence"
         return pd.Series(seqs, index=self.index, name=name)
 
-    def get_sequence(
-        self,
-        fasta_path,
-        reverse_complement_sequence_if_minus_strand=False,
-        left_pad=0,
-        right_pad=0,
-        verbose=False,
-    ):
-        """One bytes sequence per region, optionally with flanking context.
-
-        :param left_pad: extra bases before each region's ``start``
-        :param right_pad: extra bases after each region's ``stop``
-
-        Padding is applied at the fetch, so regions are NOT resized and
-        positions stay expressible relative to the original ``start``. The
-        alternative -- ``expand_regions`` then fetch -- moves the bounds that
-        a caller doing its own coordinate arithmetic then has to undo, and
-        ``SampleAndRegionDataFrame.expand_regions`` additionally refuses once
-        fragment arrays are attached.
-        """
-        return self._get_seq(
-            fasta_path,
-            "bytearray",
-            reverse_complement_sequence_if_minus_strand=reverse_complement_sequence_if_minus_strand,
-            left_pad=left_pad,
-            right_pad=right_pad,
-            verbose=verbose,
-        )
-
-    def attach_sequence(self, *args, rebuild=False, **kwargs):
-        if "sequence" in self.columns and not rebuild:
+    def attach_sequence(self, fasta_path, *, one_hot=False, rebuild=False, **kwargs):
+        name = "one_hot_encoded_sequence" if one_hot else "sequence"
+        if name in self.columns and not rebuild:
             return self
-        return self.join(self.get_sequence(*args, **kwargs))
-
-    def get_one_hot_encoded_sequence(
-        self,
-        fasta_path,
-        reverse_complement_sequence_if_minus_strand=False,
-        left_pad=0,
-        right_pad=0,
-        verbose=False,
-    ):
-        return self._get_seq(
-            fasta_path,
-            "one_hot_encoded",
-            reverse_complement_sequence_if_minus_strand=reverse_complement_sequence_if_minus_strand,
-            left_pad=left_pad,
-            right_pad=right_pad,
-            verbose=verbose,
+        return self.drop(columns=name, errors="ignore").join(
+            self.get_sequence(fasta_path, one_hot=one_hot, **kwargs)
         )
-
-    def attach_one_hot_encoded_sequence(self, *args, rebuild=False, **kwargs):
-        if "one_hot_encoded_sequence" in self.columns and not rebuild:
-            return self
-        return self.join(self.get_one_hot_encoded_sequence(*args, **kwargs))
 
     def get_pfm(
         self,
+        fasta_path,
+        *,
         reverse_complement_sequence_if_minus_strand=True,
         verbose=True,
     ):
-        """Get the pfm by stacking up the sequence over all regions.
+        """Stack the one-hot sequences of all regions into a `motif.Pfm`.
 
-        :param reverse_complement_sequence_if_minus_strand: If the region is on the minus strand,
-            and this is true, sequences will be reverse complemented
-        :param verbose: ignored
-        :param return_series: if True the result is returned as a
-        :return:
+        All regions must have the same length. Minus-strand regions are
+        reverse-complemented by default. Use ``.pwm`` on the result for the
+        position weight matrix.
         """
-
         region_lengths = self.region_lengths.unique().tolist()
         if len(region_lengths) > 1:
-            raise ValueError(
-                "window_size must be set if all regions don't have the same length"
-            )
+            raise ValueError("all regions must have the same length")
 
-        if not set(self.strand) == {"-", "+"}:
+        if not self.strand.isin(["+", "-"]).all():
             warnings.warn(
                 "RegionDataFrame does not seem to have strand information. Finding PFM may be problematic"
             )
-        # (window_size, 4)
-        sequences = numpy.array(
-            self.get_one_hot_encoded_sequence(
+        # (n_regions, 4, length) -> (n_regions, length, 4)
+        sequences = np.stack(
+            self.get_sequence(
+                fasta_path,
+                one_hot=True,
                 reverse_complement_sequence_if_minus_strand=reverse_complement_sequence_if_minus_strand,
                 verbose=verbose,
-            )
+            ).tolist(),
+            axis=0,
         )
-        sequences = np.stack(sequences, axis=0)
         sequences = numpy.swapaxes(sequences, 1, 2)
         from fragmentomics_tools.motif import Pfm
-        pfm = Pfm(freqs=sequences)
-        return pfm
-
-    def get_pwm(self, *args, **kwargs):
-        return self.get_pfm(*args, **kwargs).pwm
-
-    def split(self, num_sections):
-        num_each_section, extras = divmod(self.nrow, num_sections)
-        section_sizes = (
-            [0]
-            + extras * [num_each_section + 1]
-            + (num_sections - extras) * [num_each_section]
-        )
-        div_points = np.array(section_sizes, dtype=np.intp).cumsum()
-
-        sub_rdfs = []
-        for i in range(num_sections):
-            st = div_points[i]
-            end = div_points[i + 1]
-            sub_rdfs.append(self.iloc[st:end, :])
-
-        return sub_rdfs
-
-
-
+        return Pfm(freqs=sequences)
 
 
 def _detach_h5_inplace(df):
@@ -1680,11 +1501,6 @@ class SampleDataFrame(DataFrameBase):
         """
         _close_h5_handles(self)
         return self
-
-    def dropna(self, *args, **kwargs):
-        return type(self)(self.df.dropna(*args, **kwargs))
-
-
 
 
 def str_concat_columns(input_df, agg_column_names):
