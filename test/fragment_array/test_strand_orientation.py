@@ -2,7 +2,12 @@
 import numpy as np
 import pytest
 
-from fragmentomics_tools.analysis.strand_bias import calc_gene_cov_bias, calc_tss_cov_bias
+from fragmentomics_tools.analysis.strand_bias import (
+    calc_gene_cov_bias,
+    calc_tss_cov_bias,
+    make_converted_fa,
+    make_single_stranded_mask,
+)
 from fragmentomics_tools.fragment_array.fragment_array import (
     FragmentArray,
     RegionFragmentArray,
@@ -200,3 +205,52 @@ class TestCalcGeneCovBiasStrand:
     def test_strandless_region_raises(self):
         with pytest.raises(TypeError):
             calc_gene_cov_bias(_rfa(0, PLUS_FRAGS, "."), (0, 500))
+
+
+# (num_cytosines, num_cpgs, num_converted_cytosines, num_converted_cpgs).
+# Non-CpG cytosines = C - CpG; alpha = (conv C - conv CpG) / non-CpG C.
+CONVERSION = [
+    (10, 2, 8, 0),  # 8 non-CpG, alpha 1.0: kept
+    (10, 2, 4, 0),  # 8 non-CpG, alpha 0.5: dropped
+    (6, 2, 4, 0),   # 4 non-CpG: too few, dropped
+    (7, 2, 4, 0),   # 5 non-CpG, alpha 0.8: kept
+    (12, 2, 8, 1),  # 10 non-CpG, alpha 0.7 (+1e-2 smoothing): kept
+]
+
+
+def _conversion_rfa():
+    frags = [(7500 + 100 * i, 7600 + 100 * i, "+" if i % 2 == 0 else "-")
+             for i in range(len(CONVERSION))]
+    rfa = _rfa(0, frags, "+")
+    cols = list(zip(*CONVERSION))
+    return RegionFragmentArray(
+        starts_0=rfa.starts_0,
+        stops_0=rfa.stops_0,
+        fragment_strands=rfa.fragment_strands,
+        region=rfa.region,
+        max_frag_len=511,
+        num_cytosines=np.array(cols[0]),
+        num_cpgs=np.array(cols[1]),
+        num_converted_cytosines=np.array(cols[2]),
+        num_converted_cpgs=np.array(cols[3]),
+    )
+
+
+class TestMakeConvertedFa:
+    def test_mask(self):
+        mask = make_single_stranded_mask(_conversion_rfa())
+        assert mask.tolist() == [True, False, False, True, True]
+
+    def test_inverted_mask(self):
+        # alpha <= 0.3 is required; no fragment qualifies.
+        mask = make_single_stranded_mask(_conversion_rfa(), invert=True)
+        assert mask.tolist() == [False] * 5
+
+    def test_converted_fa_keeps_masked_fragments(self):
+        out = make_converted_fa(_conversion_rfa())
+        assert out.starts_0.tolist() == [7500, 7800, 7900]
+
+    def test_tss_cov_bias_emseqmod(self):
+        # Kept: 7500 "+", 7800 "-", 7900 "+", all downstream of 7000.
+        out = calc_tss_cov_bias(_conversion_rfa(), "EMSeqMod", (0, 500))
+        assert out.to_dict() == {"sense_cov": 2.0, "anti_sense_cov": 1.0}

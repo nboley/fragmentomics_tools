@@ -16,6 +16,31 @@ def cov_score(x):
     return np.sum(x)
 
 
+def make_single_stranded_mask(fa, alpha_thresh=0.70, invert=False):
+    """Mask of fragments whose non-CpG cytosines are mostly converted.
+
+    ``alpha`` is the converted fraction of non-CpG cytosines, with ``1e-2``
+    added to numerator and denominator. A fragment is kept when it has more
+    than 4 non-CpG cytosines and ``alpha >= alpha_thresh``. With
+    ``invert=True`` the second condition is ``alpha <= 1 - alpha_thresh``.
+    """
+    non_converted_mask = np.ones(fa.n_fragments, dtype=bool)
+    num_non_cpg_cytosines = fa.num_cytosines - fa.num_cpgs
+    num_converted_non_cpg_cytosines = fa.num_converted_cytosines - fa.num_converted_cpgs
+    non_converted_mask[num_non_cpg_cytosines <= 4] = False
+    alpha = (1e-2 + num_converted_non_cpg_cytosines) / (1e-2 + num_non_cpg_cytosines)
+    if not invert:
+        non_converted_mask[alpha < alpha_thresh] = False
+    else:
+        non_converted_mask[alpha > (1 - alpha_thresh)] = False
+    return non_converted_mask
+
+
+def make_converted_fa(fa):
+    """The fragments of ``fa`` that ``make_single_stranded_mask`` keeps at 0.70."""
+    return fa.mask(make_single_stranded_mask(fa, 0.70, False))
+
+
 def calc_tss_cov_bias(fa, condition, fl_frac, offset=2000):
     """Sense and antisense midpoint coverage downstream of a TSS.
 

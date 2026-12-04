@@ -508,6 +508,14 @@ minus-strand genes.**
   `AssertionError`).
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
+**B47c. `calc_tss_cov_bias(condition="EMSeqMod")` runs.** It called
+`make_converted_fa`, which the module did not define, so it raised
+`NameError`. `analysis.strand_bias` now defines `make_converted_fa` and
+`make_single_stranded_mask`, ported unchanged from the strand-asymmetry
+analysis notebooks. A fragment is kept when it has more than 4 non-CpG
+cytosines and at least 70% of them are converted.
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
+
 **B48. `build_coverage_counts` takes `positions=`.** It selects which of
 `"first"`, `"last"` and `"midpoint"` arrays to build; the default builds all
 three, as before. An unknown name raises `ValueError`. The method now has a
