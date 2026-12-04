@@ -128,10 +128,9 @@ def _unmatched_pairs(a_pos, b_pos, extra_col, extra_fill):
 def _deterministic_order(idx):
     """Sort pair results by ``(a_pos, b_pos)`` and renumber.
 
-    Row order here is **not** incidental. The Phase 0 design made it part of
-    the contract deliberately: two implementations can agree on the set of
-    pairs and still differ on ordering, which silently breaks any caller that
-    zips or positionally indexes the result.
+    Row order is part of the contract: two implementations can agree on the
+    set of pairs and still differ on ordering, which silently breaks any
+    caller that zips or positionally indexes the result.
 
     Without this, the order is **not stable across processes**. Measured on
     964,593 CTCF regions against the hg38 blacklist: three runs of identical
@@ -140,10 +139,9 @@ def _deterministic_order(idx):
     set or dict whose order follows Python's hash randomisation. It is stable
     *within* a process, which is exactly what makes it easy to miss.
 
-    This predates the position-space refactor: the original implementation
-    shows the same instability. A library that returns rows in a different
-    order on every run cannot be used as a baseline and cannot be reasoned
-    about, so it is sorted here rather than documented as a caveat.
+    A library that returns rows in a different order on every run cannot be
+    used as a baseline and cannot be reasoned about, so it is sorted here
+    rather than documented as a caveat.
 
     Sorted on positions, which are always plain integers — no mixed-type
     comparison risk.
@@ -405,6 +403,8 @@ def nearest(
             f"direction={direction!r} is not valid; must be None, "
             f"'upstream' or 'downstream'"
         )
+    if k < 1:
+        raise ValueError(f"k must be >= 1, got {k}")
 
     _assert_same_ref(a, b)
 
@@ -501,18 +501,8 @@ def _closest_subset(a, b, a_rows, b_rows, bf_kwargs) -> pd.DataFrame:
     """
     import bioframe
 
-    if len(a_rows) == 0:
-        return pd.DataFrame({
-            "a_pos": pd.array([], dtype="Int64"),
-            "b_pos": pd.array([], dtype="Int64"),
-            "distance": pd.array([], dtype="Int64"),
-        })
-    if len(b_rows) == 0:
-        return pd.DataFrame({
-            "a_pos": pd.array(a_rows, dtype="Int64"),
-            "b_pos": pd.array([pd.NA] * len(a_rows), dtype="Int64"),
-            "distance": pd.array([pd.NA] * len(a_rows), dtype="Int64"),
-        })
+    if len(a_rows) == 0 or len(b_rows) == 0:
+        return _unmatched_pairs(a_rows, [], "distance", pd.NA)
 
     result = bioframe.closest(
         a.iloc[a_rows].reset_index(drop=True),

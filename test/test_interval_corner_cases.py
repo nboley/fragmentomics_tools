@@ -1506,6 +1506,17 @@ class TestNearestParameters:
             assert list(zip(r_up.b_pos, r_up.distance)) == [(0, 301)]
             assert list(zip(r_down.b_pos, r_down.distance)) == [(1, 201)]
 
+    @pytest.mark.parametrize("k", [0, -1])
+    @pytest.mark.parametrize("empty_b", [False, True])
+    def test_k_below_one_raises(self, k, empty_b):
+        """Rejected with our message before the empty-input shortcut."""
+        a = _rdf({"contig": ["chr1"], "start": [500], "stop": [600]})
+        b = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
+        if empty_b:
+            b = b.iloc[[]]
+        with pytest.raises(ValueError, match=f"k must be >= 1, got {k}"):
+            nearest(a, b, k=k)
+
     def test_direction_minus_a_against_b_without_strand_column(self):
         """Orientation comes from A alone: a '-' A against a B frame with no
         strand column still has upstream at higher coordinates.
