@@ -82,12 +82,13 @@ Sanctioned entry points:
 |---|---|
 | Load a BED | `RegionDataFrame.from_bed(path, ref=...)` — `ref` is **required** |
 | Merge several BEDs | `RegionDataFrame.from_beds_merged(...)` |
-| Blacklist / exclusion filtering | `a.iloc[intervals.overlap_indices(a, b, how="anti").a_pos]` |
-| Boolean overlap mask | `intervals.overlaps(a, b)` |
-| Overlap index pairs | `intervals.overlap_indices(a, b)` — returns row *positions* (`a_pos`, `b_pos`), not index labels |
-| Merge overlapping intervals | `intervals.merge(rdf)` |
-| Nearest neighbours | `intervals.nearest(a, b)` |
-| Connected components | `intervals.cluster(a)` or `intervals.cluster(a, b)` |
+| Blacklist / exclusion filtering | `a[~a.intervals.overlaps(b)]` or `a.iloc[intervals.overlap_indices(a, b, how="anti").a_pos]` (same rows and order, also with duplicate index labels) |
+| Rows overlapping every other set | `a.intervals.overlapping(b, c)` — whole rows of `a`, not clipped |
+| Boolean overlap mask | `a.intervals.overlaps(b)` / `intervals.overlaps(a, b)` |
+| Overlap index pairs | `a.intervals.overlap_indices(b)` / `intervals.overlap_indices(a, b)` — returns row *positions* (`a_pos`, `b_pos`), not index labels |
+| Merge overlapping intervals | `rdf.intervals.merge()` / `intervals.merge(rdf)` |
+| Nearest neighbours | `a.intervals.nearest(b)` / `intervals.nearest(a, b)` |
+| Connected components | `a.intervals.cluster()` / `intervals.cluster(a)`, or with `b` |
 | Resize / pad regions | `.expand_regions(...)`, `.resize_regions(...)`, `.truncate_regions(...)` — the *methods*; on an SRDF the `geometry` free functions skip the fragment-array coupling |
 | Tile regions into windows | `.bin_regions_into_windows(window_size, stride=...)` — no `mode`; regions must already fit |
 | Attach fragments to regions | `SampleAndRegionDataFrame.attach_fragment_arrays(...)` |
