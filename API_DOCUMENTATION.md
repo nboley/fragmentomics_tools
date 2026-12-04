@@ -183,10 +183,11 @@
 - `_resize_region_boundaries(self, left: int, right: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
 - `attach_blacklist_regions(self, bed_fname)`
   - Attach a list of overlapping blacklist regions to each row. Always returns a new frame.
-- `attach_sequence(self, one_hot, rebuild)`
+- `attach_sequence(self, fasta_path, *, one_hot, rebuild, **kwargs)`
   - Join `get_sequence`'s result onto the frame. `one_hot=True` attaches
     `one_hot_encoded_sequence` instead of `sequence`; `rebuild=True` replaces
-    an existing column rather than skipping the attach.
+    an existing column rather than skipping the attach. Other keyword
+    arguments go to `get_sequence`.
 - `bed_df(self)`
   - The critical BED columns `contig`, `start`, `stop`, plus the `strand` column every RegionDataFrame carries.
 - `bin_regions_into_windows(self, window_size, stride)`
@@ -489,7 +490,8 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `shape(self)`
 - `shift_and_zero_pad(self, shift_amt)`
   - Shift all fragments by shift_amt and then remove all fragments that don't overlap self.
-- `sort_in_place(self)`
+- `sorted_copy(self)`
+  - Return a copy sorted by start, stop, fragment strand, the methylation counts and, last, weight. `self` is not modified.
 - `split_into_k_nonoverlapping_fas(self, sample_size, k)`
   - Split into 'k' fragment arrays with 'sample_size' distinct fragments in each.
 - `split_into_nonoverlapping_fas(self, sample_sizes, seed)`

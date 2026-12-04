@@ -280,6 +280,11 @@ columns, not 6.**
 - `FragmentArray.__add__` raises `ValueError` on a `max_frag_len` or shape
   mismatch, with both values in the message. It raised `AssertionError`, and
   the `max_frag_len` message printed its placeholders literally.
+- `RegionFragmentArray.__add__` makes the same two checks. On a length
+  mismatch it raised `AssertionError`, and under `python -O` it summed the
+  arrays silently. On a `max_frag_len` mismatch it raised nothing and kept
+  one of the two values. [Verified: `test_region_add_*` in
+  `test/fragment_array/test_fragment_array.py`]
 
 ### Fixes that change results
 
@@ -290,7 +295,13 @@ order.** [Verified]
   operands first but discarded the sorted copies.
 - Neither operand is modified.
 - `sort_in_place` is renamed `sorted_copy`. It always returned a sorted copy
-  and never sorted in place. Ties now also break on fragment strand.
+  and never sorted in place. The sort keys are now start, stop, fragment
+  strand, the methylation counts and, last, weight (on `main`: start, stop,
+  weight, then the methylation counts). Weight is last because `==` compares
+  weights with `numpy.allclose` (`rtol=1e-05`, `atol=1e-08`) and every
+  other field exactly. [Verified:
+  `test_eq_weights_within_tolerance_do_not_decide_order` in
+  `test/fragment_array/test_fragment_array_eq.py`]
 - Migration: replace `fa.sort_in_place()` with `fa.sorted_copy()`.
 
 **B72. `bin_regions_into_windows` works on a frame with a named index.**
