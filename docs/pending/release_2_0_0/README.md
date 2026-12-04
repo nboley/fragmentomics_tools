@@ -19,6 +19,11 @@ Delete each one when it is applied or rejected.
   fragmentomics_tools, biomarker and biomarker-projects: zero live `.py` or
   notebook callers break or change. Scanner scripts included; the raw hit
   dumps (1.4 MB) stay in `/efs/analytics/nathanboley/em_evidence/version_2/prerelease/after_4a_ii/`.
+- `simplify/` — the simplification plan (`PLAN.md`, grade B+) and its LOC
+  projection: 3,652 -> 3,359 code lines on `fa5b450` with no behaviour change
+  (target 3,431), plus the replayable edit scripts (`proto_edits/`, `replay.py`)
+  and caller counts. Public-API removals in `PLAN.md` §5 await the owner. Each
+  edit script asserts its exact preimage, so it fails loudly on a moved base.
 - `test_audit/` — test audit of the release test files 4a-ii does not touch
   (grade B-), with its probe scripts. Run a probe with `PYTHONPATH` set to the
   repo root.
