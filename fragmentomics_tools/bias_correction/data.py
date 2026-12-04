@@ -93,7 +93,8 @@ class FragmentEndpointsDataset(torch.utils.data.Dataset):
             .groupby("id")
             .progress_apply(
                 lambda x: merge_fragment_arrays(
-                    [x.drop_duplicate_fragments() for x in x.fragment_array]
+                    [x.drop_duplicate_fragments() for x in x.fragment_array],
+                    make_data_direction_match_strand=False,
                 )
             )
         )

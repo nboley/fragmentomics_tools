@@ -456,8 +456,21 @@ removed.**
   `make_data_direction_match_strand=False`: their filter indices are applied
   to each sample's genomic-order array, so the merged array must stay in
   genomic order. Their results do not change.
+- `bias_correction/model.py:predict_from_rdf_and_sdf` and
+  `bias_correction/data.py:FragmentEndpointsDataset.__init__` also pin
+  `make_data_direction_match_strand=False`, for the same reason: their
+  downstream code (blacklist masking, the join back to a genomic `rdf`)
+  assumes genomic order. Their results do not change.
 - To keep genomic order, pass `make_data_direction_match_strand=False`.
   [Verified: `test/fragment_array/test_strand_orientation.py`]
+- **Who is affected**: callers that pool one site's fragments across several
+  samples into one merged array (the dominant call shape for this function)
+  now get minus-strand sites oriented when they pass
+  `make_data_direction_match_strand=True` or omit the argument — the two
+  halves of a pooled minus-strand v-plot swap. Up to 36 live `.py` files and
+  378 notebooks call `merge_fragment_arrays` with `True` or the default.
+  Pass `make_data_direction_match_strand=False` to keep the old genomic-order
+  result.
 
 **B47. `analysis.strand_bias.calc_tss_cov_bias` is correct on minus-strand
 genes.**
