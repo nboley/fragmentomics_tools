@@ -277,6 +277,16 @@ becomes all matches — on the shape this codebase uses by default, since
 Therefore: **implement `same_strand` as equality excluding `.`, never as
 `on=['strand']`, and pin `.` vs `.` to no-match with a test.**
 
+The same rule covers `merge` and `cluster`. Under `same_strand=True` a row
+whose strand is not `+`/`-` belongs to no cluster: `merge` drops it and
+`cluster` gives it a null label (nullable `Int64`). That is what
+`bedtools merge -s` and `cluster -s` do — both leave `.` rows out of their
+output (verified on 2.31.1). An earlier version gave each such row a
+cluster of its own, so `merge` emitted it as an unmerged row; no design
+record made that a deliberate divergence, so it was corrected (audit M3).
+Pinned by `test/test_interval_inputs.py::TestSameStrandStrandless` and the
+CLI differential `TestSameStrandMergeCluster` in `test_bedtools_equivalence.py`.
+
 ## The interval API — DECIDED
 
 Layer 2 exposes **five free functions**. Everything the current thirteen

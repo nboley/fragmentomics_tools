@@ -41,6 +41,81 @@ def _coords(df):
 
 
 # ═══════════════════════════════════════════════════════════════════════
+# M3 — merge / cluster with same_strand=True on strandless rows
+# ═══════════════════════════════════════════════════════════════════════
+
+def _mixed_strands():
+    """rows 0,1: overlapping '.'; rows 2,3: overlapping '+'; row 4: '-' inside 2-3.
+
+    bedtools 2.31.1 on the same rows:
+      merge -s -c 6 -o distinct  ->  chr1 300 450 +  /  chr1 360 370 -
+      cluster -s                 ->  rows 2,3 share a cluster, row 4 alone,
+                                     rows 0,1 absent
+    """
+    return _rdf({
+        "contig": ["chr1"] * 5,
+        "start": [100, 150, 300, 350, 360],
+        "stop": [200, 250, 400, 450, 370],
+        "strand": [".", ".", "+", "+", "-"],
+    })
+
+
+class TestSameStrandStrandless:
+    def test_merge_same_strand_drops_strandless_rows(self):
+        merged = merge(_mixed_strands(), same_strand=True)
+        assert _coords(merged) == [
+            ("chr1", 300, 450, "+"),
+            ("chr1", 360, 370, "-"),
+        ]
+
+    def test_merge_without_same_strand_reports_dot(self):
+        """same_strand=False: strand is ignored, so [300,450) absorbs the '-' row
+        and every output strand is '.'."""
+        merged = merge(_mixed_strands())
+        assert _coords(merged) == [
+            ("chr1", 100, 250, "."),
+            ("chr1", 300, 450, "."),
+        ]
+
+    def test_merge_same_strand_all_strandless_is_empty(self):
+        a = _rdf({"contig": ["chr1", "chr1"], "start": [0, 5], "stop": [10, 15],
+                  "strand": [".", "."]})
+        merged = merge(a, same_strand=True)
+        assert len(merged) == 0
+        assert list(merged.columns) == ["contig", "start", "stop", "strand"]
+
+    def test_cluster_same_strand_nulls_strandless_rows(self):
+        a = _mixed_strands()
+        labels = cluster(a, same_strand=True)
+        assert list(labels.index) == list(a.index)
+        assert labels.isna().tolist() == [True, True, False, False, False]
+        assert labels.iloc[2] == labels.iloc[3]
+        assert labels.iloc[4] != labels.iloc[2]
+
+    def test_cluster_same_strand_none_strand_is_strandless(self):
+        """``None`` is no strand, as in ``_strand_mask``."""
+        a = _rdf({"contig": ["chr1", "chr1"], "start": [0, 5], "stop": [10, 15],
+                  "strand": [None, "+"]})
+        labels = cluster(a, same_strand=True)
+        assert labels.isna().tolist() == [True, False]
+
+    def test_cluster_two_frame_same_strand_nulls_strandless_a_rows(self):
+        a = _rdf({"contig": ["chr1", "chr1"], "start": [0, 100], "stop": [10, 110],
+                  "strand": [".", "+"]})
+        b = _rdf({"contig": ["chr1"], "start": [5], "stop": [105], "strand": ["+"]})
+        labels = cluster(a, b, same_strand=True)
+        assert labels.isna().tolist() == [True, False]
+
+    def test_cluster_without_same_strand_labels_every_row(self):
+        labels = cluster(_mixed_strands())
+        assert not labels.isna().any()
+        # rows 0,1 overlap; rows 2,3,4 overlap; the two groups are 50bp apart.
+        assert labels.iloc[0] == labels.iloc[1]
+        assert labels.iloc[2] == labels.iloc[3] == labels.iloc[4]
+        assert labels.iloc[0] != labels.iloc[2]
+
+
+# ═══════════════════════════════════════════════════════════════════════
 # M6 — empty input
 # ═══════════════════════════════════════════════════════════════════════
 
@@ -190,6 +265,13 @@ class TestPlainDataFrame:
                                 "stop": [10, 20]}))
         assert _coords(m) == [("chr1", 0, 20, ".")]
         assert m.ref is None
+
+    def test_merge_same_strand_plain_without_strand_column(self):
+        """No strand column means every row is strandless, so nothing survives
+        ``same_strand=True`` (M3)."""
+        m = merge(pd.DataFrame({"contig": ["chr1"], "start": [0], "stop": [10]}),
+                  same_strand=True)
+        assert len(m) == 0
 
     def test_same_strand_plain_with_strand_column(self):
         a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200],

@@ -509,11 +509,14 @@ def cluster(
         intervals (book-ended stay separate).  Passed straight through to
         ``bioframe.cluster``.
     same_strand : bool
-        If True, only connect same-strand intervals.
+        If True, only connect same-strand intervals. A row whose strand is
+        not ``+``/``-`` belongs to no cluster and gets a null label, as
+        ``bedtools cluster -s`` leaves it out.
 
     Returns
     -------
-    pd.Series[int], index-aligned to *a*.
+    pd.Series[int], index-aligned to *a*. Nullable ``Int64`` when
+    *same_strand* is True.
     """
     _check_min_dist(min_dist)
 
@@ -523,7 +526,8 @@ def cluster(
     # Empty input (M6): bioframe cannot cluster zero rows, and an empty B
     # from `from_bed` has object-dtype columns that would leak into the concat.
     if len(a) == 0:
-        return pd.Series([], index=a.index, name="cluster", dtype="int64")
+        return pd.Series([], index=a.index, name="cluster",
+                         dtype="Int64" if same_strand else "int64")
     if b is not None and len(b) == 0:
         b = None
 
@@ -532,10 +536,15 @@ def cluster(
         b[list(_COLS) + (["strand"] if "strand" in b.columns else [])].reset_index(drop=True),
     ], ignore_index=True)
 
-    labels = _cluster_df(df, min_dist, same_strand)
+    labels = _cluster_df(df, min_dist, same_strand)[:len(a)]
 
-    n_a = len(a)
-    return pd.Series(labels[:n_a], index=a.index, name="cluster")
+    if same_strand:
+        # Unstranded rows belong to no cluster (bedtools `cluster -s`).
+        return pd.Series(
+            pd.array(np.where(labels == -1, None, labels), dtype="Int64"),
+            index=a.index, name="cluster",
+        )
+    return pd.Series(labels, index=a.index, name="cluster")
 
 
 def _check_min_dist(min_dist):
@@ -572,13 +581,21 @@ def _cluster_df(df, min_dist, same_strand):
     diverge on exactly this one — and strandless is the DEFAULT path in this
     codebase, since ``Region(strand=".")`` normalises to ``None``. Delegating
     here would invert the result on the common case with no error, which is
-    why the loop below iterates only ``+`` and ``-`` and leaves every
-    unstranded row in a cluster of its own.
+    why the loop below iterates only ``+`` and ``-``.
+
+    Under ``same_strand`` an unstranded row (``.``, ``None``, or no strand
+    column at all) gets the label ``-1``: it belongs to no cluster.
+    ``bedtools merge -s`` and ``cluster -s`` drop such rows from their output
+    (verified on 2.31.1), so ``merge`` drops them and ``cluster`` reports a
+    null label (audit M3). An earlier version gave each one a cluster of its
+    own, which ``merge`` turned into an output row.
     """
     import bioframe
 
     if same_strand:
         labels = np.full(len(df), -1, dtype=int)
+        if "strand" not in df.columns:
+            return labels
         offset = 0
         for strand_val in ("+", "-"):
             mask = (df["strand"] == strand_val).values
@@ -591,10 +608,6 @@ def _cluster_df(df, min_dist, same_strand):
             sub_labels = result["cluster"].values
             labels[mask] = sub_labels + offset
             offset += sub_labels.max() + 1 if len(sub_labels) > 0 else 0
-        # Unstranded rows each get their own cluster.
-        unstranded = labels == -1
-        if unstranded.any():
-            labels[unstranded] = np.arange(offset, offset + unstranded.sum())
         return labels
     else:
         result = bioframe.cluster(
@@ -623,7 +636,9 @@ def merge(
         intervals (book-ended do **not** merge).  Passed straight through
         to ``bioframe.cluster``.
     same_strand : bool
-        If True, only merge intervals on the same strand.
+        If True, only merge intervals on the same strand, and report that
+        strand. A row whose strand is not ``+``/``-`` is dropped, as
+        ``bedtools merge -s`` drops it. If False, every output strand is ``.``.
 
     Returns
     -------
@@ -652,6 +667,9 @@ def merge(
     if same_strand and "strand" in a.columns:
         df["strand"] = a["strand"].values
     df["_cluster"] = labels
+    if same_strand:
+        # Unstranded rows belong to no cluster: drop them (bedtools merge -s).
+        df = df[df["_cluster"] != -1]
 
     group_cols = ["_cluster"]
     agg = {"contig": "first", "start": "min", "stop": "max"}
