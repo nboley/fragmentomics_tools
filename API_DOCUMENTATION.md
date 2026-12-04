@@ -340,7 +340,7 @@ Five free functions over `RegionDataFrame`, backed by `bioframe`. Every two-fram
 - `nearest(a, b, *, k, ignore_overlaps, direction, same_strand)`
   - For each row in *a*, find the *k* nearest rows in *b*. Returns `a_pos`, `b_pos`, `distance` (`bedtools closest -d` convention).
 - `cluster(a, b, *, min_dist, same_strand)`
-  - Label connected components among overlapping intervals.
+  - Label connected components among overlapping intervals. Returns `Series[int]` aligned to *a*; nullable `Int64` when `same_strand=True`.
 - `merge(a, *, min_dist, same_strand)`
   - Merge overlapping (or within-distance) intervals.
 

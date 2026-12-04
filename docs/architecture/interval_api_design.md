@@ -299,7 +299,8 @@ overlap_indices(a, b, *, how="inner", pad=0,
 nearest(a, b, *, k=1, ignore_overlaps=False, direction=None,
         same_strand=False)        -> DataFrame[a_pos, b_pos, distance]
 
-cluster(a, b=None, *, min_dist=0, same_strand=False) -> Series[int]
+cluster(a, b=None, *, min_dist=0, same_strand=False)
+                                  -> Series[int]  # Int64 when same_strand=True
 merge(a,   *, min_dist=0, same_strand=False)          -> RegionDataFrame
 
 overlaps(a, b, *, pad=0, same_strand=False)           -> Series[bool]
@@ -565,8 +566,8 @@ answer.
 
 What the fixtures are still good for is the narrower and more useful question:
 **did something move that nobody intended to move?** Record movements in the
-deliberate-differences table under §"The real-data baseline" below as they are found, so the diff is visible rather than silently
-absorbed. That costs a line per movement and is the only thing standing between
+deliberate-differences table under §"The real-data baseline" below as they
+are found, so the diff is visible rather than silently absorbed. That costs a line per movement and is the only thing standing between
 "we changed the semantics deliberately" and "we changed them by accident".
 
 ### The real-data baseline
