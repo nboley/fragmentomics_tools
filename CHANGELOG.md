@@ -272,6 +272,15 @@ columns, not 6.**
   a bare `assert`, which `python -O` stripped (and then returned the array
   unchanged). (`3737d50`) [Verified by reading code]
 
+**B70. Three errors now raise their intended type.** [Verified]
+- `Region.five_prime_shift` and `three_prime_shift` on a strandless region
+  raise `TypeError`. They raised `AssertionError("Unreachable ...")`.
+- `Region.resize` past a contig end raises `OutOfBoundsError` with the
+  contig length for the region's `ref`. It raised `KeyError: 'chr1'`.
+- `FragmentArray.__add__` raises `ValueError` on a `max_frag_len` or shape
+  mismatch, with both values in the message. It raised `AssertionError`, and
+  the `max_frag_len` message printed its placeholders literally.
+
 ### Fixes that change results
 
 **B24. `Region.intersect` keeps `ref`.** It built its `Region` without

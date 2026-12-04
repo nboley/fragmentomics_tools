@@ -100,7 +100,7 @@ class Region(DataClassMixin):
         # Region(100, 200, '-').five_prime_shift(-50) == Region(100, 250, '-')
         # TODO -- add some doc tests
         """
-        if not self.strand_is_set:
+        if not self.strand_is_set():
             raise TypeError("Region must have strand set to resize the five prime end")
 
         if self.strand == "+":
@@ -122,7 +122,7 @@ class Region(DataClassMixin):
         # Region(100, 200, '-').three_prime_shift(-50) == Region(50, 200, '-')
         # TODO -- add some doc tests
         """
-        if not self.strand_is_set:
+        if not self.strand_is_set():
             raise TypeError("Region must have strand set to resize the three prime end")
 
         if self.strand == "+":
@@ -394,7 +394,7 @@ class Region(DataClassMixin):
                 raise OutOfBoundsError(
                     f"There is not enough flanking sequence to center this region "
                     f"(would result in a stop coordinate of '{new_stop}' but the "
-                    f"chrom length is '{CONTIG_LENGTHS[self.chrom]}')"
+                    f"chrom length is '{CONTIG_LENGTHS[self.ref][self.chrom]}')"
                 )
 
         rv = type(self)(

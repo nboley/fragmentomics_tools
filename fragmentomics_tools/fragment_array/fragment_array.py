@@ -445,9 +445,13 @@ class FragmentArray:
         If the region are not identical (but have the same length), the new FragmentArray's region will be a
         psuedo-region (chromosome value of "NA", and a start of 0)
         """
-        assert (
-            self.shape == other.shape
-        ), f"shape mismatch! {self.shape} != {other.shape}"
+        if self.max_frag_len != other.max_frag_len:
+            raise ValueError(
+                f"Max fragment length mismatch: "
+                f"{self.max_frag_len} != {other.max_frag_len}"
+            )
+        if self.shape != other.shape:
+            raise ValueError(f"shape mismatch! {self.shape} != {other.shape}")
         starts_0 = numpy.concatenate([self.starts_0, other.starts_0])
         stops_0 = numpy.concatenate([self.stops_0, other.stops_0])
         weights = numpy.concatenate([self.weights, other.weights])
@@ -467,9 +471,6 @@ class FragmentArray:
         else:
             gc = None
 
-        assert (
-            self.max_frag_len == other.max_frag_len
-        ), "Max fragment length mismatch: {self.max_frag_len} != {other.max_frag_len}"
         # Data has presumably been validated already for left/right, so skip the check for performance.
         return self._replace(
             starts_0=starts_0,
