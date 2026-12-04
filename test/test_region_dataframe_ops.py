@@ -1664,3 +1664,39 @@ class TestDiscoveryIsByProtocol:
         rdf["stale"] = [Stale() for _ in range(len(rdf))]
         with pytest.raises(TypeError, match="'stale'.*PositionalAnnotation"):
             rdf.truncate_regions(1, 1)
+
+
+class TestLiftOverRefusesPositionalAnnotations:
+    """Owner, 2026-12-01: lift_over refuses while ANY positional annotation
+    is attached, found by the same protocol discovery as geometry. Lifting
+    fragment arrays is 2.1+."""
+
+    def test_refuses_fragment_arrays(self):
+        srdf = mixed_srdf_with_arrays("hg19", "chr1", REF_OFFSET)
+        with pytest.raises(AnnotationCannotFollowError) as e:
+            srdf.lift_over("hg38")
+        assert e.value.column == "fragment_array"
+        assert e.value.method == "lift_over"
+        assert "re-attach" in str(e.value) and "hg19" in str(e.value)
+
+    def test_refuses_a_non_fragment_annotation(self):
+        rdf = mixed_rdf("hg19", "chr1", REF_OFFSET)
+        calls = []
+        rdf["track"] = [_Track(r, calls) for r in rdf.iter_regions()]
+        with pytest.raises(AnnotationCannotFollowError, match="'track'"):
+            rdf.lift_over("hg38")
+        assert calls == []
+
+    def test_refuses_even_an_annotation_that_can_widen(self):
+        rdf = mixed_rdf("hg19", "chr1", REF_OFFSET)
+        rdf["track"] = [_WideTrack(r, []) for r in rdf.iter_regions()]
+        with pytest.raises(AnnotationCannotFollowError):
+            rdf.lift_over("hg38")
+
+    def test_non_positional_object_column_does_not_block(self):
+        """A column named fragment_array that holds no annotation is not
+        discovered: the refusal keys on the protocol, not the name."""
+        srdf = mixed_srdf_with_arrays("hg19", "chr1", REF_OFFSET)
+        srdf["fragment_array"] = [np.zeros(3) for _ in range(len(srdf))]
+        out = srdf.lift_over("hg38")
+        assert out.ref == "hg38" and len(out) == len(srdf)

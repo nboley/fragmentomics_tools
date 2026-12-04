@@ -877,7 +877,22 @@ class RegionDataFrame(DataFrameBase):
                 Was (None, -1, -1, None); -1 is a legal-looking coordinate that
                 silently survives arithmetic, so pd.NA is used instead (I20).
         :return: lifted over RegionDataFrame of the same subclass as self
+
+        Refuses, with `AnnotationCannotFollowError`, while any positional
+        annotation (e.g. fragment arrays) is attached: its values were
+        built against the current reference and cannot move to another one.
+        Detach, lift, then re-attach against the new reference.
         """
+        from fragmentomics_tools.annotation import AnnotationCannotFollowError
+        from fragmentomics_tools.geometry import _positional_columns
+
+        columns = _positional_columns(self)
+        if columns:
+            raise AnnotationCannotFollowError(
+                columns[0][0], "lift_over",
+                f"positional annotations were built against {self.ref} and "
+                f"cannot be lifted to {new_ref}",
+            )
         liftoverer = RegionLiftOver(self.ref, new_ref)
 
         def _liftover(record):
@@ -1493,29 +1508,6 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         fas = self.load_fragment_arrays(*args, **kwargs)
         self["fragment_array"] = fas
         return self
-
-    def lift_over(self, *args, **kwargs):
-        """Refuse to lift over an SRDF that still has fragment arrays attached.
-
-        Unlike the resize overrides above, there is nothing to recompute here.
-        Those adjust coordinates within one assembly, so a fragment array can
-        follow by subsetting. Liftover changes the assembly, and the fragments
-        in an attached array were aligned to the OLD one -- they cannot be
-        transformed into the new coordinate frame at all.
-
-        Inherited unguarded, this silently produced new-assembly coordinates
-        carrying old-assembly fragments, with no error. Refusing converts that
-        into something the caller can see.
-        """
-        if self.has_fragment_array:
-            raise ValueError(
-                "lift_over is not supported on a SampleAndRegionDataFrame with "
-                "fragment arrays attached: the fragments were aligned to the "
-                "current reference and cannot be lifted to another one. "
-                "Hint: drop the fragment arrays, lift over the regions, and then "
-                "re-attach the fragment arrays against the new reference."
-            )
-        return super().lift_over(*args, **kwargs)
 
     def get_sample_count_bounds(self, num_sd):
         res = []
