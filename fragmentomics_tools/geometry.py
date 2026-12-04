@@ -575,6 +575,12 @@ def bin_regions_into_windows(
             "bin_regions_into_windows does not support a MultiIndex; "
             "reset_index() first"
         )
+    # The input index is carried through a temporary column named "index".
+    if "index" in rdf.columns:
+        raise ValueError(
+            "bin_regions_into_windows needs the column name 'index' free; "
+            "rename the 'index' column first"
+        )
     index_name = rdf.index.name
     rdf_copy = rdf.reset_index(names="index")
     all_windows = []

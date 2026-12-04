@@ -619,6 +619,15 @@ MIGRATION = "resize_regions(stride * (region_lengths // stride))"
 
 
 class TestBinRegionsIntoWindows:
+    def test_refuses_column_named_index(self):
+        rdf = RegionDataFrame(
+            pd.DataFrame({"contig": ["chr1"], "start": [0], "stop": [500],
+                          "index": [7]}),
+            ref="hg38",
+        )
+        with pytest.raises(ValueError, match="rename the 'index' column"):
+            rdf.bin_regions_into_windows(250)
+
     # The pre-fix implementation emitted L / S windows, an excess of exactly
     # W / S - 1, each overhanging the region by up to W - S.
     @pytest.mark.parametrize("window_size,stride", [
