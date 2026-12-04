@@ -410,7 +410,9 @@ class TestSequence:
             warnings.simplefilter("error")
             rdf.get_pfm(fasta, verbose=False)
 
-    @pytest.mark.parametrize("strand", [[None, None], [".", "."], ["+", None]])
+    @pytest.mark.parametrize(
+        "strand", [[None, None], [".", "."], ["+", None], ["+", np.nan]]
+    )
     def test_get_pfm_missing_strand_warns(self, fasta, strand):
         rdf = RegionDataFrame(
             pd.DataFrame({"contig": ["chr1", "chr1"], "start": [0, 4],
