@@ -279,10 +279,6 @@ class Region(DataClassMixin):
             data=self.data,
         )
 
-    def liftover(self, *args, **kwargs):
-        """Alias for convert_region."""
-        return self.convert_region(*args, **kwargs)
-
     @property
     def midpoint(self):
         """The genomic base at oriented 5'->3' index ``length // 2``.
@@ -789,21 +785,6 @@ class Region(DataClassMixin):
             return one_hot[::-1, ::-1].T
         else:
             return one_hot.T
-
-    def get_subregion_from_jitter_and_strand(
-        self, output_size: int, jitter: int, strand: Optional[str] = None
-    ):
-        new_resize_start = self.get_resize_start(
-            start=self.start,
-            current_size=self.length,
-            new_size=output_size,
-            strand=strand,
-        )
-        new_jittered_start = new_resize_start + jitter
-        new_stop = new_jittered_start + output_size
-        return type(self)(
-            self.chrom, new_jittered_start, new_stop, strand, self.ref, self.data
-        )
 
 
 def intervals_intersect(x_start, x_stop, y_start, y_stop):

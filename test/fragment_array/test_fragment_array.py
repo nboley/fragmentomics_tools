@@ -572,32 +572,6 @@ def test_data_validation():
         )
 
 
-@pytest.mark.parametrize(
-    "rfa",
-    [
-        RegionFragmentArray(
-            starts_0=[-3, -2, 0, 1, 2, 3, 4],
-            stops_0=[1, 2, 2, 3, 4, 5, 6],
-            region=Region("chr1", 0, 5, strand="+"),
-            max_frag_len=100,
-        ),
-        # With explicit weights
-        RegionFragmentArray(
-            starts_0=[-2, -3, 0, 1, 2, 3, 4],
-            stops_0=[2, 1, 2, 3, 4, 5, 6],
-            weights=[1.0, 0.9, 1.0, 0.1, 1.0, 1.5, 1.0],
-            region=Region("chr1", 0, 5),
-            max_frag_len=100,
-        ),
-    ],
-)
-def test_save_load_region_fragment_array(rfa: RegionFragmentArray, tmpdir):
-    pth = tmpdir.mkdir("test_save_load_region_fragment_array").join("test.rfa.h5")
-    rfa.save(pth)
-    lrfa = rfa.load(pth)
-    assert rfa == lrfa
-
-
 def test_from_fragments_h5(small_h5_path):
     region = Region("chr6", 99118615, 99121634).resize(2048)
     # `include_fragment_strand` is no longer a parameter — from_fragments_h5

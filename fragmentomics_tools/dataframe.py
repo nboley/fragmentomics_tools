@@ -1045,38 +1045,6 @@ class RegionDataFrame(DataFrameBase):
 
         return dfs
 
-    def iter_region_row(self):
-        """
-        iterates over dataframe rows with the region, each item yielded will be: (region, row)
-        """
-        # `ref=self.ref`: without it the Region defaulted to hg38, and every
-        # SRDF fragment-array subset past an hg38 contig end raised on hg19.
-        # Strand is still not passed; see the Ref-phase report.
-        for _, row in self.iterrows():
-            yield Region(row.contig, row.start, row.stop, ref=self.ref), row
-
-    def to_tsv(
-        self,
-        path_or_buf=None,
-        columns=None,
-    ):
-        """
-        Using this function to write regions dataframes to disk facilitates writing and also
-        prevents discrepancies and corrupt dataframes by enforcing certain keywords
-        :param path_or_buf: a file path or buffer
-        :param columns: list of column names
-        :return:
-        """
-
-        self.to_csv(
-            path_or_buf=path_or_buf,
-            sep="\t",
-            columns=columns,
-            header=True,
-            index=False,
-            index_label=None,
-        )
-
     def get_sequence(
         self,
         fasta_path,
@@ -1172,26 +1140,6 @@ class RegionDataFrame(DataFrameBase):
         sequences = numpy.swapaxes(sequences, 1, 2)
         from fragmentomics_tools.motif import Pfm
         return Pfm(freqs=sequences)
-
-    def split(self, num_sections):
-        num_each_section, extras = divmod(self.nrow, num_sections)
-        section_sizes = (
-            [0]
-            + extras * [num_each_section + 1]
-            + (num_sections - extras) * [num_each_section]
-        )
-        div_points = np.array(section_sizes, dtype=np.intp).cumsum()
-
-        sub_rdfs = []
-        for i in range(num_sections):
-            st = div_points[i]
-            end = div_points[i + 1]
-            sub_rdfs.append(self.iloc[st:end, :])
-
-        return sub_rdfs
-
-
-
 
 
 def _detach_h5_inplace(df):
@@ -1526,11 +1474,6 @@ class SampleDataFrame(DataFrameBase):
         """
         _close_h5_handles(self)
         return self
-
-    def dropna(self, *args, **kwargs):
-        return type(self)(self.df.dropna(*args, **kwargs))
-
-
 
 
 def str_concat_columns(input_df, agg_column_names):

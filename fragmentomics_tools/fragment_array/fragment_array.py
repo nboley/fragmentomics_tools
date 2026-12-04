@@ -2,10 +2,8 @@ import functools
 import logging
 from copy import deepcopy
 from functools import wraps
-from pathlib import Path
 from typing import ClassVar, List, Union
 
-import h5py
 import numpy
 import numpy as np
 import pandas
@@ -619,32 +617,6 @@ class FragmentArray:
         mask = numpy.random.rand(len(prbs)) < prbs
 
         return self.mask(mask)
-
-    def oversampled(self, n=None):
-        """
-        Takes fragments, returns all of them, plus some oversampled
-        :param n: total number of fragments to return
-        :return:
-        """
-        if n is None:
-            return self._replace(validate_data=False)
-
-        assert n >= self.n_frags
-        keep_idxs = numpy.concatenate(
-            (
-                numpy.arange(self.n_frags),
-                numpy.random.choice(self.n_frags, size=self.n_frags - n, replace=True),
-            )
-        )
-        return self.mask(keep_idxs, validate_data=False)
-
-    def sampled_to_frac(self, frac, random_state=None):
-        if frac >= 1.0:
-            return self.oversampled(n=int(round(frac * self.n_frags)))
-        else:
-            return self.downsampled(
-                n=int(round(frac * self.n_frags)), random_state=random_state
-            )
 
     def sample_with_replacement(self, n):
         return self.mask(np.random.choice(self.n_frags, n))
@@ -1489,40 +1461,6 @@ class RegionFragmentArray(FragmentArray):
             f"num_converted_cytosines={self.frag_str(self.num_converted_cytosines)}, "
             f"max_frag_len={self.max_frag_len})"
         )
-
-    def save(self, fname: Union[str, Path]) -> None:
-        assert str(fname).endswith(".rfa.h5"), "Save name needs to end in .rfa.h5"
-        with h5py.File(fname, "w") as f:
-            for k, val in self.init_kwargs.items():
-                if k == "region":
-                    r: Region = val
-                    r_str = str(r)
-                    # np.chararray was removed in numpy 2.0. Its default dtype
-                    # was 'S1', so this is the exact equivalent — verified to
-                    # produce a byte-identical .tobytes() for load() to decode.
-                    data = np.array(list(r_str), dtype="S1")
-                elif k == "max_frag_len":
-                    data = np.array(val, dtype=int)
-                else:
-                    data = val
-                if data is not None:
-                    f.create_dataset(k, data=data)
-
-    @classmethod
-    def load(cls, fname: Union[str, Path]) -> "RegionFragmentArray":
-        with h5py.File(fname, "r") as f:
-            init_kwargs = {}
-            for k in f.keys():
-                val = f[k][()]
-                if k == "region":
-                    print(val.tobytes().decode("utf-8"))
-                    data: Region = Region.from_region_str(val.tobytes().decode("utf-8"))
-                elif k == "max_frag_len":
-                    data = val
-                else:
-                    data = val
-                init_kwargs[k] = data
-        return cls(**init_kwargs)
 
     @property
     def midpoint_0(self) -> int:

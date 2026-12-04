@@ -156,20 +156,6 @@ def test_lift_over_no_id_column():
     assert (rdf.values == rdf_lift_over.values).all()
 
 
-def test_to_tsv():
-    """Round-trip through to_tsv preserves columns and shape."""
-    rdf = RegionDataFrame.from_regions(
-        [Region("chr1", 1000 + i * 500, 1500 + i * 500) for i in range(10)],
-        ref="hg19",
-    )
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        rdf.to_tsv(f"{tmp_dir}/tmp.tsv")
-        rdf_r = pd.read_csv(f"{tmp_dir}/tmp.tsv", sep="\t")
-
-    assert (rdf.columns == rdf_r.columns).all()
-    assert rdf.shape == rdf_r.shape
-
-
 def test_rdfs_equal():
     """Equality and inequality of RDFs from known regions."""
     regions_a = [Region("chr1", 1000 + i * 500, 1500 + i * 500) for i in range(5)]

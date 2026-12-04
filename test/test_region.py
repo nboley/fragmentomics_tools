@@ -322,7 +322,7 @@ def test_convert_region_fails_ref_mismatch():
 def test_convert_region_fails_chrom_length():
     lo = RegionLiftOver("hg19", "hg38")
     orig_r = Region("chr4", 44974182, 54978782, ref="hg19")
-    r = orig_r.liftover(lo)
+    r = orig_r.convert_region(lo)
     assert r is None
 
 
@@ -355,23 +355,3 @@ def test_get_one_hot_encoded_sequence():
             "computed sequence does not match the fetched sequence from UCSC Genome Browser"
             "http://genome.ucsc.edu/cgi-bin/das/hg38/dna?segment=chr11:106022536,106022585"
         )
-
-
-def test_get_subregion_from_jitter_and_strand():
-    contig = "chr1"
-    start = 100000
-    stop = 120000
-    center = (start + stop) // 2
-    region = Region(contig, start, stop, ref="hg38")
-
-    for output_size in [1000, 2000, 5000, 10000]:
-        for jitter in [1000, 100, 50, 0, -50, -100, -1000]:
-            for strand in [None, "+", "-"]:
-                assert region.get_subregion_from_jitter_and_strand(
-                    output_size, jitter, strand
-                ) == Region(
-                    contig,
-                    center + jitter - (output_size // 2),
-                    center + jitter + (output_size // 2),
-                    strand,
-                )
