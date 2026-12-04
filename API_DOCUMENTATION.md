@@ -426,7 +426,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `__radd__(self, other)`
 - `__repr__(self)`
 - `__str__(self)`
-- `_get_coverage_index(strands, fl_bands)`
+- `_get_coverage_index(strands, fl_bands, positions)`
   - Return a cached MultiIndex for the given strand/fl_band combination.
 - `_get_covered_base_array(self, positions_attr, weights_attr, return_sparse)`
 - `_ones_if_none(self, _x)`
@@ -441,7 +441,8 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `arr(self)`
 - `assign_weights(self, weights)`
   - Assign per-fragment weights with a length check.
-- `build_coverage_counts(self, fl_bands, split_strand, return_sparse)`
+- `build_coverage_counts(self, fl_bands, split_strand, return_sparse, positions)`
+  - Series named `coverage`, `MultiIndex` `(strand, fl_band, position)`: one per-base count array per fragment strand (`"+"`, `"-"`; `"."` when `split_strand=False`), half-open fl band and position (`"first"`, `"last"`, `"midpoint"`). `positions` builds only the named positions; default all three.
 - `dense_array(self)`
   - Returns a dense array who's axes are fragment_length/midpoint over the region
 - `downsampled(self, n, random_state)`
@@ -504,7 +505,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `subset(self, indices, validate_data)`
   - Return a subset of self for the fragmnets in indices.
 - `subset_by_fragment_strand(self, strand)`
-  - Return two fragment arrays each containing the fragments on either strand.
+  - Return one array holding only the fragments on `strand` ("+" or "-"). Raises `ValueError` if the array has no fragment strands.
 - `subset_fragment_lengths(self, min_frag_len, max_frag_len)`
 - `truncate(left_amt, right_amt)`
   - Make self smaller by left_amt and/or right_amt. Raises `ValueError` if either amount is negative.

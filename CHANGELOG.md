@@ -488,6 +488,16 @@ genes.**
   only through B46.
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
+**B48. `build_coverage_counts` takes `positions=`.** It selects which of
+`"first"`, `"last"` and `"midpoint"` arrays to build; the default builds all
+three, as before. An unknown name raises `ValueError`. The method now has a
+docstring for its return value: a Series with a `(strand, fl_band, position)`
+`MultiIndex`. Results with the default are unchanged.
+
+**B49. `subset_by_fragment_strand` documentation.** It returns one array, the
+fragments on the given strand. Its docstring and `API_DOCUMENTATION.md` said
+it returned two. Behaviour is unchanged.
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---

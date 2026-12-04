@@ -914,31 +914,65 @@ class FragmentArray:
 
         return coverage_array
 
-    # Cache for MultiIndex objects keyed by (split_strand, fl_bands_tuple)
+    # Cache for MultiIndex objects keyed by (strands, fl_bands, positions)
     _coverage_index_cache = {}
 
+    COVERAGE_POSITIONS = ("first", "last", "midpoint")
+
     @staticmethod
-    def _get_coverage_index(strands, fl_bands):
-        """Return a cached MultiIndex for the given strand/fl_band combination."""
-        cache_key = (tuple(strands), tuple(fl_bands))
+    def _get_coverage_index(strands, fl_bands, positions=COVERAGE_POSITIONS):
+        """Return a cached MultiIndex for the given strand/fl_band/position combination."""
+        cache_key = (tuple(strands), tuple(fl_bands), tuple(positions))
         idx = FragmentArray._coverage_index_cache.get(cache_key)
         if idx is None:
-            keys = []
-            for strand in strands:
-                for fl in fl_bands:
-                    keys.append((strand, fl, "first"))
-                    keys.append((strand, fl, "last"))
-                    keys.append((strand, fl, "midpoint"))
+            keys = [
+                (strand, fl, position)
+                for strand in strands
+                for fl in fl_bands
+                for position in positions
+            ]
             idx = pandas.MultiIndex.from_tuples(keys, names=['strand', 'fl_band', 'position'])
             FragmentArray._coverage_index_cache[cache_key] = idx
         return idx
 
-    def build_coverage_counts(self, fl_bands=None, split_strand=True, return_sparse=False):
+    def build_coverage_counts(
+        self, fl_bands=None, split_strand=True, return_sparse=False, positions=None
+    ):
+        """Per-base count arrays, one per (fragment strand, fl band, position).
+
+        Returns a ``pandas.Series`` named ``"coverage"`` with a 3-level
+        ``MultiIndex`` ``(strand, fl_band, position)``. Each value is a count
+        array of length ``self.length`` (a ``SparseIntVector`` when
+        ``return_sparse``).
+
+        - ``strand``: fragment strand, ``"+"`` then ``"-"``; ``"."`` (all
+          fragments) when ``split_strand=False``.
+        - ``fl_band``: each ``(lo, hi)`` of ``fl_bands``, half-open;
+          default one band ``(0, max_frag_len)``.
+        - ``position``: ``"first"`` (first covered base), ``"last"`` (last
+          covered base) or ``"midpoint"``, in that order. ``positions``
+          selects a subset (kept in that order); default all three. An
+          unknown name raises ``ValueError``.
+        """
         if fl_bands is None:
             fl_bands = [(0, self.max_frag_len)]
+        if positions is None:
+            positions = self.COVERAGE_POSITIONS
+        else:
+            unknown = set(positions) - set(self.COVERAGE_POSITIONS)
+            if unknown:
+                raise ValueError(
+                    f"Unknown positions {sorted(unknown)}; choose from {self.COVERAGE_POSITIONS}"
+                )
+            positions = tuple(p for p in self.COVERAGE_POSITIONS if p in positions)
+        builders = {
+            "first": "get_first_covered_base_array",
+            "last": "get_last_covered_base_array",
+            "midpoint": "get_midpoint_coverage_array",
+        }
 
         strands = ["+", "-"] if split_strand else ['.']
-        cached_index = self._get_coverage_index(strands, fl_bands)
+        cached_index = self._get_coverage_index(strands, fl_bands, positions)
 
         values = []
         for strand in strands:
@@ -948,9 +982,10 @@ class FragmentArray:
                 sub_rfa = self
             for fl in fl_bands:
                 sub_sub_rfa = sub_rfa.subset_fragment_lengths(*fl)
-                values.append(sub_sub_rfa.get_first_covered_base_array(return_sparse=return_sparse))
-                values.append(sub_sub_rfa.get_last_covered_base_array(return_sparse=return_sparse))
-                values.append(sub_sub_rfa.get_midpoint_coverage_array(return_sparse=return_sparse))
+                for position in positions:
+                    values.append(
+                        getattr(sub_sub_rfa, builders[position])(return_sparse=return_sparse)
+                    )
 
         return pandas.Series(values, index=cached_index, name="coverage")
 
@@ -1011,9 +1046,9 @@ class FragmentArray:
         return self._subset_or_mask(indices, validate_data=validate_data)
 
     def subset_by_fragment_strand(self, strand):
-        """Return two fragment arrays each containing the fragments on either strand.
+        """Return one array holding only the fragments on ``strand`` ("+" or "-").
 
-        if self.fragment_strands is None, then raise an error
+        Raises ``ValueError`` if ``self.fragment_strands`` is None.
         """
         if self.fragment_strands is None:
             raise ValueError(

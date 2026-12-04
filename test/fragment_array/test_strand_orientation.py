@@ -130,3 +130,26 @@ class TestCalcTssCovBiasStrand:
         assert out.loc[1.0] == pytest.approx(-1 / 3)
         assert out.loc[2.0] == pytest.approx(-1 / 3)
         assert out.drop([1.0, 2.0]).isna().all()
+
+
+class TestBuildCoverageCountsPositions:
+    def _fa(self):
+        return _rfa(0, [(10, 60, "+"), (20, 70, "-")], "+", length=100)
+
+    def test_default_builds_all_positions(self):
+        out = self._fa().build_coverage_counts()
+        assert list(out.index.names) == ["strand", "fl_band", "position"]
+        assert out.index.get_level_values("position").tolist() == [
+            "first", "last", "midpoint"] * 2
+
+    def test_positions_subset(self):
+        fa = self._fa()
+        full = fa.build_coverage_counts()
+        out = fa.build_coverage_counts(positions=["midpoint"])
+        assert out.index.get_level_values("position").tolist() == ["midpoint"] * 2
+        for key, arr in out.items():
+            np.testing.assert_array_equal(arr, full[key])
+
+    def test_unknown_position_raises(self):
+        with pytest.raises(ValueError, match="Unknown positions"):
+            self._fa().build_coverage_counts(positions=["mid"])
