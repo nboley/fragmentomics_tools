@@ -1531,31 +1531,3 @@ def str_concat_columns(input_df, agg_column_names):
 
     groupby_columns = list(set(input_df.columns) - set(agg_column_names))
     return input_df.groupby(groupby_columns).apply(apply_fn, include_groups=False).reset_index()
-
-
-def intersect_region_dataframes(region_dataframes, sort=False):
-    """Return regions from the first frame that overlap every subsequent frame.
-
-    :param region_dataframes: a list of RegionDataFrames
-    :param sort: pre-sort RegionDataFrames before intersecting
-    :return: A RegionDataFrame containing the surviving subset
-    """
-    from fragmentomics_tools.intervals import overlap_indices
-
-    if isinstance(region_dataframes, RegionDataFrame):
-        return region_dataframes
-    assert isinstance(region_dataframes, (list, tuple)) and all(
-        [isinstance(rdf, RegionDataFrame) for rdf in region_dataframes]
-    ), "Must pass list or tuple of RegionDataFrames"
-    if len(region_dataframes) == 0:
-        raise ValueError(
-            "intersect_region_dataframes requires at least one RegionDataFrame"
-        )
-    if sort:
-        region_dataframes = [rdf.sort() for rdf in region_dataframes]
-    result = region_dataframes[0]
-    for rdf in region_dataframes[1:]:
-        idx = overlap_indices(result, rdf, how="inner")
-        keep = sorted(set(idx["a_pos"].dropna().values.astype(int)))
-        result = result.iloc[keep]
-    return result

@@ -1,4 +1,4 @@
-"""Regression tests for S4–S9 dataframe findings.
+"""Regression tests for S4–S7 and S9 dataframe findings.
 
 Each test must fail against the unfixed code and pass against the fixed code.
 """
@@ -11,7 +11,6 @@ from fragmentomics_tools.dataframe import (
     RegionDataFrame,
     SampleDataFrame,
     SampleAndRegionDataFrame,
-    intersect_region_dataframes,
     str_concat_columns,
 )
 
@@ -113,23 +112,6 @@ class TestS7HoistedAssertion:
         row_a = result[result["group"] == "a"]
         assert row_a["n"].iloc[0] == 2
         assert row_a["val"].iloc[0] == "x,y"
-
-
-# ── S8: intersect_region_dataframes on empty list ────────────────────
-
-class TestS8EmptyList:
-    def test_empty_list_raises_descriptive_error(self):
-        """The old code raised IndexError; now it must raise ValueError."""
-        with pytest.raises(ValueError, match="at least one"):
-            intersect_region_dataframes([])
-
-    def test_single_element_list_works(self):
-        rdf = RegionDataFrame(
-            pd.DataFrame({"contig": ["chr1"], "start": [100], "stop": [200]}),
-            ref="hg38",
-        )
-        result = intersect_region_dataframes([rdf])
-        assert len(result) == 1
 
 
 # ── S9: close_handles closes HDF5 handles ────────────────────────────
