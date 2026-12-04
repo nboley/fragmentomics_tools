@@ -34,4 +34,5 @@ Delete each one when it is applied or rejected.
   (grade B-), with its probe scripts. Run a probe with `PYTHONPATH` set to the
   repo root.
 - `reviews/` — implementation-review reports for the release branches:
-  4a-ii round 1 (B+), intervals fix A (A-).
+  4a-ii round 1 (B+), intervals fix A (A-), test-audit fixes M1/M2/M5 (B+;
+  its F1-F4 fixed in the next commit).

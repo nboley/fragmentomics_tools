@@ -469,10 +469,8 @@ class TestFromBedsMergedCornerCases:
     """
 
     def test_single_bed(self):
-        """A single-file path merges too (CHANGELOG B11): overlapping rows
-        collapse into one, with only contig/start/stop/strand and
-        strand="." -- it no longer delegates to from_bed, which would keep
-        both rows along with their name/score/strand columns."""
+        """A single path merges (CHANGELOG B11): overlapping rows collapse
+        to one row with columns contig/start/stop/strand and strand "."."""
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "one.bed")
             with open(path, "w") as fh:

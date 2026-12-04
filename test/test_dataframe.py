@@ -20,14 +20,9 @@ Deleted (15 tests): 10 were dead code that never ran -- they depended on an
     by owner decision rather than kept as permanent skips.  See git log for
     per-test justification.
 
-Library defect found during triage (reported, now fixed):
-    ``intersect_with_rdf`` did not return geometric intersections — it returned
-    whole A intervals joined on overlap.  It was renamed to ``join_on_overlap``
-    to reflect its actual behaviour, then removed for 2.0.0 (CHANGELOG B17):
-    ``intersect_region_dataframes`` no longer joins at all.  It now returns
-    the rows of the first frame that overlap every later frame, once each,
-    with the first frame's columns only.  test_intersect_region_dataframe
-    below asserts the current subset behaviour.
+``intersect_region_dataframes`` returns the rows of the first frame that
+overlap every later frame, once each, with the first frame's columns only
+(CHANGELOG B17). test_intersect_region_dataframe pins this.
 """
 import tempfile
 
@@ -109,6 +104,7 @@ def test_intersect_region_dataframe():
             Region("chr1", 2000, 2100),  # R1: overlaps B0 only
             Region("chr1", 5000, 6000),  # R2: overlaps BOTH B2 and B3
             Region("chr1", 9000, 9100),  # R3: overlaps nothing in B
+            Region("chr1", 2100, 2200),  # R4: book-ended at B0's stop -> no overlap
         ],
         ref="hg19",
     )
@@ -122,9 +118,8 @@ def test_intersect_region_dataframe():
         ref="hg19",
     )
 
-    # Two-frame subset: R3 is dropped (no overlap); R2 appears ONCE even
-    # though it overlaps two B rows. The old join (B17) would instead give
-    # 4 rows (one per A/B overlap pair) with B's columns suffixed.
+    # Two-frame subset: R3 and R4 are dropped (no overlap); R2 appears ONCE
+    # even though it overlaps two B rows.
     two_frame = intersect_region_dataframes([rdf_1, rdf_2])
     assert isinstance(two_frame, RegionDataFrame)
     assert list(two_frame.columns) == list(rdf_1.columns)
