@@ -71,9 +71,6 @@ class Region(DataClassMixin):
     def flip_strand(self):
         return self.replace(strand=flip_strand(self.strand))
 
-    def shift(self, offset: int = 0):
-        return self.replace(start=self.start + offset, stop=self.stop + offset)
-
     def left_shift(self, offset: int = 0):
         return self.replace(start=self.start + offset)
 

@@ -20,7 +20,6 @@ from ..region import Region
 from .fragment_matrix import RegionFragmentMatrix, FragmentMatrix
 
 
-import numpy
 
 @numba.njit
 def _todense(coords, values, length):

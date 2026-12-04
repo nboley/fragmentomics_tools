@@ -25,7 +25,6 @@ from concurrent.futures import ProcessPoolExecutor
 
 
 import pysam
-import logging
 
 from fragments_h5 import FragmentsH5
 
