@@ -121,20 +121,43 @@ def test_lift_over_no_id_column():
     )
     rdf_lift_over = rdf.lift_over("hg38", transfer_columns=True)
     assert (rdf.values == rdf_lift_over.values).all()
+    assert rdf_lift_over.ref == "hg38"
 
 
 def test_to_tsv():
-    """Round-trip through to_tsv preserves columns and shape."""
+    """Round-trip through to_tsv preserves the values, not just the shape."""
     rdf = RegionDataFrame.from_regions(
-        [Region("chr1", 1000 + i * 500, 1500 + i * 500) for i in range(10)],
+        [Region("chr1", 1000 + i * 500, 1500 + i * 500, strand=s)
+         for i, s in enumerate(["+", "-"] * 5)],
         ref="hg19",
     )
     with tempfile.TemporaryDirectory() as tmp_dir:
         rdf.to_tsv(f"{tmp_dir}/tmp.tsv")
         rdf_r = pd.read_csv(f"{tmp_dir}/tmp.tsv", sep="\t")
 
-    assert (rdf.columns == rdf_r.columns).all()
-    assert rdf.shape == rdf_r.shape
+    expected = pd.DataFrame({
+        "contig": ["chr1"] * 10,
+        "start": [1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500],
+        "stop": [1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000],
+        "strand": ["+", "-"] * 5,
+    })
+    pd.testing.assert_frame_equal(rdf_r, expected)
+
+
+def test_rdfs_equal_rdf():
+    """equals_rdf compares regions in order; a different ref is not equal.
+
+    Cross-ref answer (audit L6): False. A Region's equality includes its
+    ref, and the same coordinates name different bases on hg19 and hg38.
+    """
+    regions = [Region("chr1", 1000, 1500, strand="+"), Region("chr1", 2000, 2500)]
+    a = RegionDataFrame.from_regions(regions, ref="hg19")
+    assert a.equals_rdf(RegionDataFrame.from_regions(regions, ref="hg19"))
+    assert not a.equals_rdf(RegionDataFrame.from_regions(regions[::-1], ref="hg19"))
+    assert not a.equals_rdf(RegionDataFrame.from_regions(regions[:1], ref="hg19"))
+    assert not a.equals_rdf(RegionDataFrame.from_regions(
+        [Region("chr1", 1000, 1500, strand="-"), Region("chr1", 2000, 2500)], ref="hg19"))
+    assert not a.equals_rdf(RegionDataFrame.from_regions(regions, ref="hg38"))
 
 
 def test_rdfs_equal():
