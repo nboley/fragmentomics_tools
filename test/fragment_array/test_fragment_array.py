@@ -157,15 +157,15 @@ def test_sum(frag_arr):
         length=frag_arr.length,
         max_frag_len=frag_arr.max_frag_len,
     )
-    summed = sum([frag_arr, frag_arr]).sorted_copy()
-    merged = merge_fragment_arrays([frag_arr, frag_arr]).sorted_copy()
+    summed = sum([frag_arr, frag_arr])
+    merged = merge_fragment_arrays([frag_arr, frag_arr])
     summed_downcast = sum(
         [frag_arr, additive_identity_downcast, frag_arr]
-    ).sorted_copy()
+    )
     merged_downcast = merge_fragment_arrays(
         [frag_arr, additive_identity_downcast, frag_arr]
-    ).sorted_copy()
-    added = (frag_arr + frag_arr).sorted_copy()
+    )
+    added = frag_arr + frag_arr
     assert summed == added
     assert merged == summed
     assert type(added) == type(summed)
@@ -237,6 +237,10 @@ def test_reverse_complement(input_fa: FragmentArray, expected_fa: FragmentArray)
     assert input_fa != expected_fa
     assert type(rc_input_fa) == type(expected_fa)
     assert rc_input_fa == expected_fa
+    # reverse_strand reverses the fragment order too, so the order is exact.
+    numpy.testing.assert_array_equal(rc_input_fa.starts_0, expected_fa.starts_0)
+    numpy.testing.assert_array_equal(rc_input_fa.stops_0, expected_fa.stops_0)
+    numpy.testing.assert_array_equal(rc_input_fa.weights, expected_fa.weights)
 
 
 @pytest.mark.parametrize(
