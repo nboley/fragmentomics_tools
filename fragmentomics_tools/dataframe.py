@@ -1048,6 +1048,7 @@ class RegionDataFrame(DataFrameBase):
     def get_sequence(
         self,
         fasta_path,
+        *,
         one_hot=False,
         reverse_complement_sequence_if_minus_strand=False,
         left_pad=0,
@@ -1101,17 +1102,18 @@ class RegionDataFrame(DataFrameBase):
         name = "one_hot_encoded_sequence" if one_hot else "sequence"
         return pd.Series(seqs, index=self.index, name=name)
 
-    def attach_sequence(self, *args, one_hot=False, rebuild=False, **kwargs):
+    def attach_sequence(self, fasta_path, *, one_hot=False, rebuild=False, **kwargs):
         name = "one_hot_encoded_sequence" if one_hot else "sequence"
         if name in self.columns and not rebuild:
             return self
         return self.drop(columns=name, errors="ignore").join(
-            self.get_sequence(*args, one_hot=one_hot, **kwargs)
+            self.get_sequence(fasta_path, one_hot=one_hot, **kwargs)
         )
 
     def get_pfm(
         self,
         fasta_path,
+        *,
         reverse_complement_sequence_if_minus_strand=True,
         verbose=True,
     ):

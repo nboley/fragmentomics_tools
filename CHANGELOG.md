@@ -362,6 +362,9 @@ branch there.
 - `reverse_complement_sequence_if_minus_strand=True` without `one_hot=True`
   still raises `NotImplementedError`.
 - `Region.get_one_hot_encoded_sequence` is unchanged.
+- Every argument after `fasta_path` on `get_sequence`, `attach_sequence` and
+  `get_pfm` is now keyword-only, so a positional `one_hot`/padding/strand
+  argument raises `TypeError` instead of landing on the wrong parameter.
 - [Verified: `TestSequence` in `test/test_dataframe.py`]
 
 **B32. `RegionDataFrame.get_pfm` takes `fasta_path`; `get_pwm` removed.**
