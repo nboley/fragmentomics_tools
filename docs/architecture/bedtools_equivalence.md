@@ -122,6 +122,10 @@ Verified: **8,808** pairs at `-w 10` / `pad=10` (both sides identical).
 Also verified boundary: `-w 0` = 8,804 (same as strict intersect), `-w 1` =
 8,804 + book-ended pairs.
 
+`pad=P, same_strand=True` follows the `-s` rule used everywhere else in this
+module: a `"."` row matches nothing. `bedtools window -sm` differs here — it
+matches `"."` to `"."` — so the two agree only on rows with strand `+`/`-`.
+
 ### `bedtools merge -d` — merge overlapping/nearby intervals
 
 ```bash
