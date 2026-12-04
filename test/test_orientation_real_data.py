@@ -209,6 +209,51 @@ def _rfa_field_names():
     return _load_capture_module().rfa_field_names()
 
 
+@pytest.mark.requires_real_data
+class TestOrientationCrossProcessDeterminism:
+    """Orientation digests must be stable across processes.
+
+    Same pattern as the interval cross-process test: two subprocesses,
+    no PYTHONHASHSEED pinning, compare outputs.
+    """
+
+    def test_two_subprocesses_agree(self, request):
+        _require_real_data(request)
+
+        import subprocess
+        import sys
+
+        script = (
+            "import sys; sys.path.insert(0, %r)\n"
+            "import importlib.util\n"
+            "spec = importlib.util.spec_from_file_location('c', %r)\n"
+            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+            "print(m.capture()[['op','dataset','n','sha256_16']].to_csv(index=False))\n"
+        ) % (str(REPO), str(CAPTURE))
+
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(REPO)
+        env.pop("PYTHONHASHSEED", None)
+
+        outs = []
+        for _ in range(2):
+            r = subprocess.run(
+                [sys.executable, "-c", script],
+                capture_output=True,
+                text=True,
+                env=env,
+                timeout=900,
+            )
+            assert r.returncode == 0, f"subprocess failed:\n{r.stderr[-2000:]}"
+            outs.append(r.stdout)
+
+        assert outs[0] == outs[1], (
+            "Orientation digests differ between two processes on identical input. "
+            "Something iterates a set or dict ordered by hash randomisation. "
+            "Check that fragment arrays are sorted deterministically."
+        )
+
+
 # ── Frozen SRDF differential reference (Phase 4a-i, F3) ──────────────────
 #
 # srdf_differential_manifest.tsv was captured from the SRDF override path
