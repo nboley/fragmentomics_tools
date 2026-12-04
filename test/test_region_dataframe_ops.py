@@ -1746,6 +1746,14 @@ class TestDiscoveryReadsEveryValue:
         with pytest.raises(AnnotationCannotFollowError):
             srdf.resize_regions(_widen_row_3(MIXED_LENGTHS))
 
+    def test_int_in_row_0_still_refuses_widening(self):
+        # [0, array, ...] infers as "mixed-integer", which must not count as
+        # a scalar column.
+        srdf = mixed_srdf_with_arrays()
+        srdf["fragment_array"] = [0] + list(srdf["fragment_array"])[1:]
+        with pytest.raises(AnnotationCannotFollowError):
+            srdf.resize_regions(_widen_row_3(MIXED_LENGTHS))
+
     def test_mixed_widenable_and_narrow_types_refuse(self):
         rdf, calls = _rdf_with_track(_WideTrack)
         rdf["track"] = [_Track(t.region, calls) if i == 5 else t

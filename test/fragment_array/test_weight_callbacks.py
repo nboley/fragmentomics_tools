@@ -411,7 +411,9 @@ class TestSetFragmentArrayWeights:
             "else:\n"
             "    print('NO RAISE')\n"
         )
-        out = subprocess.run([sys.executable, "-O", "-c", code],
+        repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        env = dict(os.environ, PYTHONPATH=repo)
+        out = subprocess.run([sys.executable, "-O", "-c", code], cwd=repo, env=env,
                              capture_output=True, text=True, timeout=120)
         assert out.stdout.startswith("RAISED"), out.stdout + out.stderr
         assert "attach_fragment_arrays(" in out.stdout

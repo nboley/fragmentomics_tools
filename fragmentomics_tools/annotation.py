@@ -44,6 +44,10 @@ class PositionalAnnotation(Protocol):
     `can_widen` is a bool or that `on_resize` has the right signature.
     Because the protocol has a non-method member, `issubclass` raises
     `TypeError`; test instances, not classes.
+
+    Do not subclass `str`, `bytes`, a number or a date/time type: geometry
+    skips columns whose values all infer as one scalar kind, so such an
+    annotation would not be found.
     """
 
     can_widen: ClassVar[bool] = False
@@ -80,4 +84,6 @@ class AnnotationCannotFollowError(ValueError):
         # Pickle rebuilds from the constructor arguments. The default calls
         # cls(message), which raises TypeError, so a refusal raised in a
         # worker became BrokenProcessPool (or a hang in multiprocessing.Pool).
-        return (type(self), (self.column, self.method, self.detail))
+        # The state dict carries anything else set on the instance, such as
+        # notes added with add_note().
+        return (type(self), (self.column, self.method, self.detail), self.__dict__)
