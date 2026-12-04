@@ -27,6 +27,9 @@ Library defect found during triage (reported, now fixed):
     AttributeError.  test_intersect_region_dataframe below asserts current
     behaviour via the new name.
 """
+import shutil
+import subprocess
+import sys
 import tempfile
 
 import pandas as pd
@@ -276,15 +279,42 @@ def _make_stranded_srdf():
     return srdf
 
 
+BED6_COLUMNS = ["contig", "start", "stop", "name", "score", "strand"]
+
+
 class TestBedDf:
-    """bed_df writes contig, start, stop and each row's own strand (B18);
-    SRDF drops sample_id and frag_h5. Fixtures are stranded so a strand
-    column that is always "." cannot pass."""
+    """bed_df writes BED6: contig, start, stop, name, score, strand (B18).
+    name/score default to "." and 0; SRDF drops sample_id and frag_h5.
+    Fixtures are stranded so a strand column that is always "." cannot pass."""
 
     def test_rdf_bed_df_columns(self):
         bed = _make_stranded_rdf().bed_df
-        assert list(bed.columns) == ["contig", "start", "stop", "strand"]
+        assert list(bed.columns) == BED6_COLUMNS
+        assert list(bed["name"]) == [".", ".", "."]
+        assert list(bed["score"]) == [0, 0, 0]
         assert list(bed["strand"]) == ["-", "+", "."]
+
+    def test_rdf_bed_df_own_name_and_score(self):
+        rdf = _make_stranded_rdf()
+        rdf["name"] = ["a", "b", "c"]
+        rdf["score"] = [10, 20, 30]
+        rdf["extra"] = [1, 2, 3]
+        bed = rdf.bed_df
+        assert list(bed.columns) == BED6_COLUMNS
+        assert list(bed["name"]) == ["a", "b", "c"]
+        assert list(bed["score"]) == [10, 20, 30]
+        assert list(bed["strand"]) == ["-", "+", "."]
+
+    def test_srdf_bed_df_own_name_and_score(self):
+        srdf = _make_stranded_srdf()
+        srdf["name"] = ["p", "q"]
+        srdf["score"] = [5, 6]
+        bed = srdf.bed_df
+        assert list(bed.columns) == BED6_COLUMNS
+        assert bed.values.tolist() == [
+            ["chr1", 100, 200, "p", 5, "-"],
+            ["chr2", 300, 400, "q", 6, "+"],
+        ]
 
     def test_rdf_bed_df_values(self):
         rdf = _make_rdf()
@@ -294,17 +324,60 @@ class TestBedDf:
 
     def test_srdf_bed_df_columns(self):
         bed = _make_stranded_srdf().bed_df
-        assert list(bed.columns) == ["contig", "start", "stop", "strand"]
-        assert list(bed["strand"]) == ["-", "+"]
-        assert "sample_id" not in bed.columns
-        assert "frag_h5" not in bed.columns
+        assert list(bed.columns) == BED6_COLUMNS
+        assert bed.values.tolist() == [
+            ["chr1", 100, 200, ".", 0, "-"],
+            ["chr2", 300, 400, ".", 0, "+"],
+        ]
 
-    def test_srdf_save_as_bed_roundtrip(self):
+    def test_srdf_save_as_bed_text(self):
         srdf = _make_stranded_srdf()
         with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
             srdf.save_as_bed(f.name)
             text = Path(f.name).read_text()
-        assert text == "chr1\t100\t200\t-\nchr2\t300\t400\t+\n"
+        assert text == "chr1\t100\t200\t.\t0\t-\nchr2\t300\t400\t.\t0\t+\n"
+
+    def test_rdf_save_as_bed_from_bed_roundtrip(self, tmp_path):
+        rdf = _make_stranded_rdf()
+        path = str(tmp_path / "out.bed")
+        rdf.save_as_bed(path)
+        back = RegionDataFrame.from_bed(path, ref="hg19")
+        assert list(back["contig"]) == ["chr1", "chr1", "chr2"]
+        assert list(back["start"]) == [100, 300, 500]
+        assert list(back["stop"]) == [200, 400, 600]
+        assert list(back["strand"]) == ["-", "+", "."]
+
+    def test_srdf_save_as_bed_from_bed_roundtrip_name_score(self, tmp_path):
+        srdf = _make_stranded_srdf()
+        srdf["name"] = ["p", "q"]
+        srdf["score"] = [5, 6]
+        path = str(tmp_path / "out.bed")
+        srdf.save_as_bed(path)
+        back = RegionDataFrame.from_bed(path, ref="hg19")
+        assert list(back["contig"]) == ["chr1", "chr2"]
+        assert list(back["start"]) == [100, 300]
+        assert list(back["stop"]) == [200, 400]
+        assert list(back["name"]) == ["p", "q"]
+        assert list(back["score"]) == [5, 6]
+        assert list(back["strand"]) == ["-", "+"]
+
+    def test_bedtools_reads_strand(self, tmp_path):
+        bedtools = shutil.which("bedtools") or str(
+            Path(sys.executable).parent / "bedtools")
+        if not Path(bedtools).exists():
+            pytest.skip("bedtools binary not available")
+        rdf = _make_stranded_rdf()
+        a = tmp_path / "a.bed"
+        rdf.save_as_bed(str(a))
+        b = tmp_path / "b.bed"
+        # One minus-strand query covering both chr1 regions.
+        b.write_text("chr1\t0\t1000\tq\t0\t-\n")
+        out = subprocess.run(
+            [bedtools, "intersect", "-s", "-u", "-a", str(a), "-b", str(b)],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        # -s keeps only the same-strand hit: the "-" region, not the "+" one.
+        assert out == "chr1\t100\t200\t.\t0\t-\n"
 
     def test_rdf_bed_df_no_strand_column_is_dot(self):
         rdf = RegionDataFrame(
@@ -320,7 +393,11 @@ class TestBedDf:
         with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
             rdf.save_as_bed(f.name)
             text = Path(f.name).read_text()
-        assert text == "chr1\t100\t200\t.\nchr1\t300\t400\t.\nchr2\t500\t600\t.\n"
+        assert text == (
+            "chr1\t100\t200\t.\t0\t.\n"
+            "chr1\t300\t400\t.\t0\t.\n"
+            "chr2\t500\t600\t.\t0\t.\n"
+        )
 
     def test_rdf_bed_df_nan_strand_is_dot(self):
         rdf = RegionDataFrame(

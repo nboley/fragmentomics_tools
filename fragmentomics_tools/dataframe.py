@@ -940,12 +940,21 @@ class RegionDataFrame(DataFrameBase):
 
     @property
     def bed_df(self):
-        # Each row keeps its own strand (CHANGELOG B18). A missing strand
-        # (from_regions stores None for a strandless Region) is written as
-        # BED's ".", not as an empty field.
-        bed = self.copy(deep=True)[self._critical_bed_columns + ["strand"]]
-        bed["strand"] = bed["strand"].where(bed["strand"].notna(), ".")
-        return bed
+        # BED6: contig, start, stop, name, score, strand. Strand is column 6,
+        # so every BED reader sees it; in a 4-column file it reads as `name`.
+        # Absent name/score columns are filled with BED's "." and 0. A
+        # missing strand (from_regions stores None for a strandless Region)
+        # is written as ".", not as an empty field.
+        bed = self.copy(deep=True)[self._critical_bed_columns]
+        # Assign positionally: an index with repeated labels (e.g. from
+        # bin_regions_into_windows) must not realign the columns.
+        bed["name"] = self["name"].to_numpy() if "name" in self.columns else "."
+        bed["score"] = self["score"].to_numpy() if "score" in self.columns else 0
+        strand = self["strand"]
+        bed["strand"] = strand.where(strand.notna(), ".").to_numpy()
+        # The column subset above re-adds `strand` at position 4 on
+        # construction, so fix the BED6 order last.
+        return bed[self._critical_bed_columns + ["name", "score", "strand"]]
 
     def save_as_bed(self, path):
         self.bed_df.to_csv(path, index=False, sep="\t", header=False)
