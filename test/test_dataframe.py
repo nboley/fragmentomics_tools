@@ -147,8 +147,8 @@ def test_to_tsv():
 def test_rdfs_equal_rdf():
     """equals_rdf compares regions in order; a different ref is not equal.
 
-    Cross-ref answer (audit L6): False. A Region's equality includes its
-    ref, and the same coordinates name different bases on hg19 and hg38.
+    Cross-ref answer: False. A Region's equality includes its ref, and
+    the same coordinates name different bases on hg19 and hg38.
     """
     regions = [Region("chr1", 1000, 1500, strand="+"), Region("chr1", 2000, 2500)]
     a = RegionDataFrame.from_regions(regions, ref="hg19")
@@ -279,7 +279,7 @@ def _make_stranded_srdf():
 class TestBedDf:
     """bed_df writes contig, start, stop and each row's own strand (B18);
     SRDF drops sample_id and frag_h5. Fixtures are stranded so a strand
-    column that is always "." cannot pass (audit H3)."""
+    column that is always "." cannot pass."""
 
     def test_rdf_bed_df_columns(self):
         bed = _make_stranded_rdf().bed_df
@@ -305,3 +305,32 @@ class TestBedDf:
             srdf.save_as_bed(f.name)
             text = Path(f.name).read_text()
         assert text == "chr1\t100\t200\t-\nchr2\t300\t400\t+\n"
+
+    def test_rdf_bed_df_no_strand_column_is_dot(self):
+        rdf = RegionDataFrame(
+            pd.DataFrame({
+                "contig": ["chr1", "chr1", "chr2"],
+                "start": [100, 300, 500],
+                "stop": [200, 400, 600],
+            }),
+            ref="hg19",
+        )
+        bed = rdf.bed_df
+        assert list(bed["strand"]) == [".", ".", "."]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
+            rdf.save_as_bed(f.name)
+            text = Path(f.name).read_text()
+        assert text == "chr1\t100\t200\t.\nchr1\t300\t400\t.\nchr2\t500\t600\t.\n"
+
+    def test_rdf_bed_df_nan_strand_is_dot(self):
+        rdf = RegionDataFrame(
+            pd.DataFrame({
+                "contig": ["chr1", "chr1", "chr2"],
+                "start": [100, 300, 500],
+                "stop": [200, 400, 600],
+                "strand": ["-", float("nan"), pd.NA],
+            }),
+            ref="hg19",
+        )
+        bed = rdf.bed_df
+        assert list(bed["strand"]) == ["-", ".", "."]
