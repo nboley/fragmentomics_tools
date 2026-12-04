@@ -233,7 +233,7 @@ def main():
         for s in sample_names:
             rfa = RegionFragmentArray.from_fragments_h5(
                 fh[s], region, min_mapq=MIN_MAPQ, max_frag_len=MAX_FRAG_LEN,
-            ).drop_duplicate_fragments()
+            ).drop_duplicate_fragments(include_strand=False)
             raw[s] = rfa
             rawM[s] = counts_matrix(rfa, tile)
             o = orient_slice(rawM[s], strand, center_local, half, perm)

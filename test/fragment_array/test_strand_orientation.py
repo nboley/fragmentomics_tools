@@ -91,6 +91,30 @@ class TestDropDuplicateFragmentsStrand:
     def test_same_strand_collapses(self):
         assert self._fa(["+", "+"]).drop_duplicate_fragments().n_fragments == 1
 
+    def test_include_strand_true_is_default(self):
+        fa = self._fa(["+", "-"])
+        explicit = fa.drop_duplicate_fragments(include_strand=True)
+        assert explicit.n_fragments == fa.drop_duplicate_fragments().n_fragments == 2
+
+    @pytest.mark.parametrize("strands", [["+", "-"], ["+", "+"], ["-", "-"]])
+    def test_strand_blind_key_collapses(self, strands):
+        out = self._fa(strands).drop_duplicate_fragments(include_strand=False)
+        assert out.n_fragments == 1
+        assert (out.starts_0[0], out.stops_0[0]) == (10, 60)
+
+    def test_strand_blind_key_keeps_distinct_coordinates(self):
+        fa = FragmentArray(
+            np.array([10, 10, 11, 10], dtype=np.int32),
+            np.array([60, 60, 60, 61], dtype=np.int32),
+            fragment_strands=np.array(["+", "-", "-", "+"]),
+            max_frag_len=511,
+            length=100,
+        )
+        out = fa.drop_duplicate_fragments(include_strand=False)
+        assert sorted(zip(out.starts_0.tolist(), out.stops_0.tolist())) == [
+            (10, 60), (10, 61), (11, 60)]
+        assert fa.drop_duplicate_fragments().n_fragments == 4
+
 
 class TestCalcTssCovBiasStrand:
     @pytest.mark.parametrize("oriented", [False, True], ids=["genomic", "oriented"])

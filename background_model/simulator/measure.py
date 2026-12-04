@@ -599,7 +599,7 @@ def filter_fragments(fa, *, l_min: int = L_MIN, l_max: int = L_MAX):
     NEGATIVE start and belongs to that tile, not this one.  Tiles are
     contiguous, so each fragment is admitted exactly once across the set.
     """
-    fa = fa.drop_duplicate_fragments().subset_fragment_lengths(l_min, l_max + 1)
+    fa = fa.drop_duplicate_fragments(include_strand=False).subset_fragment_lengths(l_min, l_max + 1)
     return fa.mask((fa.starts_0 >= 0) & (fa.starts_0 < fa.length),
                    validate_data=False)
 

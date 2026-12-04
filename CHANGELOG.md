@@ -459,17 +459,24 @@ removed.**
 - To keep genomic order, pass `make_data_direction_match_strand=False`.
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
-**B46. `drop_duplicate_fragments` keeps opposite-strand duplicates.**
-- The key is now (start, stop, fragment strand) when the array has fragment
-  strands; before it was (start, stop). Two fragments with the same
-  coordinates on opposite strands both survive. Same-strand duplicates still
-  collapse to one. Arrays without fragment strands are unchanged.
-- Counts go up wherever both strands of one molecule were sequenced. This
-  reaches every deduplicating caller: `background_model.band_model.preprocess`
-  (with `dedup=True`), `background_model.simulator.measure`,
-  `scripts/ctcf/ctcf_pileup_run.py`, `analysis.strand_bias` and the
-  `bias_correction` package.
-  [Verified: `test/fragment_array/test_strand_orientation.py`]
+**B46. `drop_duplicate_fragments(include_strand=True)` keeps opposite-strand
+duplicates.**
+- With the default `include_strand=True`, the key is (start, stop, fragment
+  strand) when the array has fragment strands; before it was (start, stop).
+  Two fragments with the same coordinates on opposite strands both survive.
+  Same-strand duplicates still collapse to one. Arrays without fragment
+  strands are unchanged.
+- `include_strand=False` keys on (start, stop), the previous behaviour.
+- `background_model.band_model.preprocess` (with `dedup=True`),
+  `background_model.simulator.measure` and `scripts/ctcf/ctcf_pileup_run.py`
+  pass `include_strand=False`, so background-model results do not change.
+  `scripts/band_model/count_region_fragments.py` works on raw coordinate
+  arrays and keeps its own (start, stop) key.
+- Callers on the default now count both strands of one molecule:
+  `analysis.strand_bias`, the `bias_correction` package and
+  `public_data_resources.features`.
+  [Verified: `test/fragment_array/test_strand_orientation.py`,
+  `tests/test_simulator_measure.py`]
 
 **B47. `analysis.strand_bias.calc_tss_cov_bias` is correct on minus-strand
 genes.**
