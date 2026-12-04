@@ -1358,7 +1358,7 @@ class SampleAndRegionDataFrame(RegionDataFrame):
                 field_subset = ["contig", "start", "stop", "strand", "sample_id", "frag_h5"]
                 rv = self[field_subset].parallel_apply(get_fa, n_workers=n_workers, verbose=verbose)
                 rv.columns = ['fragment_array']
-                return rv
+                return rv["fragment_array"]
         finally:
             # Handles a WORKER opened die with the worker: parallel_apply uses
             # ProcessPoolExecutor as a context manager, so every child is

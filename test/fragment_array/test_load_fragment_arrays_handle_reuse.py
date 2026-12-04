@@ -180,11 +180,18 @@ def test_forking_path_opens_nothing_in_the_parent(small_h5_path, opened):
 
 def test_forking_path_result_is_bit_identical(small_h5_path):
     rv = make_srdf(small_h5_path).load_fragment_arrays(n_workers=2, verbose=0)
-    got = list(rv["fragment_array"])
+    got = list(rv)
     expected = reference_arrays(small_h5_path)
     assert len(got) == len(expected)
     for i, (a, b) in enumerate(zip(got, expected)):
         assert_identical(a, b, f"n_workers=2 region {i}")
+
+
+@pytest.mark.parametrize("n_workers", [1, 2])
+def test_load_fragment_arrays_returns_a_series(small_h5_path, n_workers):
+    rv = make_srdf(small_h5_path).load_fragment_arrays(n_workers=n_workers, verbose=0)
+    assert type(rv) is pd.Series
+    assert rv.name == "fragment_array"
 
 
 def test_a_live_handle_in_the_column_is_not_closed(small_h5_path, opened):
