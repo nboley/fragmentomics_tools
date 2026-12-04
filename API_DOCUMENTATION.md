@@ -202,6 +202,8 @@
     Was `__eq__`, which broke pandas element-wise `==`.
 - `expand_regions(left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
   - Raises `ValueError` on a negative amount.
+- `five_prime_ends(self)`
+  - One-base regions at each row's strand-aware 5' end (`.` counts as +). Chain `resize_regions(N)` to put the end at oriented index `N // 2` on both strands.
 - `from_bed(cls, in_bed_file, ref)`
   - Convenience function to load from a bed file.
 - `from_beds_merged(cls, in_bed_files, ref, chroms)`
@@ -227,6 +229,8 @@
   - Sorts dataframe by contig, start, and stop
 - `split_on_column(self, column_name, value_groups)`
 - `split_on_contig(self, contig_groups)`
+- `three_prime_ends(self)`
+  - One-base regions at each row's strand-aware 3' end (`.` counts as +).
 - `truncate_regions(left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
   - Raises `ValueError` on a negative amount, or when a truncation would consume a whole region.
 - `unique_regions(self, by, best_by, ascending_best: bool)`

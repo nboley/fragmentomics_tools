@@ -460,6 +460,14 @@ found on `/efs/analytics` or in this repo. `load_tss_rdf` and
 without `gencode_path` raised `FileNotFoundError`.
 [Verified: `test_gene_expression_load_uses_gencode_path`]
 
+**B52. `RegionDataFrame.five_prime_ends()` and `three_prime_ends()`.** New.
+Each returns one-base regions at the strand-aware 5' or 3' end of every row,
+built with `truncate_regions(..., strand_aware=True)`; `.` counts as +.
+`rdf.five_prime_ends().resize_regions(N)` puts the end at oriented index
+`N // 2` on both strands (D14). Replaces
+`rdf.truncate_regions(right_amt=rdf.region_lengths - 1, strand_aware=True)`.
+[Verified: `test/test_strand_ends.py`, N in {1, 2, 15, 16, 32768, 32769}]
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---

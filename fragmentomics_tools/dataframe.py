@@ -991,6 +991,28 @@ class RegionDataFrame(DataFrameBase):
             discard_buffer_bp,
         )
 
+    def five_prime_ends(self):
+        """One-base regions at each row's 5' end; other columns are kept.
+
+        The 5' base of ``[start, stop)`` is ``start`` on + and ``stop - 1``
+        on -. A ``.`` strand counts as +. To centre a window on the end, chain
+        ``resize_regions(N)``: the end base lands at oriented index ``N // 2``
+        on both strands (D14).
+        """
+        return self.truncate_regions(
+            right_amt=self.region_lengths - 1, strand_aware=True
+        )
+
+    def three_prime_ends(self):
+        """One-base regions at each row's 3' end; other columns are kept.
+
+        The 3' base of ``[start, stop)`` is ``stop - 1`` on + and ``start``
+        on -. A ``.`` strand counts as +. See ``five_prime_ends``.
+        """
+        return self.truncate_regions(
+            left_amt=self.region_lengths - 1, strand_aware=True
+        )
+
     def bin_regions_into_windows(self, window_size, stride=None):
         from fragmentomics_tools.geometry import bin_regions_into_windows
         return bin_regions_into_windows(self, window_size, stride)
