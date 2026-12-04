@@ -28,6 +28,7 @@ import pysam
 
 from fragments_h5 import FragmentsH5
 
+import fragmentomics_tools.intervals  # noqa: F401  (registers the .intervals accessor)
 from fragmentomics_tools.region import Region
 from fragmentomics_tools.formats import BedReader
 # Pfm import deferred to avoid top-level torch dependency (see motif.py)

@@ -1,6 +1,7 @@
 """Interval algebra for region frames.
 
-Five free functions over ``RegionDataFrame`` backed by ``bioframe``.
+Five free functions over ``RegionDataFrame`` backed by ``bioframe``, also
+available as methods of the ``df.intervals`` accessor on any DataFrame.
 No ``bioframe`` name, argument or column convention appears in any signature.
 
 Layer 2 of the three-layer model (load → operate → write).  Takes and
@@ -15,6 +16,8 @@ See ``docs/architecture/interval_api_design.md`` for the design rationale.
 
 from __future__ import annotations
 
+import functools
+import inspect
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -715,3 +718,74 @@ def merge(
     result = result.sort_values(["contig", "start", "stop"]).reset_index(drop=True)
 
     return RegionDataFrame(result, ref=_ref(a))
+
+
+# ── .intervals accessor ──────────────────────────────────────────────
+
+# Every public function above whose first argument is a frame. A new one
+# becomes an accessor method by adding its name here.
+_ACCESSOR_FUNCTIONS = ("overlaps", "overlap_indices", "nearest", "merge", "cluster")
+
+
+def _bind(fn):
+    @functools.wraps(fn)
+    def method(self, *args, **kwargs):
+        return fn(self._frame, *args, **kwargs)
+    # help() and inspect.signature show the free function's signature with
+    # its first argument replaced by ``self``, which binding then drops.
+    sig = inspect.signature(fn)
+    self_param = inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    method.__signature__ = sig.replace(
+        parameters=[self_param, *list(sig.parameters.values())[1:]]
+    )
+    return method
+
+
+@pd.api.extensions.register_dataframe_accessor("intervals")
+class IntervalsAccessor:
+    """Interval operations on any frame with ``contig``/``start``/``stop``.
+
+    ``df.intervals.f(*args, **kwargs)`` is ``intervals.f(df, *args, **kwargs)``
+    for every function in this module that takes a frame first. Works on a
+    plain ``DataFrame`` and on a ``RegionDataFrame``.
+
+    >>> import pandas as pd
+    >>> a = pd.DataFrame({"contig": ["chr1", "chr1"], "start": [0, 50],
+    ...                   "stop": [10, 60]})
+    >>> b = pd.DataFrame({"contig": ["chr1"], "start": [5], "stop": [8]})
+    >>> a.intervals.overlaps(b).tolist()
+    [True, False]
+    >>> a.intervals.overlapping(b)
+      contig  start  stop
+    0   chr1      0    10
+    """
+
+    def __init__(self, frame: pd.DataFrame):
+        self._frame = frame
+
+    def overlapping(self, *others, **kwargs) -> pd.DataFrame:
+        """Rows of this frame that overlap every frame in *others*.
+
+        Each surviving row appears once, however many rows of each other
+        frame it overlaps. The result keeps this frame's type, columns,
+        index and row order. With no *others* it is a copy of this frame.
+
+        This is a subset, not ``bedtools intersect``: rows are returned
+        whole, never clipped to the overlapping part.
+
+        Parameters
+        ----------
+        *others : RegionDataFrame or DataFrame
+        **kwargs
+            Passed to ``overlaps`` for each frame, e.g. ``same_strand=True``
+            or ``pad``.
+        """
+        mask = np.ones(len(self._frame), dtype=bool)
+        for other in others:
+            mask &= overlaps(self._frame, other, **kwargs).to_numpy()
+        return self._frame.iloc[np.flatnonzero(mask)].copy()
+
+
+for _name in _ACCESSOR_FUNCTIONS:
+    setattr(IntervalsAccessor, _name, _bind(globals()[_name]))
+del _name
