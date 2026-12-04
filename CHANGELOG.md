@@ -450,6 +450,15 @@ Results move by 1 bp:
 - `load_exons_rdf`: every exon `start` drops by 1.
 [Verified: `test/test_gencode_coordinates.py`, 3 failed at `26d42e5`, pass
 now]
+Callers in `biomarker-projects` whose results move by this 1 bp (`git grep`):
+`ibd_consolidated/functional_elements/ccres/catlas.py:230` (`load_tss_rdf()`),
+`gene_linked_elements_script.py:42`,
+`ibd_analysis/immune_signaling/build_immune_signaling_elements.py:158,212,218,370,460`,
+`methylation_assay_dev/strand_asymmetry_work/data.py:5`, the notebook
+`projects/fragmentomics/DC5/RNA_test.ipynb` (`load_exons_rdf()`,
+`HematopoieticGeneExpression.load()`), two `fucntional_element_enrichment`
+notebooks, and the archived `ibd_consolidated` notebooks. No code change is
+needed in any of them.
 
 **B51. `HematopoieticGeneExpression.load(gencode_path=...)`; the v39
 default is gone.** `load` and `load_all` take `gencode_path`, passed to
@@ -457,38 +466,24 @@ default is gone.** `load` and `load_all` take `gencode_path`, passed to
 named a `/scratch/nboley/...` file that does not exist, and no v39 GFF3 was
 found on `/efs/analytics` or in this repo. `load_tss_rdf` and
 `load_exons_rdf` now default to `DEFAULT_GENCODE_V49_GFF3`; before, a call
-without `gencode_path` raised `FileNotFoundError`.
-[Verified: `test_gene_expression_load_uses_gencode_path`]
+without `gencode_path` raised `FileNotFoundError` -- except in two
+`biomarker-projects` scripts, `functional_elements/gene_linked_elements_script.py:152`
+and `ibd_analysis/immune_signaling/build_immune_signaling_elements.py:35`,
+which monkey-patch `gencode.DEFAULT_GENCODE_V39_GFF3` to a v49 path before
+calling. `load_gencode_genes_rdf` no longer reads that name, so the
+assignment is now a silent no-op; both scripts still land on a v49 path
+(now the default), so results do not change, but the assignment should be
+deleted. [Verified: `test_gene_expression_load_uses_gencode_path`; `git grep`
+of `biomarker-projects`]
 
-**B52. `RegionDataFrame.five_prime_ends()` and `three_prime_ends()`.** New.
-Each returns one-base regions at the strand-aware 5' or 3' end of every row,
-built with `truncate_regions(..., strand_aware=True)`; `.` counts as +.
-`rdf.five_prime_ends().resize_regions(N)` puts the end at oriented index
-`N // 2` on both strands (D14). Replaces
-`rdf.truncate_regions(right_amt=rdf.region_lengths - 1, strand_aware=True)`.
-[Verified: `test/test_strand_ends.py`, N in {1, 2, 15, 16, 32768, 32769}]
-
-**B53. `SampleAndRegionDataFrame.map_fragment_arrays(fn, n_workers=...)`.**
-New. Returns a new frame with `fn(fa) -> fa` applied to every attached
-fragment array, in worker processes, like `fragment_array_callback` at load
-time. The input frame is not modified. `load_fragment_arrays` and
-`attach_fragment_arrays` now have docstrings that describe
-`fragment_array_callback` and how `frag_h5` paths are opened.
-[Verified: `test/fragment_array/test_map_fragment_arrays.py`]
-
-**B54. `SampleDataFrame.from_tsv(path, sample_ids=None)`.** New. Reads a
-tab-separated sample sheet with `sample_id` and one of `frag_h5` or `h5_path`
-(renamed to `frag_h5`, the layout of the lupus frag-h5 sheet). Other columns
-are kept; `sample_id` is read as a string. `sample_ids` selects and orders
-rows and raises `KeyError` on an unknown id. The `SampleDataFrame` docstring
-now says that `frag_h5` paths are opened once per worker process by
-`load_fragment_arrays`. [Verified: `test/test_sdf_from_tsv.py`]
-
-**B55. `load_gencode_gtf` and `build_transcript_bed_from_gencode_gtf`
-removed.** Both were non-functional: `load_gencode_gtf` built `rdf` and
-dropped it without a `return`; `build_transcript_bed_from_gencode_gtf`
-referenced an undefined `rdf` and an unimported `tqdm`. Neither had a caller
-in this repo or in `biomarker-projects`. No replacement; no migration needed.
+**B55. `load_gencode_gtf`, `build_transcript_bed_from_gencode_gtf` and
+`build_bed_line` removed.** `load_gencode_gtf` built `rdf` and dropped it
+without a `return`; `build_transcript_bed_from_gencode_gtf` referenced an
+undefined `rdf` and an unimported `tqdm`; `build_bed_line` was dead once
+`build_transcript_bed_from_gencode_gtf`, its only caller, was removed above.
+None of the three had a caller in this repo or in `biomarker-projects`. No
+replacement; no migration needed. [Verified: `git grep` of this repo and of
+`biomarker-projects`]
 
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
@@ -512,6 +507,29 @@ in this repo or in `biomarker-projects`. No replacement; no migration needed.
   `from_fragments_h5`.
 - `RegionDataFrame.concat` and `&` accept a plain DataFrame in any position.
   (`7e54720`)
+- `RegionDataFrame.five_prime_ends()` and `three_prime_ends()`. Each returns
+  one-base regions at the strand-aware 5' or 3' end of every row, built with
+  `truncate_regions(..., strand_aware=True)`; `.` counts as +.
+  `rdf.five_prime_ends().resize_regions(N)` puts the end at oriented index
+  `N // 2` on both strands (D14). Replaces
+  `rdf.truncate_regions(right_amt=rdf.region_lengths - 1, strand_aware=True)`.
+  [Verified: `test/test_strand_ends.py`, N in {1, 2, 15, 16, 32768, 32769}]
+- `SampleAndRegionDataFrame.map_fragment_arrays(fn, n_workers=...)`. Returns a
+  new frame with `fn(fa) -> fa` applied to every attached fragment array, in
+  worker processes, like `fragment_array_callback` at load time. The input
+  frame is not modified. `load_fragment_arrays` and `attach_fragment_arrays`
+  now have docstrings that describe `fragment_array_callback` and how
+  `frag_h5` paths are opened. [Verified:
+  `test/fragment_array/test_map_fragment_arrays.py`]
+- `SampleDataFrame.from_tsv(path, sample_ids=None)`. Reads a tab-separated
+  sample sheet with `sample_id` and one of `frag_h5` or `h5_path` (renamed to
+  `frag_h5`, the layout of the lupus frag-h5 sheet). Other columns are kept,
+  in the file's column order; `sample_id` is read as a string, and a
+  missing/NA/duplicate `sample_id` raises. `sample_ids` selects and orders
+  rows, raises `KeyError` on an unknown id, and rejects a bare string or
+  duplicate ids. The `SampleDataFrame` docstring now says that `frag_h5`
+  paths are opened once per worker process by `load_fragment_arrays`.
+  [Verified: `test/test_sdf_from_tsv.py`]
 
 ## Known limits (not fixed in 2.0.0)
 
