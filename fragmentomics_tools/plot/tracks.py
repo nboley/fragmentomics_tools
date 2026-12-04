@@ -116,49 +116,6 @@ def symmetric_arange(length):
     return win
 
 
-def gaussian(window_len, num_std):
-    win = symmetric_arange(window_len)
-    std = window_len / num_std / 2
-    win = (
-        1.0
-        / numpy.sqrt(2.0 * numpy.pi * std**2)
-        * numpy.exp(-(win**2) / (2.0 * std**2))
-    )
-
-    return win
-
-
-def smooth1d(arr, window_len, filter_shape="uniform", num_std=3, mode="mirror"):
-    """
-    Does 1d smoothing
-
-    :param arr: 1d vector
-    :param window_len: smoothing window length
-    :param filter_shape: "uniform" or "gaussian" smoothing
-    :param num_std: number of standard deviations to use (in each direction) for gaussian filter in window
-      e.g., a window_len of 12 and num_std=3 will make each std of size 2
-    :param mode: convolve mode
-    :return: smoothed 1d vector
-
-    >>> smooth1d([1,2,3,4,5,6,7,8,9,10], 4)
-    array([2. , 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9. , 9. ])
-    """
-    if window_len > len(arr):
-        raise ValueError(f"window length greater than array {window_len} > {len(arr)}")
-    if window_len is None:
-        return arr
-    else:
-        if filter_shape == "uniform":
-            win = numpy.ones(window_len)
-        elif filter_shape == "gaussian":
-            win = gaussian(window_len, num_std)
-        else:
-            raise NotImplementedError(f"{filter_shape} not implemented")
-
-    win /= win.sum()
-    return scipy.ndimage.convolve(numpy.array(arr, dtype=float), win, mode=mode)
-
-
 def obj_type_name_matches_class_name_str(obj, cls):
     """
     same as isinstance, but also checks for the class __name__, to handle autoreload()s of the class
@@ -216,11 +173,25 @@ def smooth1d(arr, window_len, filter_shape="uniform", num_std=3, mode="mirror"):
     :param filter_shape: "uniform" or "gaussian" smoothing
     :param num_std: number of standard deviations to use (in each direction) for gaussian filter in window
       e.g., a window_len of 12 and num_std=3 will make each std of size 2
-    :param mode: convolve mode
-    :return: smoothed 1d vector
+    :param mode: ``scipy.ndimage.convolve`` boundary mode
+    :return: smoothed 1d vector, the same length as ``arr``
+
+    Edges: the output is not trimmed. Near each end the window extends past
+    the array, and ``mode`` fills the missing values. The default ``"mirror"``
+    reflects about the edge sample (``c b | a b c d | c b``), so the outer
+    ``window_len // 2`` positions at each end average the real values with
+    reflected copies of the values just inside the edge. Slice those positions
+    off if they must reflect only real data. An even ``window_len`` covers
+    ``[i - window_len // 2, i + window_len // 2)``, one more position to the
+    left than to the right.
 
     >>> smooth1d([1,2,3,4,5,6,7,8,9,10], 4)
     array([2. , 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9. , 9. ])
+
+    The first output averages positions -2..1, which mirror to 3, 2, 1, 2:
+
+    >>> float(smooth1d([1, 2, 3, 4], 4)[0])
+    2.0
     """
     if window_len > len(arr):
         raise ValueError(f"window length greater than array {window_len} > {len(arr)}")
