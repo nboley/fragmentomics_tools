@@ -1,4 +1,5 @@
 import abc
+import copy
 import itertools
 import json
 import os
@@ -10,6 +11,7 @@ from typing import Union, List, Tuple, Optional
 
 import scipy
 
+import matplotlib.colors as mcolors
 import matplotlib.patheffects as path_effects
 import numpy
 import numpy as np
@@ -588,6 +590,12 @@ class EmptyTrack(GenomeTrack):
         pass
 
 
+# line colours for uncoloured overlaid sub-tracks: bright and distinct on a dark background
+OVERLAY_COLORS = (
+    "white", "#4dabf7", "#ff6b6b", "#ffd43b", "#51cf66", "#cc5de8", "#ff922b", "#22b8cf",
+)
+
+
 class OverlaidTracks(GenomeTrack):
     def __init__(self, tracks_to_overlay, legend=True):
         self.tracks_to_overlay = tracks_to_overlay
@@ -606,15 +614,31 @@ class OverlaidTracks(GenomeTrack):
         self.legend = legend
 
     def _plot(self, ax):
+        """Draw each sub-track on ``ax``.
+
+        A sub-track without a ``color`` draws in the next ``OVERLAY_COLORS``
+        entry that no coloured sub-track uses. The sub-tracks are not
+        modified, so every render of the overlay looks the same. A
+        ``CoverageTrack`` with several coverage types keeps its per-type
+        colours.
+        """
         ylims = []
         labels = []
         colors = []
+        taken = {
+            mcolors.to_hex(t.color) for t in self.tracks_to_overlay if t.color is not None
+        }
+        free = [c for c in OVERLAY_COLORS if mcolors.to_hex(c) not in taken] or list(OVERLAY_COLORS)
+        n_assigned = 0
         for track in self.tracks_to_overlay:
+            multi_type = isinstance(track, CoverageTrack) and not isinstance(track.coverage_type, str)
+            if track.color is None and not multi_type:
+                track = copy.copy(track)
+                track.color = free[n_assigned % len(free)]
+                n_assigned += 1
             track.plot(ax)
             labels.append(track.name)
-            if track.color is None:
-                track.color = 'black'
-            colors.append(track.color)
+            colors.append(track.color if track.color is not None else "white")
             ylims.append(track.ylim)
 
         # if none of the ylims are set, then autoscale
@@ -1166,8 +1190,8 @@ class CoverageTrack(GenomeTrack):
     coverage_type_to_color: tuple = (
         ("midpoint", "white"),
         ("summed_endpoints", "#ffd43b"),  # reuses STRAND_SPLIT_COLORS' yellow (sum of left + right)
-        ("left_endpoint", "red"),
-        ("right_endpoint", "blue"),
+        ("left_endpoint", "#ff6b6b"),
+        ("right_endpoint", "#4dabf7"),
         ("fragment", "#51cf66"),  # same bright palette family as STRAND_SPLIT_COLORS
     )
     bootstrap_alpha: float = 0.1

@@ -498,8 +498,13 @@ path. `GenomeTrack._plot_extras` is removed. `OverlaidTracks.vlines` and
 **B65. Default line colours that were black are now bright, so they read
 on a dark background.** `CoverageTrack.coverage_type_to_color` defaulted
 `"midpoint"`, `"summed_endpoints"` and `"fragment"` to black; they are now
-`"white"`, `"#ffd43b"` and `"#51cf66"` (the `"left_endpoint"`/`"right_endpoint"`
-`"red"`/`"blue"` defaults are unchanged). `VLine.color` and `PeakTrack.color`
+`"white"`, `"#ffd43b"` and `"#51cf66"`, and `"left_endpoint"`/`"right_endpoint"`
+change from `"red"`/`"blue"` to `"#ff6b6b"`/`"#4dabf7"`. An `OverlaidTracks`
+gave each uncoloured sub-track black by setting its `color`, so a second
+render drew black; it now leaves sub-tracks unchanged and draws each
+uncoloured one in the next `OVERLAY_COLORS` entry that no coloured sub-track
+uses. A `CoverageTrack` with several coverage types keeps its per-type
+colours. `VLine.color` and `PeakTrack.color`
 default to `"white"` instead of `"black"`. `TfRegionTrack` and
 `MultiRegonTfRegionTrack` draw their `"+/- strand split"` reference line in
 mid-grey (`"0.6"`) instead of black, matching `CoverageDifferenceTrack`'s zero

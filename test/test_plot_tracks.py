@@ -144,9 +144,54 @@ def test_strand_split_default_colors_readable_on_dark():
 # --- CoverageTrack default colours -------------------------------------------
 
 
-def test_coverage_track_default_colors_are_not_black():
+def _luminance(color):
+    r, g, b = mcolors.to_rgb(color)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def test_coverage_track_default_colors_readable_on_dark():
     for coverage_type, color in CoverageTrack.coverage_type_to_color:
-        assert mcolors.to_rgb(color) != (0.0, 0.0, 0.0), coverage_type
+        assert _luminance(color) > 0.35, coverage_type
+
+
+def test_overlay_colors_readable_on_dark_and_distinct():
+    assert len({mcolors.to_hex(c) for c in tracks_module.OVERLAY_COLORS}) == len(
+        tracks_module.OVERLAY_COLORS
+    )
+    for c in tracks_module.OVERLAY_COLORS:
+        assert _luminance(c) > 0.35, c
+
+
+def _line_colors(ax):
+    return [mcolors.to_hex(l.get_color()) for l in _data_lines(ax)]
+
+
+def test_overlay_renders_the_same_twice_without_mutating_subtracks(fa):
+    a = CoverageTrack(fa, name="a")
+    b = CoverageTrack(fa, name="b", coverage_type="fragment")
+    overlay = OverlaidTracks([a, b])
+    fig, axes = _render(overlay)
+    first = _line_colors(axes[0])
+    fig, axes = _render(overlay)
+    second = _line_colors(axes[0])
+    assert first == second
+    assert a.color is None and b.color is None
+    assert all(_luminance(c) > 0.35 for c in first)
+
+
+def test_overlay_same_type_subtracks_get_distinct_colors(fa):
+    overlay = OverlaidTracks([CoverageTrack(fa, name="a"), CoverageTrack(fa, name="b")])
+    fig, axes = _render(overlay)
+    first, second = _line_colors(axes[0])
+    assert first != second
+
+
+def test_overlay_uncoloured_subtrack_avoids_explicit_colors(fa):
+    white = mcolors.to_hex("white")
+    overlay = OverlaidTracks([CoverageTrack(fa, color="white"), CoverageTrack(fa)])
+    fig, axes = _render(overlay)
+    first, second = _line_colors(axes[0])
+    assert first == white and second != white
 
 
 def test_coverage_track_rendered_line_colors_are_not_black(fa):

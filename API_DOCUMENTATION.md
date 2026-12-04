@@ -724,6 +724,9 @@ coordinates). Fields: `x`, `color`, `alpha`, `linestyle`, `linewidth`.
 
 Each overlaid track draws its own `vlines` and `lines`. The overlay's
 `vlines` and `lines` start empty and hold only extras added to the overlay.
+A sub-track without a `color` draws in the next `OVERLAY_COLORS` entry that no
+coloured sub-track uses; the sub-tracks are not modified, so repeated renders
+match. A `CoverageTrack` with several coverage types keeps its per-type colours.
 
 #### `VectorTrack`
 
