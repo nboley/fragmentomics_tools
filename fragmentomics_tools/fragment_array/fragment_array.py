@@ -137,6 +137,22 @@ def _concat_fragment_strands(fs1, fs2):
         return numpy.concatenate([fs1, fs2])
 
 
+def _check_addable(fa1, fa2):
+    """Raise ValueError unless two fragment arrays can be added.
+
+    Shared by ``FragmentArray.__add__`` and ``RegionFragmentArray.__add__``.
+    These are caller errors, so they raise rather than assert: ``python -O``
+    must not turn them into a silently mis-shaped sum.
+    """
+    if fa1.max_frag_len != fa2.max_frag_len:
+        raise ValueError(
+            f"Max fragment length mismatch: "
+            f"{fa1.max_frag_len} != {fa2.max_frag_len}"
+        )
+    if fa1.shape != fa2.shape:
+        raise ValueError(f"shape mismatch! {fa1.shape} != {fa2.shape}")
+
+
 def _fragment_strands_are_equal(fs1, fs2):
     if (fs1 is None or len(fs1) == 0) and (fs2 is None or len(fs2) == 0):
         return True
@@ -458,13 +474,7 @@ class FragmentArray:
         If the region are not identical (but have the same length), the new FragmentArray's region will be a
         psuedo-region (chromosome value of "NA", and a start of 0)
         """
-        if self.max_frag_len != other.max_frag_len:
-            raise ValueError(
-                f"Max fragment length mismatch: "
-                f"{self.max_frag_len} != {other.max_frag_len}"
-            )
-        if self.shape != other.shape:
-            raise ValueError(f"shape mismatch! {self.shape} != {other.shape}")
+        _check_addable(self, other)
         starts_0 = numpy.concatenate([self.starts_0, other.starts_0])
         stops_0 = numpy.concatenate([self.stops_0, other.stops_0])
         weights = numpy.concatenate([self.weights, other.weights])
@@ -1530,10 +1540,8 @@ class RegionFragmentArray(FragmentArray):
             to a FragmentArray which doesn't have a region.
         """
         global already_warned_diff_region_add
+        _check_addable(self, other)
         if "region" not in dir(other) or self.region != other.region:
-            assert (
-                self.shape == other.shape
-            ), f"shape mismatch! {self.shape} != {other.shape}"
             if not already_warned_diff_region_add:
                 already_warned_diff_region_add = True
                 logger.warning(
@@ -1542,12 +1550,10 @@ class RegionFragmentArray(FragmentArray):
                 )
             region = None
         else:
-            assert self.region == other.region
             region = deepcopy(self.region)
 
         starts_0 = numpy.concatenate([self.starts_0, other.starts_0])
         stops_0 = numpy.concatenate([self.stops_0, other.stops_0])
-        max_frag_len = min(self.max_frag_len, other.max_frag_len)
         weights = numpy.concatenate([self.weights, other.weights])
 
         fragment_strands = _concat_fragment_strands(
@@ -1578,7 +1584,7 @@ class RegionFragmentArray(FragmentArray):
                 num_converted_cpgs=num_converted_cpgs,
                 num_cytosines=num_cytosines,
                 num_converted_cytosines=num_converted_cytosines,
-                max_frag_len=max_frag_len,
+                max_frag_len=self.max_frag_len,
                 gc=gc,
                 validate_data=False,
             )

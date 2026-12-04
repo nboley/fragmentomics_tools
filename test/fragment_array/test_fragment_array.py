@@ -579,3 +579,56 @@ def test_from_fragments_h5(small_h5_path):
     # built with read_strand=True, so strand is still included here.
     rfa = RegionFragmentArray.from_fragments_h5(small_h5_path, region)
     assert rfa.n_frags == 12
+
+
+# Addition refuses incompatible operands with ValueError
+
+
+def test_region_add_same_region_max_frag_len_mismatch_raises():
+    a = RegionFragmentArray([1, 2], [5, 6], Region("chr1", 0, 100), 500)
+    b = RegionFragmentArray([1, 2], [5, 6], Region("chr1", 0, 100), 511)
+    with pytest.raises(
+        ValueError, match="Max fragment length mismatch: 500 != 511"
+    ):
+        a + b
+
+
+def test_region_add_length_mismatch_raises():
+    a = RegionFragmentArray([1, 2], [5, 6], Region("chr1", 0, 100), 500)
+    b = RegionFragmentArray([1, 2], [5, 6], Region("chr2", 0, 200), 500)
+    with pytest.raises(ValueError, match="shape mismatch"):
+        a + b
+
+
+def test_region_add_plain_fragment_array_length_mismatch_raises():
+    a = RegionFragmentArray([1, 2], [5, 6], Region("chr1", 0, 100), 500)
+    b = FragmentArray([1, 2], [5, 6], 200, 500)
+    with pytest.raises(ValueError, match="shape mismatch"):
+        a + b
+
+
+def test_region_add_length_mismatch_raises_under_optimize():
+    """The check must survive ``python -O``, which strips asserts."""
+    import subprocess
+    import sys
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    code = (
+        "from fragmentomics_tools import RegionFragmentArray\n"
+        "from fragmentomics_tools.region import Region\n"
+        "a = RegionFragmentArray([1, 2], [5, 6], Region('chr1', 0, 100), 500)\n"
+        "b = RegionFragmentArray([1, 2], [5, 6], Region('chr2', 0, 200), 500)\n"
+        "try:\n"
+        "    a + b\n"
+        "except ValueError as e:\n"
+        "    print('ValueError', e)\n"
+        "else:\n"
+        "    print('no error')\n"
+    )
+    env = dict(os.environ, PYTHONPATH=repo_root)
+    rv = subprocess.run(
+        [sys.executable, "-O", "-c", code],
+        cwd=repo_root, env=env, capture_output=True, text=True, check=True,
+    )
+    assert rv.stdout.startswith("ValueError shape mismatch"), rv.stdout
