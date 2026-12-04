@@ -648,6 +648,128 @@ class TestClosestSynthetic:
 
 
 # ═══════════════════════════════════════════════════════════════════════
+# Strand, direction, -k and -io differentials on a strand-mixed fixture
+# ═══════════════════════════════════════════════════════════════════════
+
+
+def _triples(result):
+    """``(a_pos, b_pos, distance)`` with nulls as ``None``, in result order."""
+    return [
+        (int(a_pos),
+         None if pd.isna(b_pos) else int(b_pos),
+         None if pd.isna(dist) else int(dist))
+        for a_pos, b_pos, dist in zip(result.a_pos, result.b_pos, result.distance)
+    ]
+
+
+def _write_bed6(rdf, path, prefix):
+    """BED6 whose name column is the row position, so bedtools output maps
+    back to ``a_pos``/``b_pos`` exactly rather than by coordinates."""
+    rows = sorted(
+        zip(rdf.contig, rdf.start.astype(int), rdf.stop.astype(int),
+            rdf.strand, range(len(rdf))),
+        key=lambda r: (r[0], r[1], r[2]),
+    )
+    with open(path, "w") as f:
+        for contig, start, stop, strand, pos in rows:
+            f.write(f"{contig}\t{start}\t{stop}\t{prefix}{pos}\t0\t{strand}\n")
+
+
+# Strands on both sides include "." ; per-A distances are tie-free so
+# bedtools' default `-t all` prints one row per (A, rank).
+_DIFF_A = {
+    "contig": ["chr1"] * 5 + ["chr2"],
+    "start": [1000, 3000, 5000, 7000, 9000, 1000],
+    "stop": [1100, 3100, 5100, 7100, 9100, 1100],
+    "strand": ["+", "-", ".", "+", "-", "+"],
+}
+_DIFF_B = {
+    "contig": ["chr1"] * 13 + ["chr2"],
+    "start": [700, 1130, 1050, 2600, 3170, 2930, 4880, 5300, 6820, 7330,
+              8700, 9200, 9100, 1500],
+    "stop": [760, 1150, 1200, 2650, 3180, 2960, 4890, 5320, 6830, 7400,
+             8710, 9260, 9150, 1600],
+    "strand": ["-", "+", "-", "+", "-", "-", "+", ".", "-", "+",
+               "+", "-", ".", "-"],
+}
+
+
+def _bt_closest(tmp_path, a, b, opts):
+    """bedtools closest as a set of ``(a_pos, b_pos, |distance|)`` triples."""
+    _write_bed6(a, tmp_path / "a.bed", "a")
+    _write_bed6(b, tmp_path / "b.bed", "b")
+    dist_opt = [] if "-D" in opts else ["-d"]
+    out = set()
+    for line in _run_bedtools(["closest", "-a", str(tmp_path / "a.bed"),
+                               "-b", str(tmp_path / "b.bed")] + opts + dist_opt):
+        p = line.split("\t")
+        a_pos = int(p[3][1:])
+        if p[9] == ".":
+            out.add((a_pos, None, None))
+        else:
+            out.add((a_pos, int(p[9][1:]), abs(int(p[-1]))))
+    return out
+
+
+@pytest.mark.requires_bedtools
+class TestClosestStrandDifferentials:
+    """``closest -s`` / ``-D a`` / ``-k`` / ``-io`` == ``nearest``, as row sets."""
+
+    @pytest.mark.parametrize("opts,kwargs", [
+        (["-s"], dict(same_strand=True)),
+        (["-D", "a", "-id"], dict(direction="upstream")),
+        (["-D", "a", "-iu"], dict(direction="downstream")),
+        (["-s", "-D", "a", "-id"], dict(same_strand=True, direction="upstream")),
+        (["-s", "-D", "a", "-iu"], dict(same_strand=True, direction="downstream")),
+        (["-k", "2"], dict(k=2)),
+        (["-k", "2", "-s"], dict(k=2, same_strand=True)),
+        (["-k", "2", "-D", "a", "-iu"], dict(k=2, direction="downstream")),
+        (["-io"], dict(ignore_overlaps=True)),
+        (["-io", "-s"], dict(ignore_overlaps=True, same_strand=True)),
+        (["-io", "-D", "a", "-id"], dict(ignore_overlaps=True, direction="upstream")),
+    ])
+    def test_closest_row_set(self, request, tmp_path, opts, kwargs):
+        _require_bedtools(request)
+        a, b = _rdf(_DIFF_A), _rdf(_DIFF_B)
+        bt = _bt_closest(tmp_path, a, b, opts)
+        assert len(bt) >= len(a)  # every A row reported, matched or not
+        ours_list = _triples(nearest(a, b, **kwargs))
+        ours = set(ours_list)
+        assert len(ours_list) == len(ours), "duplicate rows in nearest output"
+        assert ours == bt, (
+            f"bedtools-only {sorted(bt - ours, key=str)}, "
+            f"ours-only {sorted(ours - bt, key=str)}"
+        )
+
+    @pytest.mark.parametrize("opts,kwargs,n_expected", [
+        (["-f", "0.5"], dict(min_frac_a=0.5), 2),
+        (["-f", "0.5", "-r"], dict(min_frac_a=0.5, reciprocal=True), 1),
+    ])
+    def test_intersect_fraction_nonzero(self, request, tmp_path, opts, kwargs,
+                                        n_expected):
+        """A 100-200. B0 150-260: overlap 50 = 0.5 of A, 50/110 < 0.5 of B.
+        B1 120-220: overlap 80, >= 0.5 of both. B2 190-400: overlap 10.
+        So -f 0.5 keeps B0 and B1; -f 0.5 -r keeps only B1."""
+        _require_bedtools(request)
+        a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200],
+                  "strand": ["."]})
+        b = _rdf({"contig": ["chr1"] * 3, "start": [150, 120, 190],
+                  "stop": [260, 220, 400], "strand": ["."] * 3})
+        _write_bed6(a, tmp_path / "a.bed", "a")
+        _write_bed6(b, tmp_path / "b.bed", "b")
+        bt = {
+            (int(p[3][1:]), int(p[9][1:]))
+            for p in (line.split("\t") for line in _run_bedtools(
+                ["intersect", "-a", str(tmp_path / "a.bed"),
+                 "-b", str(tmp_path / "b.bed"), "-wa", "-wb"] + opts))
+        }
+        idx = overlap_indices(a, b, **kwargs)
+        ours = set(zip(idx.a_pos.astype(int), idx.b_pos.astype(int)))
+        assert len(bt) == n_expected
+        assert ours == bt
+
+
+# ═══════════════════════════════════════════════════════════════════════
 # Real-data differential tests — the main regression net
 # ═══════════════════════════════════════════════════════════════════════
 
@@ -740,7 +862,7 @@ class TestRealDataIntersect:
         On this data the oracle is EMPTY (0 = 0), so this test alone cannot
         tell a correct `reciprocal` from one that returns nothing. The
         non-zero reciprocal differential is
-        test_interval_nearest_strand.py::TestBedtoolsDifferentials.
+        TestClosestStrandDifferentials::test_intersect_fraction_nonzero.
         """
         _require_real_data(request)
         ctcf, bl = real_data
@@ -832,6 +954,57 @@ class TestRealDataMerge:
             merged.contig, merged.start.astype(int), merged.stop.astype(int)
         ))
         assert _parse_bed3_lines(bt) == our_set
+
+
+@pytest.mark.requires_bedtools
+class TestRealDataClosest:
+    """bedtools closest on CTCF x blacklist, compared as row sets.
+
+    A is the BED6 CTCF file itself, so bedtools sees its strand ('+' on
+    every row). B is the BED3 blacklist, which has no strand, so under
+    ``-s`` every A row is unmatched: this pins that a '.' B never matches.
+    """
+
+    @staticmethod
+    def _row_set(ctcf, bl, ctcf_bed6, bl_sorted, opts, kwargs):
+        bt = set()
+        lines = _run_bedtools(["closest", "-a", ctcf_bed6, "-b", bl_sorted] + opts)
+        for line in lines:
+            p = line.split("\t")
+            b = None if p[6] == "." else (p[6], int(p[7]), int(p[8]))
+            bt.add((p[0], int(p[1]), int(p[2]), b,
+                    None if b is None else abs(int(p[9]))))
+
+        r = nearest(ctcf, bl, **kwargs)
+        ours = []
+        for a_pos, b_pos, dist in zip(r.a_pos, r.b_pos, r.distance):
+            ar = ctcf.iloc[int(a_pos)]
+            b = None
+            if not pd.isna(b_pos):
+                br = bl.iloc[int(b_pos)]
+                b = (br.contig, int(br.start), int(br.stop))
+            ours.append((ar.contig, int(ar.start), int(ar.stop), b,
+                         None if b is None else int(dist)))
+        return lines, bt, ours
+
+    @pytest.mark.parametrize("opts,kwargs", [
+        (["-d", "-s"], dict(same_strand=True)),
+        (["-D", "a", "-id"], dict(direction="upstream")),
+    ])
+    def test_closest_row_set(self, request, real_data, real_bed_files,
+                             opts, kwargs):
+        _require_real_data(request)
+        ctcf, bl = real_data
+        _, _, bl_sorted = real_bed_files
+
+        lines, bt, ours = self._row_set(
+            ctcf, bl, str(CTCF_BED), bl_sorted, opts, kwargs)
+        assert len(lines) == len(ctcf)
+        assert len(ours) == len(ctcf)
+        assert set(ours) == bt, (
+            f"Row sets differ: {len(bt - set(ours))} bedtools-only, "
+            f"{len(set(ours) - bt)} ours-only"
+        )
 
 
 @pytest.mark.requires_bedtools
