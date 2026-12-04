@@ -63,9 +63,20 @@ def by_name(rdf):
     return {r.gene_name: (r.start, r.stop) for r in rdf.itertuples()}
 
 
+def tss_tes_by_name(rdf):
+    return {r.gene_name: (r.tss, r.tes) for r in rdf.itertuples()}
+
+
 def test_genes_rdf_is_zero_based(gff3_path):
     got = by_name(load_gencode_genes_rdf(path=gff3_path))
     assert got == {PLUS: (1000, 2000), MINUS: (5000, 6000)}
+
+
+def test_genes_rdf_tss_tes(gff3_path):
+    # + gene: tss = 5'UTR start = 1000, tes = 3'UTR stop = 2000.
+    # - gene: tss = 5'UTR stop = 6000, tes = 3'UTR start = 5000.
+    got = tss_tes_by_name(load_gencode_genes_rdf(path=gff3_path))
+    assert got == {PLUS: (1000, 2000), MINUS: (6000, 5000)}
 
 
 def test_tss_rdf_is_zero_based(gff3_path):
