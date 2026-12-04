@@ -832,29 +832,36 @@ MIXED_STRANDS = ["+", "-", ".", "-", "+", "-"]
 MIXED_INDEX = [7, 3, 11, 0, 5, 2]
 
 
-def mixed_rdf():
+def mixed_rdf(ref="hg38", contig="chr1", offset=0):
+    """``offset`` shifts every row; ``ref``/``contig`` place the frame."""
+    starts = [offset + s for s in MIXED_STARTS]
     return RegionDataFrame(
         pd.DataFrame(
-            {"contig": ["chr1"] * 6, "start": MIXED_STARTS,
-             "stop": [s + n for s, n in zip(MIXED_STARTS, MIXED_LENGTHS)],
+            {"contig": [contig] * 6, "start": starts,
+             "stop": [s + n for s, n in zip(starts, MIXED_LENGTHS)],
              "strand": MIXED_STRANDS},
             index=MIXED_INDEX,
         ),
-        ref="hg38",
+        ref=ref,
     )
 
 
-def mixed_srdf_with_arrays():
-    rdf = mixed_rdf()
+def mixed_srdf_with_arrays(ref="hg38", contig="chr1", offset=0):
+    rdf = mixed_rdf(ref, contig, offset)
     srdf = SampleAndRegionDataFrame(
-        pd.DataFrame(rdf).assign(sample_id="s"), ref="hg38"
+        pd.DataFrame(rdf).assign(sample_id="s"), ref=ref
     )
+    # Per-row fragment sets differ (row i gets i extra bp of spread) so a
+    # row swap cannot pass a byte comparison.
     srdf["fragment_array"] = [
         RegionFragmentArray(
-            np.array([10, 20]), np.array([60, 80]),
-            Region("chr1", a, a + n, s, ref="hg38"), max_frag_len=511,
+            np.array([10, 20, 30 + i]), np.array([60, 80, 95 + i]),
+            Region(contig, a, a + n, s, ref=ref), max_frag_len=511,
+            weights=np.array([0.5, 1.25, 2.0 + i]),
         )
-        for a, n, s in zip(MIXED_STARTS, MIXED_LENGTHS, MIXED_STRANDS)
+        for i, (a, n, s) in enumerate(
+            zip(rdf.start, MIXED_LENGTHS, MIXED_STRANDS)
+        )
     ]
     assert srdf.has_fragment_array
     return srdf
@@ -990,3 +997,114 @@ class TestStrandAwareMidpoint:
         out = rdf.center_on_summit()
         for i, (st, sp, s) in enumerate(zip(out.start, out.stop, out.strand)):
             assert Region("chr1", st, sp, s).midpoint == summits[i], i
+
+
+# ── hg19 contig ends: where hg19 is longer than hg38 ──────────────────
+#
+# hg19 chr1 is 249,250,621 bp and hg38 chr1 is 248,956,422. Every row of
+# the tail frame lies in that gap, and the last one ends exactly at the
+# hg19 contig end. `Region.intersect` once built its result without `ref`,
+# so it defaulted to hg38 and every fragment-array subset there raised.
+
+HG19_CHR1_LEN = 249_250_621
+HG19_CHRX_LEN = 155_270_560  # hg38 chrX is LONGER, so the mirror case
+_MIXED_SPAN = MIXED_STARTS[-1] + MIXED_LENGTHS[-1]
+TAIL_OFFSET = HG19_CHR1_LEN - _MIXED_SPAN
+UPSTREAM_SHIFT = 100_000_000
+
+
+def _srdf_digest(srdf, shift):
+    """Byte digest of every row, coordinates rebased by ``shift``.
+
+    Field bytes, NOT `RegionFragmentArray.__eq__`: that sorts and uses
+    allclose, so it would accept a reordered or perturbed array.
+    """
+    import hashlib
+
+    out = []
+    for idx, row in srdf.iterrows():
+        h = hashlib.sha256()
+        h.update(repr((idx, row.contig, int(row.start) - shift,
+                       int(row.stop) - shift, row.strand)).encode())
+        fa = row.fragment_array
+        for arr in (fa.starts_0, fa.stops_0, fa.weights):
+            a = np.ascontiguousarray(arr)
+            h.update(str(a.dtype).encode())
+            h.update(a.tobytes())
+        h.update(repr((fa.region.start - shift, fa.region.stop - shift,
+                       fa.region.strand, fa.region.ref, fa.length,
+                       fa.is_flipped)).encode())
+        out.append(h.hexdigest())
+    return out
+
+
+def _with_summit(srdf):
+    srdf = srdf.copy()
+    srdf["summit"] = srdf.start + 7
+    return srdf
+
+
+# (id, transform). expand_regions is absent: it refuses outright on an SRDF
+# carrying fragment arrays. center_on_summit does not touch the arrays, so
+# it passes with or without the `intersect` fix; it is here for coverage.
+SRDF_GEOMETRY_TRANSFORMS = [
+    ("resize_regions", lambda f: f.resize_regions(90)),
+    ("truncate_regions", lambda f: f.truncate_regions(left_amt=3, right_amt=4)),
+    ("bin_regions_into_windows",
+     lambda f: f.bin_regions_into_windows(50, stride=1)),
+    ("center_on_summit", lambda f: _with_summit(f).center_on_summit()),
+]
+
+
+class TestHg19ContigEnd:
+    def test_tail_frame_is_past_hg38_end_and_touches_hg19_end(self):
+        srdf = mixed_srdf_with_arrays("hg19", "chr1", TAIL_OFFSET)
+        assert srdf.start.min() > 248_956_422
+        assert srdf.stop.max() == HG19_CHR1_LEN
+
+    @pytest.mark.parametrize(
+        "transform", [t for _, t in SRDF_GEOMETRY_TRANSFORMS],
+        ids=[n for n, _ in SRDF_GEOMETRY_TRANSFORMS],
+    )
+    def test_tail_bytes_equal_upstream_bytes(self, transform):
+        tail = transform(mixed_srdf_with_arrays("hg19", "chr1", TAIL_OFFSET))
+        up = transform(mixed_srdf_with_arrays(
+            "hg19", "chr1", TAIL_OFFSET - UPSTREAM_SHIFT))
+        assert len(tail) == len(up) > 0
+        assert _srdf_digest(tail, TAIL_OFFSET) == _srdf_digest(
+            up, TAIL_OFFSET - UPSTREAM_SHIFT)
+
+    def test_row_past_hg19_chrx_end_is_refused(self):
+        # Valid under hg38 (chrX 156,040,895 bp), invalid under hg19.
+        with pytest.raises(ValueError, match="chrX length"):
+            mixed_srdf_with_arrays("hg19", "chrX", HG19_CHRX_LEN - _MIXED_SPAN + 1)
+        rdf = mixed_rdf("hg19", "chrX", HG19_CHRX_LEN - _MIXED_SPAN)
+        with pytest.raises(ValueError, match="155270560"):
+            rdf.expand_regions(left_amt=0, right_amt=1)
+
+
+class TestDiscardUsesFrameContigLengths:
+    """`discard_invalid_resizes` reads the frame's own ref's contig lengths."""
+
+    @staticmethod
+    def _one(contig, start, stop, ref):
+        return RegionDataFrame(
+            pd.DataFrame({"contig": [contig], "start": [start], "stop": [stop]},
+                         index=[4]),
+            ref=ref,
+        )
+
+    def test_chr1_tail_kept_under_hg19(self):
+        # Past the hg38 chr1 end, inside hg19's.
+        rdf = self._one("chr1", 249_000_000, 249_000_100, "hg19")
+        out = rdf.resize_regions(200, discard_invalid_resizes=True)
+        assert list(out.index) == [4]
+        assert out.ref == "hg19"
+
+    def test_chrx_tail_dropped_under_hg19(self):
+        # Grows past the hg19 chrX end, still inside hg38's.
+        rdf = self._one("chrX", HG19_CHRX_LEN - 100, HG19_CHRX_LEN, "hg19")
+        out = rdf.resize_regions(400, discard_invalid_resizes=True)
+        assert len(out) == 0
+        hg38 = self._one("chrX", HG19_CHRX_LEN - 100, HG19_CHRX_LEN, "hg38")
+        assert len(hg38.resize_regions(400, discard_invalid_resizes=True)) == 1

@@ -1048,8 +1048,11 @@ class RegionDataFrame(DataFrameBase):
         """
         iterates over dataframe rows with the region, each item yielded will be: (region, row)
         """
+        # `ref=self.ref`: without it the Region defaulted to hg38, and every
+        # SRDF fragment-array subset past an hg38 contig end raised on hg19.
+        # Strand is still not passed; see the Ref-phase report.
         for _, row in self.iterrows():
-            yield Region(row.contig, row.start, row.stop), row
+            yield Region(row.contig, row.start, row.stop, ref=self.ref), row
 
     def to_tsv(
         self,

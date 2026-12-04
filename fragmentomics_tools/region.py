@@ -167,6 +167,13 @@ class Region(DataClassMixin):
         '+'
         >>> x.intersect(a).strand
         '+'
+
+        The result keeps the operands' ref, including past the hg38 end
+        of an hg19 contig (hg19 chr1 is 249,250,621 bp; hg38 is shorter):
+
+        >>> h = Region('chr1', 249_000_000, 249_250_621, ref='hg19')
+        >>> h.intersect(Region('chr1', 249_250_000, 249_250_621, ref='hg19')).ref
+        'hg19'
         """
         if self.ref != other.ref:
             raise ValueError(
@@ -204,7 +211,12 @@ class Region(DataClassMixin):
         # discarded that answer. Only reachable case that differs is
         # strandless.intersect(stranded), which raised TypeError before the
         # `in ("+", "-")` fix, so no previously-working result changes.
-        return type(self)(chrom=self.chrom, start=start, stop=stop, strand=strand)
+        # `ref=self.ref`: the two refs are equal (checked above). Omitting it
+        # defaulted the result to hg38, so an hg19 region past the hg38
+        # contig end raised here -- and through intersects()/is_subregion().
+        return type(self)(
+            chrom=self.chrom, start=start, stop=stop, strand=strand, ref=self.ref
+        )
 
     def intersect_annotation(self, annotation_name: str) -> List:
         """
