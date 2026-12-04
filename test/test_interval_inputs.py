@@ -41,6 +41,108 @@ def _coords(df):
 
 
 # ═══════════════════════════════════════════════════════════════════════
+# M6 — empty input
+# ═══════════════════════════════════════════════════════════════════════
+
+def _one():
+    return _rdf({"contig": ["chr1"], "start": [100], "stop": [200],
+                 "strand": ["+"]})
+
+
+def _empty_slice():
+    return _one().iloc[[]]
+
+
+def _empty_from_bed(tmp_path):
+    path = tmp_path / "empty.bed"
+    path.write_text("")
+    return RegionDataFrame.from_bed(str(path), ref="hg38")
+
+
+@pytest.fixture(params=["slice", "from_bed"])
+def empty(request, tmp_path):
+    if request.param == "slice":
+        return _empty_slice()
+    return _empty_from_bed(tmp_path)
+
+
+_PAIR_COLS = ["a_pos", "b_pos", "overlap_bases"]
+
+
+class TestEmptyInput:
+    def test_from_bed_empty_really_is_object_dtype(self, tmp_path):
+        """Guard that the fixture builds the case the audit reported."""
+        e = _empty_from_bed(tmp_path)
+        assert len(e) == 0
+        assert e["start"].dtype == object
+
+    @pytest.mark.parametrize("how", ["inner", "left", "right", "outer", "anti"])
+    def test_overlap_indices_empty_a(self, empty, how):
+        r = overlap_indices(empty, _one(), how=how)
+        assert list(r.columns) == _PAIR_COLS
+        if how in ("right", "outer"):
+            # The one B row comes back unmatched.
+            assert r["a_pos"].isna().tolist() == [True]
+            assert r["b_pos"].tolist() == [0]
+        else:
+            assert len(r) == 0
+
+    @pytest.mark.parametrize("how", ["inner", "left", "right", "outer", "anti"])
+    def test_overlap_indices_empty_b(self, empty, how):
+        r = overlap_indices(_one(), empty, how=how)
+        assert list(r.columns) == _PAIR_COLS
+        if how in ("left", "outer", "anti"):
+            assert r["a_pos"].tolist() == [0]
+            assert r["b_pos"].isna().tolist() == [True]
+            assert r["overlap_bases"].tolist() == [0]
+        else:
+            assert len(r) == 0
+
+    def test_overlaps_empty_a(self, empty):
+        m = overlaps(empty, _one())
+        assert len(m) == 0
+        assert m.dtype == bool
+
+    def test_overlaps_empty_b(self, empty):
+        assert overlaps(_one(), empty).tolist() == [False]
+
+    def test_nearest_empty_a(self, empty):
+        r = nearest(empty, _one())
+        assert list(r.columns) == ["a_pos", "b_pos", "distance"]
+        assert len(r) == 0
+
+    def test_nearest_empty_b(self, empty):
+        """No neighbour: the A row stays, with null b_pos and distance
+        (same shape as ``test_no_match_distance_null``)."""
+        r = nearest(_one(), empty)
+        assert list(r.columns) == ["a_pos", "b_pos", "distance"]
+        assert r["a_pos"].tolist() == [0]
+        assert r["b_pos"].isna().tolist() == [True]
+        assert r["distance"].isna().tolist() == [True]
+
+    @pytest.mark.parametrize("same_strand", [False, True])
+    def test_merge_empty(self, empty, same_strand):
+        m = merge(empty, same_strand=same_strand)
+        assert len(m) == 0
+        assert list(m.columns) == ["contig", "start", "stop", "strand"]
+        assert m.ref == "hg38"
+
+    @pytest.mark.parametrize("same_strand", [False, True])
+    def test_cluster_empty(self, empty, same_strand):
+        c = cluster(empty, same_strand=same_strand)
+        assert len(c) == 0
+        assert c.name == "cluster"
+
+    def test_cluster_two_frame_empty_a(self, empty):
+        assert len(cluster(empty, _one())) == 0
+
+    def test_cluster_two_frame_empty_b(self, empty):
+        c = cluster(_one(), empty)
+        assert len(c) == 1
+        assert not c.isna().any()
+
+
+# ═══════════════════════════════════════════════════════════════════════
 # M7 — plain DataFrame arguments
 # ═══════════════════════════════════════════════════════════════════════
 

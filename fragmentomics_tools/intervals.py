@@ -91,6 +91,24 @@ def _positional(*frames):
     return tuple(f.reset_index(drop=True) for f in frames)
 
 
+def _unmatched_pairs(a_pos, b_pos, extra_col, extra_fill):
+    """Pair rows with no partner, for an empty input (audit M6).
+
+    An empty frame is an ordinary input -- the result of a filter -- but
+    ``bioframe`` cannot take one: a zero-row slice fails inside
+    ``closest``/``overlap(how="left")``, and ``from_bed`` on an empty file
+    gives object-dtype columns that bioframe rejects as an invalid bedFrame.
+    No pair can exist, so the answer is built here without the backend:
+    *a_pos* rows get a null partner, then *b_pos* rows get a null partner.
+    """
+    n_a, n_b = len(a_pos), len(b_pos)
+    return pd.DataFrame({
+        "a_pos": pd.array(list(a_pos) + [pd.NA] * n_b, dtype="Int64"),
+        "b_pos": pd.array([pd.NA] * n_a + list(b_pos), dtype="Int64"),
+        extra_col: pd.array([extra_fill] * (n_a + n_b), dtype="Int64"),
+    })
+
+
 def _deterministic_order(idx):
     """Sort pair results by ``(a_pos, b_pos)`` and renumber.
 
@@ -186,6 +204,15 @@ def overlap_indices(
         )
 
     _assert_same_ref(a, b)
+
+    if len(a) == 0 or len(b) == 0:
+        keep_a = how in ("left", "outer", "anti")
+        keep_b = how in ("right", "outer")
+        return _unmatched_pairs(
+            range(len(a)) if keep_a else [],
+            range(len(b)) if keep_b else [],
+            "overlap_bases", 0,
+        )
 
     # Pad: expand B intervals so a gap < pad still produces an overlap.
     # Half-open overlap: [a_start, a_stop) and [b_start, b_stop) overlap iff
@@ -384,6 +411,10 @@ def nearest(
 
     _assert_same_ref(a, b)
 
+    if len(a) == 0 or len(b) == 0:
+        # Every A row has no neighbour: null b_pos and distance.
+        return _unmatched_pairs(range(len(a)), [], "distance", pd.NA)
+
     # Enter position space -- same invariant as overlap_indices.
     a, b = _positional(a, b)
 
@@ -488,6 +519,13 @@ def cluster(
 
     if b is not None:
         _assert_same_ref(a, b)
+
+    # Empty input (M6): bioframe cannot cluster zero rows, and an empty B
+    # from `from_bed` has object-dtype columns that would leak into the concat.
+    if len(a) == 0:
+        return pd.Series([], index=a.index, name="cluster", dtype="int64")
+    if b is not None and len(b) == 0:
+        b = None
 
     df = a if b is None else pd.concat([
         a[list(_COLS) + (["strand"] if "strand" in a.columns else [])].reset_index(drop=True),
@@ -594,6 +632,15 @@ def merge(
     from fragmentomics_tools.dataframe import RegionDataFrame
 
     _check_min_dist(min_dist)
+
+    if len(a) == 0:
+        # Empty input (M6): bioframe cannot cluster zero rows.
+        empty = pd.DataFrame({
+            "contig": pd.Series([], dtype=object),
+            "start": pd.Series([], dtype="int64"),
+            "stop": pd.Series([], dtype="int64"),
+        })
+        return RegionDataFrame(empty, ref=_ref(a))
 
     labels = _cluster_df(
         a[list(_COLS) + (["strand"] if "strand" in a.columns else [])],
