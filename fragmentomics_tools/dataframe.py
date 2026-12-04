@@ -61,8 +61,6 @@ logger = logging.getLogger(__name__)
 # time.  See docs/architecture/interval_api_design.md §import-graph.
 
 
-NUM_CORES = -1
-DEFAULT_MIN_MAPQ = 10
 DEFAULT_MAX_FRAG_LEN = 511
 
 
@@ -179,16 +177,6 @@ class DataFrameBase(pandas.DataFrame):
         never worked on this class.
         """
         return self[list(self.columns)]
-
-    @classmethod
-    def from_fname_s3_or_local(cls, fname, *args, **kwargs):
-        warnings.warn("deprecated, use pd.read_table()", DeprecationWarning)
-        # allow this to be initialized from a path
-        if not isinstance(fname, (str, bytes)):
-            raise TypeError("Expecting a file path, got {}".format(repr(fname)))
-
-        data = pandas.read_table(fname)
-        return cls(data, *args, **kwargs)
 
     @property
     def df(self):
@@ -480,13 +468,6 @@ class RegionDataFrame(DataFrameBase):
             return "/scratch/karius/annotation/GRCh38.p12.genome.fa.gz"
         else:
             raise ValueError(f"No fasta associated with reference '{self.ref}'")
-
-    @classmethod
-    def from_fname_s3_or_local(cls, fname, *args, **kwargs):
-        if fname.endswith(".bed") or fname.endswith(".bed.gz"):
-            return cls.from_bed(fname, *args, **kwargs)
-
-        return super().from_fname_s3_or_local(fname, *args, **kwargs)
 
     def __init__(self, data, *args, **kwargs):
         # hack around pandas not correctly using _constructor internally
@@ -798,16 +779,6 @@ class RegionDataFrame(DataFrameBase):
         )
 
     @classmethod
-    def rdf_from_bed3(cls, fname, ref, nrows, label):
-        df = BedReader.load_dataframe(fname, nrows=nrows).rename(
-            columns=dict(chrom="contig")
-        )
-        df["id"] = [f"{r.contig}:{r.start}-{r.stop}" for _, r in df.iterrows()]
-        df["strand"] = None
-        df["label"] = label
-        return cls(df, ref=ref)
-
-    @classmethod
     def from_regions(cls, regions: List[Region], ref: str) -> "RegionDataFrame":
         """
         Create a RegionDataFrame from a set of regions
@@ -831,25 +802,6 @@ class RegionDataFrame(DataFrameBase):
             dict(contig=chroms, start=starts, stop=stops, strand=strands)
         )
         return cls(df, ref=ref)
-
-    @classmethod
-    def from_random_regions(
-        cls, size, region_lengths, ref, chroms=None
-    ) -> "RegionDataFrame":
-        """
-        Create a RegionDataFrame from a random set of regions
-        :param size: number of regions
-        :param region_lengths: length of each region
-        :param ref: 'hg38' or 'hg19'
-        :param chroms: chromosomes to use, defaults to STANDARD_CHROMS
-        """
-        return cls.from_regions(
-            [
-                Region.random(region_lengths, assembly=ref, chroms=chroms)
-                for _ in range(size)
-            ],
-            ref=ref,
-        )
 
     def sort(self, inplace=False):
         """
@@ -1042,17 +994,6 @@ class RegionDataFrame(DataFrameBase):
     def bin_regions_into_windows(self, window_size, stride=None):
         from fragmentomics_tools.geometry import bin_regions_into_windows
         return bin_regions_into_windows(self, window_size, stride)
-
-    def split_on_query(self, query):
-        """Split self into two dataframes.
-
-        Returns:
-        df1: subset of self selected by 'query'
-        df2: subset of self *not* selected by 'query'
-        """
-        df1 = self.query(query)
-        df2 = self.query("not ({})".format(query))
-        return df1, df2
 
     def split_on_column(
         self, column_name: Union[bytes, str], value_groups: Iterable[str]

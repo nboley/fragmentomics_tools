@@ -67,12 +67,6 @@ def test_load_region_data_frame():
     assert len(rdf) == TSS_TOTAL_ROWS
 
 
-def test_load_from_fname_s3_or_local():
-    """Same fixture via from_fname_s3_or_local (exercises BedReader path)."""
-    rdf = RegionDataFrame.from_fname_s3_or_local(TSS_ANNOTATION_FILE, ref="hg19")
-    assert len(rdf) == TSS_TOTAL_ROWS
-
-
 def test_filter_peak_tpm():
     """peak_tpm > 10 filter count matches analytical expectation."""
     rdf = RegionDataFrame(pd.read_table(TSS_ANNOTATION_FILE), ref="hg19")

@@ -1,16 +1,14 @@
 import functools
 import logging
-import warnings
 from copy import deepcopy
 from functools import wraps
 from pathlib import Path
-from typing import ClassVar, List, Union, Optional, Tuple
+from typing import ClassVar, List, Union
 
 import h5py
 import numpy
 import numpy as np
 import pandas
-import sparse
 import scipy
 from scipy.sparse import coo_matrix
 
@@ -19,15 +17,12 @@ import numba
 from fragments_h5 import FragmentsH5
 
 
-from ..constants import DEFAULT_VPLOT_SUMPOOL_BY, DEFAULT_MIN_MAPQ, DEFAULT_MAX_FRAG_LEN
+from ..constants import DEFAULT_VPLOT_SUMPOOL_BY, DEFAULT_MAX_FRAG_LEN
 from ..contig import CONTIG_LENGTHS
 from ..fragment import Fragment
 from ..region import Region
 from .fragment_matrix import RegionFragmentMatrix, FragmentMatrix
 from .fragment_matrix_math import reverse_sum_pool
-
-DEFAULT_MIN_SCALING_FACTOR: float = 1e-6
-DEFAULT_MAX_SCALING_FACTOR: float = 10.0
 
 
 import numpy
@@ -389,15 +384,6 @@ class FragmentArray:
                 raise ValueError(
                     "All fragment weights must be greater than or equal to 0."
                 )
-
-    @property
-    def pct_meth_cpgs(self):
-        assert False
-        output = np.zeros_like(self.num_cpgs, dtype=float)
-        valid_pos = self.num_cpgs > 0
-        output[~valid_pos] = -1
-        output[valid_pos] = self.num_meth_cpgs[valid_pos] / self.num_cpgs[valid_pos]
-        return output
 
     @staticmethod
     def frag_str(frags: numpy.ndarray):
@@ -991,10 +977,6 @@ class FragmentArray:
 
         return pandas.Series(values, index=cached_index, name="coverage")
 
-    def to_fragment_matrix(self):
-        warnings.warn("deprecated, use .fragment_matrix", DeprecationWarning)
-        return self.fragment_matrix
-
     @property
     def arr(self) -> coo_matrix:
         midpoint_mask = (0 <= self.midpoints_0) & (self.midpoints_0 < self.length)
@@ -1108,49 +1090,6 @@ class FragmentArray:
         if sample_size is None:
             sample_size = self.n_fragments // k
         return self.split_into_nonoverlapping_fas([sample_size] * k)
-
-    def split_into_2_nonoverlapping_fas(self, sample_size=None, seed=None):
-        """Split into 2 fragment arrays with 'sample_size' distinct fragments in the first, and the
-           rest in the other fragment array.
-
-        If sample_size is None, split into two equal sizes
-        Returns a list of fragment arrays.
-        """
-        if sample_size is None:
-            sample_size = self.n_fragments // 2
-        sample_size_2 = self.n_fragments - sample_size
-        return self.split_into_nonoverlapping_fas(
-            [sample_size, sample_size_2], seed=seed
-        )
-
-    def filter_by_methyl(
-        self,
-        num_cpgs: Union[List, Tuple] = (None, None),
-        num_meth_cpgs: Union[List, Tuple] = (None, None),
-        pct_meth_cpgs: Union[List, Tuple] = (None, None),
-    ):
-        """
-        Filters by the min and max number of CpGs, max and min number that are methylated, and / or pct methylated
-        Intervals are all half-open, except for percent methyl, where 1 includes 100% methylation
-        """
-        assert False
-        assert len(num_cpgs) == len(num_meth_cpgs) == len(pct_meth_cpgs) == 2
-        mask = np.ones_like(self.num_cpgs, dtype=bool)
-        if num_cpgs[0] is not None:
-            mask &= num_cpgs[0] <= self.num_cpgs
-        if num_cpgs[1] is not None:
-            mask &= self.num_cpgs < num_cpgs[1]
-        if num_meth_cpgs[0] is not None:
-            mask &= num_meth_cpgs[0] <= self.num_meth_cpgs
-        if num_meth_cpgs[1] is not None:
-            mask &= self.num_meth_cpgs < num_meth_cpgs[1]
-        if pct_meth_cpgs[0] is not None:
-            mask &= pct_meth_cpgs[0] <= self.pct_meth_cpgs
-        if pct_meth_cpgs[1] is not None:
-            mask &= 0 <= self.pct_meth_cpgs
-            if pct_meth_cpgs[1] < 1:
-                mask &= self.pct_meth_cpgs < pct_meth_cpgs[1]
-        return self.mask(mask)
 
     def vplot(self, sum_pool_by=DEFAULT_VPLOT_SUMPOOL_BY, title=None):
         from fragmentomics_tools.plot.tracks import VplotTrack
@@ -1917,69 +1856,6 @@ class RegionFragmentArray(FragmentArray):
 
         return rfa
 
-    @classmethod
-    def from_fname(
-        cls,
-        fname: str,
-        region: Region,
-        min_mapq: int = DEFAULT_MIN_MAPQ,
-        max_frag_len: int = DEFAULT_MAX_FRAG_LEN,
-        include_fragment_strand=False,
-        flip_data_to_match_region_strand=True,
-        background_model: Optional["SeqToEndpointsMultiResModel"] = None,
-        min_background_scaling_factor: float = DEFAULT_MIN_SCALING_FACTOR,
-        max_background_scaling_factor: float = DEFAULT_MAX_SCALING_FACTOR,
-    ):
-        assert fname.endswith(
-            "h5"
-        ), f"Currently only have h5 implemented for fragment array, requested parse of {fname}"
-        return cls.from_fragments_h5(
-            in_fragments_h5=fname,
-            region=region,
-            min_mapq=min_mapq,
-            max_frag_len=max_frag_len,
-            include_fragment_strand=include_fragment_strand,
-            flip_data_to_match_region_strand=flip_data_to_match_region_strand,
-            background_model=background_model,
-            min_background_scaling_factor=min_background_scaling_factor,
-            max_background_scaling_factor=max_background_scaling_factor,
-        )
-
-
-def get_start_end_densities(density_matrix):
-    # convert density to start/stop coordinates
-    (
-        density_starts,
-        density_stops,
-        density_vals,
-        length,
-        _,
-    ) = frag_len_midpoint_dense_array_to_start_stops(density_matrix)
-    density_ends = density_stops - 1
-
-    # filter out of bounds starts/ends
-    t = pandas.DataFrame(
-        dict(
-            density_starts=density_starts,
-            density_ends=density_ends,
-            density_vals=density_vals,
-        )
-    )
-    t = t.query(f"0 <= density_starts < {length} and 0 <= density_ends <= {length}")
-
-    # turn sparse into dense
-    msk = (density_starts >= 0) & (density_starts < length)
-    start_density = sparse.COO(density_starts[msk], density_vals[msk], length).todense()
-    # renormalize in case of out of bounds coordinates
-    start_density /= start_density.sum()
-
-    # turn sparse into dense
-    msk = (density_ends >= 0) & (density_ends < length)
-    end_density = sparse.COO(density_ends[msk], density_vals[msk], length).todense()
-    # renormalize in case of out of bounds coordinates
-    end_density /= end_density.sum()
-
-    return start_density, end_density
 
 
 def frag_len_midpoint_dense_array_to_start_stops(dense_array):
@@ -2044,38 +1920,6 @@ def frag_len_midpoint_dense_array_to_start_stops(dense_array):
     length = dense_array.shape[1]
 
     return starts, stops, vals, length, max_frag_len
-
-
-def unpack_starts_and_stop_vals(starts, stops, counts):
-    """
-    Unpacks duplicate entries of starts and stops, where a duplicate entry is a count greater than 1
-
-    >>> unpack_starts_and_stop_vals([1,2,3], [3,4,5], [1,3,2])
-    (array([1, 2, 2, 2, 3, 3], dtype=int32), array([3, 4, 4, 4, 5, 5], dtype=int32))
-    >>> unpack_starts_and_stop_vals([1,2,3], [3,4,5], [1,1,1])
-    (array([1, 2, 3], dtype=int32), array([3, 4, 5], dtype=int32))
-    >>> unpack_starts_and_stop_vals([], [], [])
-    (array([], dtype=int32), array([], dtype=int32))
-    """
-    starts = numpy.asarray(starts)
-    stops = numpy.asarray(stops)
-    counts = numpy.asarray(counts)
-
-    if len(starts) == 0:
-        new_starts = []
-        new_stops = []
-    else:
-        new_starts, new_stops, new_vals = zip(
-            *(
-                (start, stop, val)
-                for start, stop, val in zip(starts, stops, counts)
-                for val in range(val)
-            )
-        )
-    return (
-        numpy.array(new_starts, dtype=numpy.int32),
-        numpy.array(new_stops, dtype=numpy.int32),
-    )
 
 
 def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_fragment_array=False):
