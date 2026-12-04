@@ -228,5 +228,5 @@ and declined in the design (see `interval_api_design.md`).
 | `genomecov` | Per-base coverage vectors; not an interval-algebra concern |
 | `multiinter` | Multi-file intersection; composable at the call site |
 | `annotate` | Multi-file annotation; composable at the call site |
-| `subtract` (without `-A`) | Geometric subtraction (clipping coordinates); nothing in the library needs clipped coordinates — overlap *length* is enough.  `scripts/build_inactive_regions.py` does need it and stays on `pybedtools` for that reason |
+| `subtract` (without `-A`) | Geometric subtraction (clipping coordinates); nothing in the library needs clipped coordinates — overlap *length* is enough.  `scripts/band_model/build_inactive_regions.py` does need it and stays on `pybedtools` for that reason |
 | `reldist` | Relative distance; belongs in enrichment/null-model module |

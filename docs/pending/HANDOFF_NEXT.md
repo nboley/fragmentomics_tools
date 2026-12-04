@@ -1,6 +1,6 @@
 # Handoff — the `dataframe.py` refactor
 
-Current as of **2026-11-12**. Branch `version_2`. **Do not trust a HEAD written
+Current as of **2026-12-04**. Branch `version_2`. **Do not trust a HEAD written
 here** — query `git log`; a sha in this spot has already gone stale twice.
 
 > **Why this file carries process detail now.** Everything in the "Phase 4
@@ -18,15 +18,17 @@ annotation, analysis — so that interval and geometry code can be imported
 without pulling in pysam, the motif stack and `pybedtools`, and so that adding
 a data source stops meaning adding a method to the class.
 
-Progress on the headline metric: **61 methods → 41**. `import
-fragmentomics_tools.dataframe` went **2,779 → 1,633** modules.
+Progress on the headline metric: **61 methods → 42** (the 42nd is the
+`__finalize__` that enforces the reference rule). `import
+fragmentomics_tools.dataframe` went **2,779 → 1,679** modules (measured at
+`734b267` in `biomarker_env`).
 
 ## Reference documents
 
 | File | Role |
 |---|---|
 | [`dataframe_layering_design.md`](dataframe_layering_design.md) | **The parent design.** Layers, annotation protocol, Phases 3-4. Carries inline reconciliation notes marking what is done and what was superseded. |
-| [`dataframe_critical_review.md`](dataframe_critical_review.md) | Findings ledger. Its `## Open` section is the live list of remaining defects — currently just the `parallel_apply` fork exposure. |
+| [`dataframe_critical_review.md`](dataframe_critical_review.md) | Findings ledger. Its `## Open` section is the live list of remaining defects — currently the `parallel_apply` fork exposure and the cross-ref combination holes. |
 | [`interval_api_design.md`](../architecture/interval_api_design.md) | The interval API, **implemented**. Holds the nine binding Requirements. |
 | [`bedtools_equivalence.md`](../architecture/bedtools_equivalence.md) | `bedtools` → `intervals` mapping, every row verified against the live CLI. |
 | `CLAUDE.md` (worktree root) | Binding convention, not design. **Read first.** |
@@ -36,7 +38,7 @@ fragmentomics_tools.dataframe` went **2,779 → 1,633** modules.
 
 ```
 worktree   /home/nathanboley/src/fragmentomics_tools/.claude/worktrees/f10-test-fix
-branch     version_2    (HEAD 308f84d == origin/version_2, 0 behind main)
+branch     version_2    (query `git log` for HEAD; 0 behind main)
 python     /home/nathanboley/miniconda3/envs/biomarker_env/bin/python
 ```
 
@@ -48,16 +50,22 @@ there. Other live worktrees: `background-model-work`, `cut-site-model`,
 
 ## Baselines — measure your own, do not quote these
 
-Measured at `b7ed13b` (2026-11-12). **`make test` now collects `tests/` too**
-(`PYTEST_ARGS` is `test/ tests/ fragmentomics_tools/`), so any figure below
-~1000 in this repo's history predates that and is not comparable.
+**`make test` now collects `tests/` too** (`PYTEST_ARGS` is
+`test/ tests/ fragmentomics_tools/`), so any figure below ~1000 in this repo's
+history predates that and is not comparable.
+
+The latest EM-measured figures are **1683** (`make test`) and **61**
+(`make test-realdata`), both at `1cb184f` (2026-12-04). The Ref-phase fix
+round after that commit adds tests, so both are already stale.
+TODO(EM): fill measured figures, each with its commit and its TOTAL.
 
 ```
-make test                            2 failed / 1307 passed / 3 skipped / 3 xfailed   (total 1315)
-make test-realdata                   70 passed
-make test-equivalence                42 passed
-import fragmentomics_tools.dataframe 1679 modules (total)
+import fragmentomics_tools.dataframe 1679 modules (total, at 734b267)
 ```
+
+The `hg19` real-data dataset was retired in `60d4640`; that removed 8
+`test-realdata` ids, so any `test-realdata` figure from before it is not
+comparable. No test is marked `xfail` any more (`3737d50`).
 
 The 2 failures are a known missing-data pair (`test_slice_encode_big_wig`
 needs an ENCODE bigwig; `test_get_one_hot_encoded_sequence` needs the
@@ -74,6 +82,11 @@ flake.
 | D3 — required-column deletion | Remove `_required_columns`, which meant three different things and was unenforced | Done. `groupby().first()`, `describe()` and `.T` now work. `save_as_bed` on an SRDF stopped emitting the h5 path (6 columns → 4, owner-approved). |
 | D4 — docs archive | Separate implemented designs from pending ones | `docs/architecture/` created; the two complete interval docs moved there. |
 | Layering Phase 3 | Move geometry/resizing/binning and `FlDist` out of `dataframe.py` | Done. New `geometry.py` and `fldist.py`, neither importing `dataframe.py` (verified by blocking the import, not by reading it). Import weight held at 1,633. |
+| Phase 4a-i | `PositionalAnnotation` protocol; `RegionFragmentArray` satisfies it | Done (`91f5c32`). New `annotation.py`; `RegionFragmentArray` gains `shrink_only = True` and `on_resize`. Nothing applies the protocol yet — the four SRDF overrides still run. `subset_by_region` refuses `is_flipped=True` (`fa1a5e3`) and raises `ValueError`, not `assert`, on widening (`3737d50`). Reference frozen as data (`ad8d6f3`). |
+| `bin_regions_into_windows` `mode` deletion | One binning behaviour, no silent trim | Done (`94de686`). `mode` is gone; regions that are not a stride multiple, or shorter than `window_size`, raise `ValueError` naming the row and the migration `resize_regions(stride * (region_lengths // stride))`. Each region yields `(L - W) // S + 1` windows, none leaving its parent. |
+| D14 — strand-symmetric sites | A site lands at the same 5'->3' index on both strands | Done. `center_on_summit` places the summit through `Region.get_resize_starts` (`e317266`); `Region.midpoint` is strand-aware (`eb0a8ce`); `RegionFragmentArray.midpoint_0` is a data-order index, correct on flipped arrays (`615adc3`, `a85f268`). |
+| Input validation | User-input `assert`s become `ValueError` | Done (`198a827`, `1e017c0`). `new_size < 1`, a wrong-length list, and a Series whose index is not the frame's exact index all raise. Negative `left_amt`/`right_amt` raise in `expand`/`truncate`, `Region.truncate` and `FragmentArray.truncate`. |
+| Ref phase | Owner rule (2026-12-04): operations between different refs are not allowed; only `lift_over` changes the ref | Done (`6ee4f68`…`d50fe64`). `pd.concat`, `merge`, `join`, `RegionDataFrame.concat` and `&` raise across refs; a plain DataFrame is exempt. Geometry ops keep `ref`. `Region.intersect` and `iter_region_row` keep `ref`. Attaching fragments checks the h5's contig lengths against the frame's ref (`check_ref=True` on `from_fragments_h5`). The relabelled `hg19` real-data dataset is retired (manifest 919 → 911 rows). Known gaps are in the `RegionDataFrame` class docstring. |
 
 ## What is left
 
@@ -136,7 +149,7 @@ not the three the design implies:
 |---|---|
 | `expand_regions` | unconditionally, when arrays are attached |
 | `resize_regions(new_size)` | `(self.region_lengths < new_size).any()` — **data-dependent** |
-| `bin_regions_into_windows(mode=)` | `mode not in ("exact","valid")` |
+| `bin_regions_into_windows` | never — every window lies inside its parent (was `mode not in ("exact","valid")`) |
 | `truncate_regions` / `_resize_region_boundaries` | **never — no refusal exists**, they rely on callers |
 
 Define widening as *"does any output row request coordinates outside its input
@@ -144,11 +157,12 @@ row's span?"* rather than *"is the new length greater?"*. `mode="full"` rounds
 the region **up** so it grows; `"valid"` shrinks the region so the window
 overhang is absorbed; `"exact"` returns the region unchanged.
 
-**The span predicate is STRICTLY BETTER than the current mode checks, not
-merely equivalent — and that is a live defect, found 2026-11-20.** With
-`mode="exact"` and `stride < window_size`, the windows overhang the parent
+**Historical, kept for the reasoning (the defect below is FIXED by
+`b72bf36`/`94de686`).** The span predicate was STRICTLY BETTER than the mode
+checks, not merely equivalent. With
+`mode="exact"` and `stride < window_size`, the windows overhung the parent
 region: `bin_regions_into_windows` adds `window_size - stride` to every window
-stop (`geometry.py:383`) and `exact` leaves no headroom to absorb it. Measured
+stop and `exact` left no headroom to absorb it. Measured
 on a parent `chr1:1000-2000` with `window_size=200, stride=100`: the last
 window is **1900-2100**, overhanging by **100 bp**; `valid` with the same
 parameters overhangs by 0. The SRDF override **allows** `exact`, so an
@@ -171,8 +185,9 @@ must not know is what a fragment array is.
 
 - **`truncate_regions` is a FIFTH entry point.** It has no SRDF override and
   reaches the coupling through the polymorphic `_resize_region_boundaries`.
-- **`center_on_summit` (`geometry.py:58`, `dataframe.py:554`) and the motif
-  re-centring (`dataframe.py:684-687`) move coordinates with NO SRDF override**,
+- **`center_on_summit` (`geometry.center_on_summit` and the
+  `RegionDataFrame` method that delegates to it) and the motif re-centring in
+  `center_regions_on_tf_motif` move coordinates with NO SRDF override**,
   leaving attached arrays stale with no error. Verified: the array stayed at
   `1000000-1002048` while the row moved to `1000476-1002524`. 4a-ii should
   probably refuse on both when a positional annotation is present. **Owner has
@@ -199,15 +214,18 @@ subsets a flipped array. The guard is the first statement of
 `subset_by_region`, **raises `ValueError` rather than asserting** so `python -O`
 cannot strip it, and `on_resize` inherits it.
 
-### A behaviour change 4a-ii WILL make, decided or not
+### The hg19 override/hook divergence — CLOSED by the Ref phase
 
-On a frame built with `ref="hg19"`, the **override raises** `ValueError`
-(`iter_region_row` drops strand and falls back to the default ref,
-`dataframe.py:1052`) while the **hook succeeds**, its output matching the hg38
-override in every field but `region.ref`. Deleting the override therefore turns
-a refusal into a success. Pinned in the tests and in the frozen manifest as a
-divergence, so it cannot happen silently — but nobody has decided it is
-*wanted*.
+This section used to record that, on a frame built with `ref="hg19"`, the
+override raised while the hook succeeded, so deleting the override would turn
+a refusal into a success. That is no longer true. `iter_region_row` and
+`Region.intersect` now pass `ref` through (`6ee4f68`), so the override
+succeeds on hg19 too. The relabelled `hg19` dataset that exhibited the
+divergence attached an hg38 h5 under `ref="hg19"`, which the attach-time ref
+check now refuses; it was retired (`60d4640`), `SRDF_HOOK_DIVERGES` is gone,
+and the hook path is a fifth `TestHg19ContigEnd` transform (`d50fe64`), so
+non-hg38 hook coverage survives 4a-ii. `iter_region_row` still does **not**
+pass strand.
 
    **The owner is reviewing the design themselves before implementation
    starts** — this phase's design gate is theirs, not a `design-reviewer`
@@ -221,12 +239,21 @@ divergence, so it cannot happen silently — but nobody has decided it is
    reverting, not argued**. Phase 4 rewrites the SRDF override relationship —
    the same silent-coupling class that bit both previous phases — so it is the
    highest-risk phase for it, not the lowest.
-2. **`joblib` → `parallel_apply` consolidation.** Owner decision: **collapse
-   the two helpers only, keep `fork`.** Dropping `fork` would close the
-   demonstrated deadlock class but costs lambda support and copy-on-write
-   frames, and the exposure is no worse than it has always been.
-3. **Merge `version_2` → `main`, then tag `2.0.0`.** `main` merges IN at phase
-   boundaries; the reverse happens once, at the end.
+2. **Merge `version_2` → `main`, then tag `2.0.0`.** `main` merges IN at phase
+   boundaries; the reverse happens once, at the end. `pyproject.toml` still
+   declares `1.5.0`; the bump is part of this step.
+3. **Deferred to after the 2.0.0 merge** (EM brief, 2026-12-04):
+   - **`joblib` → `parallel_apply` consolidation.** Owner decision: **collapse
+     the two helpers only, keep `fork`.** Dropping `fork` would close the
+     demonstrated deadlock class but costs lambda support and copy-on-write
+     frames, and the exposure is no worse than it has always been.
+   - Phase 4b helpers (table above).
+   - The `combine_first` cross-ref gap: on two frames with different refs it
+     silently takes the LEFT frame's ref. Recorded in the `RegionDataFrame`
+     class docstring with the other known limit (a `pd.concat` whose first
+     object is a plain DataFrame does not raise). `update` has the same hole
+     and is not in the docstring; see `dataframe_critical_review.md`.
+   - Profiling `subset_by_region`.
 4. **`lift_over` — its own phase, unscheduled, needs a design first.** The
    target is that liftover should *actually lift the fragment arrays* where
    required. The old "invalidation" answer is marked superseded in the design
@@ -237,16 +264,18 @@ divergence, so it cannot happen silently — but nobody has decided it is
 Deferred with reasons, unchanged: `fragment_matrix` migration (17 live
 notebooks, needs its own design), plot submodule, `numba` review, dropping
 `intervaltree`, re-exporting `TabixBedReader`, rewriting
-`scripts/build_inactive_regions.py`.
+`scripts/band_model/build_inactive_regions.py`.
 
 ## Known and deliberately unaddressed
 
 **`_critical_bed_columns` has become the de-facto schema declaration, and
 nothing says so.** One three-element list, `["contig", "start", "stop"]`, now
 serves four jobs across eight sites in `dataframe.py`: the declaration
-(`:412`), composing `_standard_bed_columns` (`:419`),
-**validation/construction** (`:445`, `:449`, `:502`), **display ordering**
-(`:422`, `:1259`), and **file output** (`:893` — what `save_as_bed` writes).
+(class attribute on `RegionDataFrame`), composing `_standard_bed_columns`,
+**validation/construction** (two sites in `RegionDataFrame.__init__`, one in
+`from_bed`'s empty-file path), **display ordering**
+(`RegionDataFrame.reorder_columns`, `SampleAndRegionDataFrame.reorder_columns`),
+and **file output** (`bed_df` — what `save_as_bed` writes).
 
 The last three are separate contracts that merely coincide today. Editing the
 list for one purpose silently changes the other two: deciding BED output
@@ -265,11 +294,11 @@ intentional.
 - **`cd` into the worktree before any ad-hoc script, then assert
   `'/f10-test-fix/' in fragmentomics_tools.__file__`.** Setting `PYTHONPATH`
   is **not** sufficient: with the shell's cwd at the repo root, `''` precedes
-  `PYTHONPATH` on `sys.path` and the import silently resolves to a checkout 59
-  commits behind with no `intervals.py`. `make test` is unaffected, which is
+  `PYTHONPATH` on `sys.path` and the import silently resolves to a checkout
+  that has no `intervals.py`. `make test` is unaffected, which is
   why this is easy to miss.
 - **`make test` DOES cover `tests/` now** — `PYTEST_ARGS` is
-  `test/ tests/ fragmentomics_tools/` (`Makefile:66`), so no separate run is
+  `test/ tests/ fragmentomics_tools/` (`PYTEST_ARGS` in the `Makefile`), so no separate run is
   needed. This reversed in October; the old instruction to run
   `PYTEST_ARGS="tests/ -q"` separately is obsolete. `make test-realdata` and
   `make test-equivalence` are still separate targets and are **not** in

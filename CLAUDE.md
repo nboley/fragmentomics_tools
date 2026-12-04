@@ -20,20 +20,20 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   and `tests/` is `background_model`. **The default `make test` collects
   both** (`PYTEST_ARGS` is `test/ tests/ fragmentomics_tools/`), plus the
   `fragmentomics_tools/` doctests.
-  Baselines measured on `version_2` at `b7ed13b` (2026-11-12, immediately after
-  merging `main`), all three by running them:
+  Baselines measured by the EM on `version_2` at `734b267` (2026-12-04), by
+  running them:
 
   | target | result |
   |---|---|
-  | `make test` | **2 failed / 1307 passed / 3 skipped / 3 xfailed**, total **1315** (489 s) |
-  | `make test-realdata` | **70 passed** (168 s) |
-  | `make test-equivalence` | **42 passed** (216 s) |
+  | `make test` | **2 failed / 1713 passed / 3 skipped**, total **1718** (833 s) |
+  | `make test-realdata` | **62 passed** (228 s) |
+  | `make test-equivalence` | not re-measured since **42 passed** at `b7ed13b` (2026-11-12) |
 
-  `make test` exits **2** at this baseline because of the two missing-data
-  failures; that is expected, not a regression. The **3 xfailed** are
-  deliberate: they pin a bare `AssertionError` on the widening path which
-  `python -O` strips, so the marker is `xfail(raises=AssertionError,
-  strict=True)` and it reports differently in each of three states. Older
+  `make test` exits nonzero at baseline because of the two missing-data
+  failures below; that is expected, not a regression. No test is marked
+  `xfail` any more: the widening refusal in `subset_by_region` is now a
+  `ValueError` (`3737d50`), so the old strict `xfail(raises=AssertionError)`
+  became an ordinary passing test. Older
   figures in this repo's history are not comparable — `make test` only began
   collecting `tests/` in October, so anything below ~1000 predates that.
   **Reconcile the TOTAL first** when two measurements disagree: it is
@@ -45,7 +45,8 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   optional `fbio`. A few `self.log()`-without-Trainer warnings in `tests/`
   are expected and harmless.
   **`test_formats.py` is PATH-sensitive and this has burned two agents.**
-  It drives the `bedToBigBed`, `tabix` and `bedtools` *binaries*. Without them
+  It drives the `bedToBigBed` and `tabix` *binaries* (plus the other `ucsc-*`
+  tools `formats.py` shells out to), not `bedtools`. Without them
   on `PATH` roughly 40 `test_formats.py` tests fail and none of it is a
   regression. The `Makefile` puts `$(PYTHON)`'s own `bin/` first on `PATH` so
   `make test` is self-contained; the failing figure is what you get running
@@ -70,8 +71,9 @@ those, but treat the *rules* as binding unless the owner says otherwise.
 
 ## Use the library — do not hand-roll genomic logic
 
-`dataframe.py` / `region.py` / `fragment_array/` already implement the
-interval, region and fragment machinery. Reimplementing it by hand is a
+`dataframe.py` / `intervals.py` / `geometry.py` / `region.py` /
+`fragment_array/` already implement the interval, region and fragment
+machinery. Reimplementing it by hand is a
 recurring failure mode here: it produces two implementations of one rule that
 are free to drift apart at boundaries (half-open vs inclusive, padding,
 strand), and the divergence fails *silently*.
@@ -82,20 +84,23 @@ Sanctioned entry points:
 |---|---|
 | Load a BED | `RegionDataFrame.from_bed(path, ref=...)` — `ref` is **required** |
 | Merge several BEDs | `RegionDataFrame.from_beds_merged(...)` |
-| Blacklist / exclusion filtering | `intervals.overlap_indices(a, b, how="anti")` |
+| Blacklist / exclusion filtering | `a.iloc[intervals.overlap_indices(a, b, how="anti").a_pos]` |
 | Boolean overlap mask | `intervals.overlaps(a, b)` |
-| Overlap index pairs | `intervals.overlap_indices(a, b)` |
+| Overlap index pairs | `intervals.overlap_indices(a, b)` — returns row *positions* (`a_pos`, `b_pos`), not index labels |
 | Merge overlapping intervals | `intervals.merge(rdf)` |
 | Nearest neighbours | `intervals.nearest(a, b)` |
 | Connected components | `intervals.cluster(a)` or `intervals.cluster(a, b)` |
-| Resize / pad regions | `.expand_regions(...)`, `.resize_regions(...)` |
+| Resize / pad regions | `.expand_regions(...)`, `.resize_regions(...)`, `.truncate_regions(...)` — the *methods*; on an SRDF the `geometry` free functions skip the fragment-array coupling |
+| Tile regions into windows | `.bin_regions_into_windows(window_size, stride=...)` — no `mode`; regions must already fit |
 | Attach fragments to regions | `SampleAndRegionDataFrame.attach_fragment_arrays(...)` |
 | Per-region fragment loading | `RegionFragmentArray.from_fragments_h5(...)` |
 
 The interval algebra lives in `fragmentomics_tools.intervals`, backed by
-`bioframe`. The library no longer imports `pybedtools` — it is kept only in
-`environment.yml` for `scripts/build_inactive_regions.py`, which uses it
-directly and handles the `bedtools`-on-`PATH` hazard itself.
+`bioframe`; resizing and binning live in `fragmentomics_tools.geometry`, and
+the `RegionDataFrame` methods delegate to it. The library no longer imports
+`pybedtools` — it is kept only in `environment.yml` and `requirements.in` for
+`scripts/band_model/build_inactive_regions.py`, which uses it directly and handles the
+`bedtools`-on-`PATH` hazard itself.
 
 ## Superseded code — do not build on it
 
