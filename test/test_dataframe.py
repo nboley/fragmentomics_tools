@@ -22,10 +22,12 @@ Deleted (15 tests): 10 were dead code that never ran -- they depended on an
 
 Library defect found during triage (reported, now fixed):
     ``intersect_with_rdf`` did not return geometric intersections — it returned
-    whole A intervals joined on overlap.  It has been renamed to
-    ``join_on_overlap`` to reflect its actual behaviour; the old name raises
-    AttributeError.  test_intersect_region_dataframe below asserts current
-    behaviour via the new name.
+    whole A intervals joined on overlap.  It was renamed to ``join_on_overlap``
+    to reflect its actual behaviour, then removed for 2.0.0 (CHANGELOG B17):
+    ``intersect_region_dataframes`` no longer joins at all.  It now returns
+    the rows of the first frame that overlap every later frame, once each,
+    with the first frame's columns only.  test_intersect_region_dataframe
+    below asserts the current subset behaviour.
 """
 import tempfile
 
@@ -94,23 +96,62 @@ def test_split_on_contig():
 
 
 def test_intersect_region_dataframe():
-    """Intersection of two synthetic RDFs returns expected overlapping regions.
+    """intersect_region_dataframes keeps the first frame's rows that overlap
+    every later frame, once each, with the first frame's columns only
+    (CHANGELOG B17) -- it is a subset, not a join.
 
-    intersect_region_dataframes keeps A rows that overlap B.
+    Coordinates are half-open [start, stop); two intervals overlap when
+    max(starts) < min(stops).
     """
     rdf_1 = RegionDataFrame.from_regions(
-        [Region("chr1", 1000, 1500), Region("chr1", 2000, 2100)], ref="hg19"
+        [
+            Region("chr1", 1000, 1500),  # R0: overlaps B0 only
+            Region("chr1", 2000, 2100),  # R1: overlaps B0 only
+            Region("chr1", 5000, 6000),  # R2: overlaps BOTH B2 and B3
+            Region("chr1", 9000, 9100),  # R3: overlaps nothing in B
+        ],
+        ref="hg19",
     )
     rdf_2 = RegionDataFrame.from_regions(
-        [Region("chr1", 1300, 2100), Region("chr3", 4000, 4100)], ref="hg19"
+        [
+            Region("chr1", 1300, 2100),  # B0
+            Region("chr3", 4000, 4100),  # B1: overlaps nothing in A
+            Region("chr1", 5000, 5500),  # B2
+            Region("chr1", 5400, 6000),  # B3
+        ],
+        ref="hg19",
     )
 
-    intersection_rdf = intersect_region_dataframes([rdf_1, rdf_2])
-    assert isinstance(intersection_rdf, RegionDataFrame)
-    intersection_regions = list(intersection_rdf.iter_regions())
-    # Both A intervals overlap B's chr1:1300-2100:
-    assert intersection_regions[0] == Region("chr1", 1000, 1500, ref="hg19")
-    assert intersection_regions[1] == Region("chr1", 2000, 2100, ref="hg19")
+    # Two-frame subset: R3 is dropped (no overlap); R2 appears ONCE even
+    # though it overlaps two B rows. The old join (B17) would instead give
+    # 4 rows (one per A/B overlap pair) with B's columns suffixed.
+    two_frame = intersect_region_dataframes([rdf_1, rdf_2])
+    assert isinstance(two_frame, RegionDataFrame)
+    assert list(two_frame.columns) == list(rdf_1.columns)
+    assert len(two_frame) == 3
+    assert list(two_frame.iter_regions()) == [
+        Region("chr1", 1000, 1500, ref="hg19"),
+        Region("chr1", 2000, 2100, ref="hg19"),
+        Region("chr1", 5000, 6000, ref="hg19"),
+    ]
+
+    # Three-frame chaining: R1 overlaps B0 but nothing in the third frame,
+    # so it drops out at this stage; R0 and R2 survive both later frames.
+    rdf_3 = RegionDataFrame.from_regions(
+        [
+            Region("chr1", 1000, 1600),  # C0: overlaps R0
+            Region("chr1", 5100, 5900),  # C1: overlaps R2
+            Region("chr3", 4000, 4100),  # C2: overlaps nothing kept
+        ],
+        ref="hg19",
+    )
+    three_frame = intersect_region_dataframes([rdf_1, rdf_2, rdf_3])
+    assert list(three_frame.columns) == list(rdf_1.columns)
+    assert len(three_frame) == 2
+    assert list(three_frame.iter_regions()) == [
+        Region("chr1", 1000, 1500, ref="hg19"),
+        Region("chr1", 5000, 6000, ref="hg19"),
+    ]
 
 
 def test_lift_over_no_id_column():
