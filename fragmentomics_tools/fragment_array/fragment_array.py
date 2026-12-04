@@ -959,12 +959,21 @@ class FragmentArray:
         if positions is None:
             positions = self.COVERAGE_POSITIONS
         else:
+            if isinstance(positions, str):
+                raise TypeError(
+                    f"positions must be a list/tuple of position names, not a "
+                    f"bare str; got {positions!r} (pass [{positions!r}] for one position)"
+                )
             unknown = set(positions) - set(self.COVERAGE_POSITIONS)
             if unknown:
                 raise ValueError(
                     f"Unknown positions {sorted(unknown)}; choose from {self.COVERAGE_POSITIONS}"
                 )
             positions = tuple(p for p in self.COVERAGE_POSITIONS if p in positions)
+            if not positions:
+                raise ValueError(
+                    f"positions must select at least one of {self.COVERAGE_POSITIONS}; got an empty selection"
+                )
         builders = {
             "first": "get_first_covered_base_array",
             "last": "get_last_covered_base_array",

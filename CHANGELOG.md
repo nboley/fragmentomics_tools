@@ -515,9 +515,14 @@ guard every fragment failed the "> 4 non-CpG cytosines" test and
 
 **B48. `build_coverage_counts` takes `positions=`.** It selects which of
 `"first"`, `"last"` and `"midpoint"` arrays to build; the default builds all
-three, as before. An unknown name raises `ValueError`. The method now has a
-docstring for its return value: a Series with a `(strand, fl_band, position)`
-`MultiIndex`. Results with the default are unchanged.
+three, as before. An unknown name raises `ValueError`. A bare `str` (e.g.
+`positions="midpoint"`) raises `TypeError` instead of iterating its
+characters as position names; an empty selection (`positions=[]`) raises
+`ValueError` instead of returning an empty, silently-useless result. The
+method now has a docstring for its return value: a Series with a
+`(strand, fl_band, position)` `MultiIndex`. Results with the default are
+unchanged.
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
 
 **B49. `subset_by_fragment_strand` documentation.** It returns one array, the
 fragments on the given strand. Its docstring and `API_DOCUMENTATION.md` said

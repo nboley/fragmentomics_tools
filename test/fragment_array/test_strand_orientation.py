@@ -188,6 +188,14 @@ class TestBuildCoverageCountsPositions:
         with pytest.raises(ValueError, match="Unknown positions"):
             self._fa().build_coverage_counts(positions=["mid"])
 
+    def test_bare_str_positions_raises(self):
+        with pytest.raises(TypeError):
+            self._fa().build_coverage_counts(positions="midpoint")
+
+    def test_empty_positions_raises(self):
+        with pytest.raises(ValueError):
+            self._fa().build_coverage_counts(positions=[])
+
 
 class TestCalcGeneCovBiasStrand:
     # offset 5000 trims the gene's 5' half: only PLUS_FRAGS midpoints >= 5000
