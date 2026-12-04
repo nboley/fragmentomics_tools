@@ -240,13 +240,28 @@ class TestReorderColumns:
         assert list(result.columns)[:3] == ["contig", "start", "stop"]
 
 
+def _make_stranded_rdf():
+    return RegionDataFrame.from_regions(
+        [Region("chr1", 100, 200, strand="-"), Region("chr1", 300, 400, strand="+"),
+         Region("chr2", 500, 600)], ref="hg19",
+    )
+
+
+def _make_stranded_srdf():
+    srdf = _make_srdf()
+    srdf["strand"] = ["-", "+"]
+    return srdf
+
+
 class TestBedDf:
-    """bed_df selects _critical_bed_columns; SRDF drops sample_id and frag_h5."""
+    """bed_df writes contig, start, stop and each row's own strand (B18);
+    SRDF drops sample_id and frag_h5. Fixtures are stranded so a strand
+    column that is always "." cannot pass (audit H3)."""
 
     def test_rdf_bed_df_columns(self):
-        rdf = _make_rdf()
-        bed = rdf.bed_df
+        bed = _make_stranded_rdf().bed_df
         assert list(bed.columns) == ["contig", "start", "stop", "strand"]
+        assert list(bed["strand"]) == ["-", "+", "."]
 
     def test_rdf_bed_df_values(self):
         rdf = _make_rdf()
@@ -255,18 +270,15 @@ class TestBedDf:
         assert list(bed["start"]) == [100, 300, 500]
 
     def test_srdf_bed_df_columns(self):
-        srdf = _make_srdf()
-        bed = srdf.bed_df
+        bed = _make_stranded_srdf().bed_df
         assert list(bed.columns) == ["contig", "start", "stop", "strand"]
+        assert list(bed["strand"]) == ["-", "+"]
         assert "sample_id" not in bed.columns
         assert "frag_h5" not in bed.columns
 
     def test_srdf_save_as_bed_roundtrip(self):
-        srdf = _make_srdf()
+        srdf = _make_stranded_srdf()
         with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
             srdf.save_as_bed(f.name)
-            lines = Path(f.name).read_text().strip().split("\n")
-        assert len(lines) == 2
-        fields = lines[0].split("\t")
-        assert len(fields) == 4
-        assert fields[0] == "chr1"
+            text = Path(f.name).read_text()
+        assert text == "chr1\t100\t200\t-\nchr2\t300\t400\t+\n"

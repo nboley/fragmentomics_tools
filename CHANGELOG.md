@@ -221,9 +221,15 @@ order.**
 **B18. `bed_df` / `save_as_bed` on a `SampleAndRegionDataFrame` write 4
 columns, not 6.**
 - `sample_id` and `frag_h5` are no longer written; the output is `contig`,
-  `start`, `stop`, `strand`. `RegionDataFrame` output is unchanged.
-  (`12a76db`, owner decision D3) [Verified at HEAD; `main` figure from the
-  commit message]
+  `start`, `stop`, `strand`. (`12a76db`, owner decision D3) [Verified at
+  HEAD; `main` figure from the commit message]
+- The `strand` field now carries each row's own strand, for
+  `RegionDataFrame` and `SampleAndRegionDataFrame`. Before, `bed_df`
+  selected only `contig`, `start`, `stop` and the constructor re-added
+  `strand="."`, so every row was written as `.` (test audit H3; same on
+  `main`). A missing strand is written as `.`. Stranded inputs therefore
+  produce different files, and `bed_df.drop_duplicates()` keeps rows that
+  differ only in strand.
 
 ### New errors
 

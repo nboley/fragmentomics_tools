@@ -940,7 +940,12 @@ class RegionDataFrame(DataFrameBase):
 
     @property
     def bed_df(self):
-        return self.copy(deep=True)[self._critical_bed_columns]
+        # Each row keeps its own strand (CHANGELOG B18). A missing strand
+        # (from_regions stores None for a strandless Region) is written as
+        # BED's ".", not as an empty field.
+        bed = self.copy(deep=True)[self._critical_bed_columns + ["strand"]]
+        bed["strand"] = bed["strand"].where(bed["strand"].notna(), ".")
+        return bed
 
     def save_as_bed(self, path):
         self.bed_df.to_csv(path, index=False, sep="\t", header=False)
