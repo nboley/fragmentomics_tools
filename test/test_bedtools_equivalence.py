@@ -630,7 +630,7 @@ class TestClosestSynthetic:
             our_dists[a_key] = int(row.distance)
 
         # Not vacuous: bedtools reported every A row, and we report no extra
-        # or missing keys (2.0.0 audit L4).
+        # or missing keys.
         assert len(bt_dists) == len(gaps)
         assert our_dists.keys() == bt_dists.keys()
         for key in bt_dists:
@@ -644,7 +644,7 @@ class TestClosestSynthetic:
 class TestSameStrandMergeCluster:
     """``merge``/``cluster(same_strand=True)`` against ``merge -s``/``cluster -s``.
 
-    Audit M3: bedtools leaves out rows whose strand is ``.``. The frame mixes
+    bedtools leaves out rows whose strand is ``.``. The frame mixes
     overlapping ``.`` rows, overlapping ``+`` rows and a ``-`` row nested
     inside the ``+`` pair.
     """

@@ -92,7 +92,7 @@ def _positional(*frames):
 
 
 def _unmatched_pairs(a_pos, b_pos, extra_col, extra_fill):
-    """Pair rows with no partner, for an empty input (audit M6).
+    """Pair rows with no partner, for an empty input.
 
     An empty frame is an ordinary input -- the result of a filter -- but
     ``bioframe`` cannot take one: a zero-row slice fails inside
@@ -297,10 +297,7 @@ def overlap_indices(
 
         # bedtools `-r`: the fraction requirement applies reciprocally, i.e.
         # `min_frac_a` must be met against BOTH A and B. Without it the two
-        # thresholds are independent. An earlier version made `reciprocal`
-        # compute `frac_a_ok & frac_b_ok`, which is identical to the branch
-        # below it whenever both thresholds are set and a no-op otherwise --
-        # the flag could not change any result.
+        # thresholds are independent.
         if reciprocal:
             keep = (ob >= (min_frac_a * a_lens)) & (ob >= (min_frac_a * b_lens))
         else:
@@ -341,12 +338,9 @@ def overlaps(
     The most-used operation in the family, which is why it has its own name
     rather than being spelled out at each call site.
 
-    Computed **per row**, not per index label. An earlier version was
-    `a.index.isin(pairs.a_index)`, which is label membership: when two rows
-    share an index label and only one of them overlaps, `isin` marks *both*
-    True. `pd.concat` without `ignore_index=True` produces exactly that frame.
-    Building the mask positionally makes the result independent of whatever
-    index the caller happens to carry.
+    Computed **per row**, not per index label: when two rows share an index
+    label and only one of them overlaps, only that row is True. The mask is
+    built positionally, so the result does not depend on the caller's index.
 
     Parameters
     ----------
@@ -587,8 +581,7 @@ def _cluster_df(df, min_dist, same_strand):
     column at all) gets the label ``-1``: it belongs to no cluster.
     ``bedtools merge -s`` and ``cluster -s`` drop such rows from their output
     (verified on 2.31.1), so ``merge`` drops them and ``cluster`` reports a
-    null label (audit M3). An earlier version gave each one a cluster of its
-    own, which ``merge`` turned into an output row.
+    null label.
     """
     import bioframe
 
@@ -649,7 +642,7 @@ def merge(
     _check_min_dist(min_dist)
 
     if len(a) == 0:
-        # Empty input (M6): bioframe cannot cluster zero rows.
+        # Empty input: bioframe cannot cluster zero rows.
         empty = pd.DataFrame({
             "contig": pd.Series([], dtype=object),
             "start": pd.Series([], dtype="int64"),

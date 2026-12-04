@@ -263,7 +263,7 @@ class TestOverlapIndicesCornerCases:
         """Invalid how values raise ValueError."""
         a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
         b = _rdf({"contig": ["chr1"], "start": [150], "stop": [250]})
-        # Match the echoed bad value, not the wording (2.0.0 audit L3).
+        # Match the echoed bad value, not the wording.
         with pytest.raises(ValueError, match="bogus"):
             overlap_indices(a, b, how="bogus")
 
@@ -1204,7 +1204,7 @@ class TestRefMismatchRaises:
     audit finding M1.
 
     Each test matches the type plus the offending ref, which the message must
-    name, rather than the sentence around it (2.0.0 audit L3).
+    name, rather than the sentence around it.
     """
 
     def _pair(self, ref_a="hg38", ref_b="hg19"):

@@ -1,18 +1,17 @@
 """Input-shape contracts for ``fragmentomics_tools.intervals``.
 
-Audit findings M3, M6 and M7 (``docs/pending/release_2_0_0/test_audit/AUDIT.md``).
-Every expected value below is hand-computed in half-open coordinates; the M3
-values were also checked against ``bedtools`` 2.31.1 ``merge -s`` / ``cluster -s``
+Every expected value below is hand-computed in half-open coordinates; the
+``same_strand`` values were also checked against ``bedtools`` 2.31.1 ``merge -s`` / ``cluster -s``
 (the CLI differential lives in ``test_bedtools_equivalence.py``).
 
-* **M3** -- under ``same_strand=True``, ``merge`` and ``cluster`` treat a row
+* **Strandless rows** -- under ``same_strand=True``, ``merge`` and ``cluster`` treat a row
   whose strand is not ``+``/``-`` as having *no strand* and leave it out, as
   ``bedtools merge -s`` / ``cluster -s`` do. ``merge`` drops it; ``cluster``,
   whose result is aligned to *a*, gives it a null label.
-* **M6** -- an empty input returns an empty result with the normal columns from
+* **Empty input** -- an empty input returns an empty result with the normal columns from
   every operation. Two constructions: a zero-row ``.iloc[[]]`` slice, and
   ``from_bed`` on an empty file, whose columns come back object-dtype.
-* **M7** -- a plain ``pandas.DataFrame`` carries no ref and never conflicts
+* **Plain frames** -- a plain ``pandas.DataFrame`` carries no ref and never conflicts
   (ref rule; CHANGELOG B19), so it is accepted in every argument position.
 """
 
@@ -41,7 +40,7 @@ def _coords(df):
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# M3 — merge / cluster with same_strand=True on strandless rows
+# merge / cluster with same_strand=True on strandless rows
 # ═══════════════════════════════════════════════════════════════════════
 
 def _mixed_strands():
@@ -116,7 +115,7 @@ class TestSameStrandStrandless:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# M6 — empty input
+# Empty input
 # ═══════════════════════════════════════════════════════════════════════
 
 def _one():
@@ -146,7 +145,7 @@ _PAIR_COLS = ["a_pos", "b_pos", "overlap_bases"]
 
 class TestEmptyInput:
     def test_from_bed_empty_really_is_object_dtype(self, tmp_path):
-        """Guard that the fixture builds the case the audit reported."""
+        """Guard that the fixture builds an object-dtype empty frame."""
         e = _empty_from_bed(tmp_path)
         assert len(e) == 0
         assert e["start"].dtype == object
@@ -218,7 +217,7 @@ class TestEmptyInput:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# M7 — plain DataFrame arguments
+# Plain DataFrame arguments
 # ═══════════════════════════════════════════════════════════════════════
 
 def _plain(start=150, stop=160, strand=None):
@@ -268,7 +267,7 @@ class TestPlainDataFrame:
 
     def test_merge_same_strand_plain_without_strand_column(self):
         """No strand column means every row is strandless, so nothing survives
-        ``same_strand=True`` (M3)."""
+        ``same_strand=True``."""
         m = merge(pd.DataFrame({"contig": ["chr1"], "start": [0], "stop": [10]}),
                   same_strand=True)
         assert len(m) == 0
