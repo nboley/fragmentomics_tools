@@ -449,8 +449,8 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
   - :param n: number of fragments to keep
 - `downsampled_frag_lens(self, frag_len_acceptance_prbs)`
   - Downsample self where the acceptance probability for a fragment is taken from frag_len_acceptance_prbs.
-- `drop_duplicate_fragments(self, include_strand=True)`
-  - Keep one fragment per distinct (start, stop, fragment strand); strand is part of the key when `include_strand=True` and the array has fragment strands. `include_strand=False` keys on (start, stop) only.
+- `drop_duplicate_fragments(self, include_strand=False)`
+  - Keep one fragment per distinct (start, stop); strand is also part of the key when `include_strand=True` and the array has fragment strands, so same-coordinate fragments on opposite strands both survive. Pass `include_strand=True` for strand-asymmetry work.
 - `first_covered_base_counts(self)`
 - `first_covered_bases_0(self)`
 - `frag_str(frags)`

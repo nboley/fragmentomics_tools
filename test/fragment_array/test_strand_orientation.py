@@ -88,18 +88,22 @@ class TestDropDuplicateFragmentsStrand:
             length=100,
         )
 
-    def test_opposite_strands_both_survive(self):
+    def test_opposite_strands_collapse_by_default(self):
         out = self._fa(["+", "-"]).drop_duplicate_fragments()
+        assert out.n_fragments == 1
+
+    def test_opposite_strands_both_survive_with_include_strand(self):
+        out = self._fa(["+", "-"]).drop_duplicate_fragments(include_strand=True)
         assert out.n_fragments == 2
         assert sorted(out.fragment_strands.tolist()) == ["+", "-"]
 
     def test_same_strand_collapses(self):
         assert self._fa(["+", "+"]).drop_duplicate_fragments().n_fragments == 1
 
-    def test_include_strand_true_is_default(self):
+    def test_include_strand_false_is_default(self):
         fa = self._fa(["+", "-"])
-        explicit = fa.drop_duplicate_fragments(include_strand=True)
-        assert explicit.n_fragments == fa.drop_duplicate_fragments().n_fragments == 2
+        explicit = fa.drop_duplicate_fragments(include_strand=False)
+        assert explicit.n_fragments == fa.drop_duplicate_fragments().n_fragments == 1
 
     @pytest.mark.parametrize("strands", [["+", "-"], ["+", "+"], ["-", "-"]])
     def test_strand_blind_key_collapses(self, strands):
@@ -118,7 +122,8 @@ class TestDropDuplicateFragmentsStrand:
         out = fa.drop_duplicate_fragments(include_strand=False)
         assert sorted(zip(out.starts_0.tolist(), out.stops_0.tolist())) == [
             (10, 60), (10, 61), (11, 60)]
-        assert fa.drop_duplicate_fragments().n_fragments == 4
+        assert fa.drop_duplicate_fragments().n_fragments == 3
+        assert fa.drop_duplicate_fragments(include_strand=True).n_fragments == 4
 
 
 class TestCalcTssCovBiasStrand:

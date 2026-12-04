@@ -459,25 +459,6 @@ removed.**
 - To keep genomic order, pass `make_data_direction_match_strand=False`.
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
-**B46. `drop_duplicate_fragments(include_strand=True)` keeps opposite-strand
-duplicates.**
-- With the default `include_strand=True`, the key is (start, stop, fragment
-  strand) when the array has fragment strands; before it was (start, stop).
-  Two fragments with the same coordinates on opposite strands both survive.
-  Same-strand duplicates still collapse to one. Arrays without fragment
-  strands are unchanged.
-- `include_strand=False` keys on (start, stop), the previous behaviour.
-- `background_model.band_model.preprocess` (with `dedup=True`),
-  `background_model.simulator.measure` and `scripts/ctcf/ctcf_pileup_run.py`
-  pass `include_strand=False`, so background-model results do not change.
-  `scripts/band_model/count_region_fragments.py` works on raw coordinate
-  arrays and keeps its own (start, stop) key.
-- Callers on the default now count both strands of one molecule:
-  `analysis.strand_bias`, the `bias_correction` package and
-  `public_data_resources.features`.
-  [Verified: `test/fragment_array/test_strand_orientation.py`,
-  `tests/test_simulator_measure.py`]
-
 **B47. `analysis.strand_bias.calc_tss_cov_bias` is correct on minus-strand
 genes.**
 - A minus-strand `RegionFragmentArray` is now oriented inside the function
@@ -491,8 +472,7 @@ genes.**
 - New `offset=2000` argument replaces the module global `offset`, which is
   removed. A strandless `RegionFragmentArray` raises `TypeError` (was
   `AssertionError`).
-- `make_tss_exp_vs_bias_df` keeps only plus-strand rows, so its scores change
-  only through B46.
+- `make_tss_exp_vs_bias_df` keeps only plus-strand rows.
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
 **B47b. `analysis.strand_bias.calc_gene_cov_bias` is correct on
@@ -548,6 +528,19 @@ it returned two. Behaviour is unchanged.
   `from_fragments_h5`.
 - `RegionDataFrame.concat` and `&` accept a plain DataFrame in any position.
   (`7e54720`)
+- **`drop_duplicate_fragments(include_strand=False)`: new optional
+  parameter.** The default stays (start, stop), unchanged from before this
+  branch. `include_strand=True` opts in to keying on (start, stop, fragment
+  strand) too, so same-coordinate fragments on opposite strands both survive;
+  same-strand duplicates still collapse to one. Arrays without fragment
+  strands are unchanged either way.
+  `background_model.band_model.preprocess` (with `dedup=True`),
+  `background_model.simulator.measure` and `scripts/ctcf/ctcf_pileup_run.py`
+  pass `include_strand=False` explicitly, documenting intent.
+  `scripts/band_model/count_region_fragments.py` works on raw coordinate
+  arrays and keeps its own (start, stop) key.
+  [Verified: `test/fragment_array/test_strand_orientation.py`,
+  `tests/test_simulator_measure.py`]
 
 ## Known limits (not fixed in 2.0.0)
 

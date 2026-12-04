@@ -1067,14 +1067,14 @@ class FragmentArray:
         mask = self.fragment_strands == strand
         return self.subset(mask, validate_data=False)
 
-    def drop_duplicate_fragments(self, include_strand=True):
-        """Keep one fragment per distinct (start, stop, fragment strand).
+    def drop_duplicate_fragments(self, include_strand=False):
+        """Keep one fragment per distinct (start, stop[, fragment strand]).
 
-        With ``include_strand=True`` (default), fragment strand is part of the
-        key when the array has fragment strands, so same-coordinate fragments
-        on opposite strands both survive. With ``include_strand=False`` the
-        key is (start, stop) only. The kept fragments come out sorted by the
-        key.
+        With ``include_strand=False`` (default), the key is (start, stop)
+        only. With ``include_strand=True``, fragment strand is also part of
+        the key when the array has fragment strands, so same-coordinate
+        fragments on opposite strands both survive -- pass this for
+        strand-asymmetry work. The kept fragments come out sorted by the key.
         """
         key = [self.starts_0, self.stops_0]
         if include_strand and self.fragment_strands is not None:
