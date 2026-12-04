@@ -103,9 +103,11 @@ API that both trees satisfy identically. **Suite parity is not evidence that a
 refactor of this shape preserves behaviour.**
 
 **The reference is now frozen as DATA, not code** (`ad8d6f3`).
-`test/fixtures/srdf_differential_manifest.tsv` holds 919 rows — 8 transforms ×
-5 datasets, digesting **every** `RegionFragmentArray.__init__` field with the
-list derived from the signature, plus 16 refusal rows. Both the override path
+`test/fixtures/srdf_differential_manifest.tsv` holds 911 rows — 8 transforms ×
+4 datasets (`plain`, `weighted`, `reindexed`, `oriented`), digesting **every**
+`RegionFragmentArray.__init__` field with the list derived from the signature,
+including 8 refusal rows. The relabelled `hg19` dataset was retired on
+2026-12-04 by an owner-approved, diff-verified removal of exactly 8 rows. Both the override path
 and the hook path are asserted against it, so 4a-ii has something to check
 itself against after the overrides are gone. The live-vs-live differential
 cannot survive 4a-ii: its opening `assert any(stale)` requires the layer-2 free

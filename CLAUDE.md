@@ -180,10 +180,12 @@ forward.
   `raise`, not an `assert`, so `python -O` cannot strip it; do not "tidy" it
   into an assert.
 - **`test/fixtures/srdf_differential_manifest.tsv` is a frozen reference, not a
-  fixture to regenerate.** 919 rows digesting **every**
+  fixture to regenerate.** 911 rows digesting **every**
   `RegionFragmentArray.__init__` field (list derived from the signature) for 8
-  SRDF geometry transforms × 5 datasets, captured from the override path, plus
-  16 refusal rows. It exists because the layering refactor deletes the override
+  SRDF geometry transforms × 4 datasets (`plain`, `weighted`, `reindexed`,
+  `oriented`), captured from the override path, including 8 refusal rows. The
+  relabelled `hg19` dataset was retired on 2026-12-04 by an owner-approved,
+  diff-verified removal of exactly 8 rows. It exists because the layering refactor deletes the override
   code that is currently the only reference for that behaviour. `status` is part
   of the comparison keys and `TestSrdfManifestIntegrity` guards coverage and the
   field list, so adding a constructor field fails until someone re-captures
