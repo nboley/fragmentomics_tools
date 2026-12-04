@@ -341,47 +341,6 @@ class TestOnResizeMatchesSrdfOverrides:
             n_frags += len(w.starts_0)
         assert n_frags > 0, f"{where}: comparison is vacuous"
 
-    # Overrides that accept `inplace`; bin_regions_into_windows does not.
-    INPLACE_OPS = [
-        ("resize_1024",
-         lambda s, ip: s.resize_regions(1024, inplace=ip),
-         lambda g, s: g.resize_regions(s, 1024, inplace=True)),
-        ("truncate_100_37",
-         lambda s, ip: s.truncate_regions(100, 37, inplace=ip),
-         lambda g, s: g.truncate_regions(s, 100, 37, inplace=True)),
-        ("resize_boundaries_shrink",
-         lambda s, ip: s._resize_region_boundaries(left=50, right=-80, inplace=ip),
-         lambda g, s: g._resize_region_boundaries(s, left=50, right=-80, inplace=True)),
-    ]
-
-    @pytest.mark.parametrize("dataset", ["weighted", "reindexed"])
-    @pytest.mark.parametrize("label,override,free", INPLACE_OPS,
-                             ids=[o[0] for o in INPLACE_OPS])
-    def test_inplace_keeps_callers_frame_in_sync(
-        self, srdfs, dataset, label, override, free,
-    ):
-        """`inplace=True` must leave the CALLER's frame, arrays included,
-        equal to the non-inplace result. The overrides achieve this because
-        `super()` returns the caller's own object and the override then
-        assigns `fragment_array` on it; 4a-ii's hook path must do the same,
-        which the second half simulates."""
-        from fragmentomics_tools import geometry
-
-        srdf = srdfs[dataset]
-        want = override(srdf.copy(), False)
-
-        caller = srdf.copy()
-        override(caller, True)
-        self._assert_frames_equal(caller, want, f"{dataset}/{label} override inplace")
-
-        caller = srdf.copy()
-        free(geometry, caller)
-        caller["fragment_array"] = [
-            fa.on_resize(region)
-            for region, fa in zip(caller.iter_regions(), caller["fragment_array"])
-        ]
-        self._assert_frames_equal(caller, want, f"{dataset}/{label} hook inplace")
-
     def test_discard_invalid_resizes_near_contig_end(self, srdfs):
         """Rows dropped mid-operation are where array/frame row alignment can
         slip. `discard_buffer_bp` is set so the row(s) whose shrunk window

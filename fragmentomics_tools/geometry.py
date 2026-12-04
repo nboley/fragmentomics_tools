@@ -54,7 +54,7 @@ def region_lengths(rdf: "RegionDataFrame") -> pd.Series:
 
 # ── center_on_summit ────────────────────────────────────────────────
 
-def center_on_summit(rdf: "RegionDataFrame", inplace: bool = False):
+def center_on_summit(rdf: "RegionDataFrame"):
     """Move each region, keeping its length ``L``, so it is centred on its summit.
 
     ``summit`` is either an absolute coordinate inside ``[start, stop)`` or,
@@ -74,7 +74,7 @@ def center_on_summit(rdf: "RegionDataFrame", inplace: bool = False):
             "Must contain a 'summit' column to center on the summit."
         )
 
-    rdf = rdf if inplace else rdf.copy()
+    rdf = rdf.copy()
     lengths = (rdf.stop - rdf.start).copy()
 
     if ((rdf.summit >= rdf.start) & (rdf.summit < rdf.stop)).all():
@@ -147,14 +147,10 @@ def _resize_region_boundaries(
     rdf: "RegionDataFrame",
     left: int = 0,
     right: int = 0,
-    inplace: bool = False,
     strand_aware: bool = False,
     discard_invalid_resizes: bool = False,
 ):
-    """Resize region boundaries by ``left``/``right``.
-
-    ``inplace`` is ignored when ``discard_invalid_resizes=True``.
-    """
+    """Resize region boundaries by ``left``/``right``."""
     if strand_aware:
         neg_mask = rdf.strand == "-"
 
@@ -174,10 +170,7 @@ def _resize_region_boundaries(
     else:
         _error_on_invalid_new_starts(new_starts)
         _error_on_invalid_new_stops(rdf, new_stops)
-        if inplace:
-            result = rdf
-        else:
-            result = rdf.copy()
+        result = rdf.copy()
         result["start"] = new_starts
         result["stop"] = new_stops
 
@@ -222,7 +215,6 @@ def expand_regions(
     /,
     left_amt: int = 0,
     right_amt: int = 0,
-    inplace: bool = False,
     strand_aware: bool = False,
     discard_invalid_resizes: bool = False,
 ):
@@ -237,7 +229,7 @@ def expand_regions(
     """
     check_nonneg_resize_amounts(left_amt, right_amt)
     return _resize_region_boundaries(
-        rdf, -left_amt, right_amt, inplace, strand_aware,
+        rdf, -left_amt, right_amt, strand_aware,
         discard_invalid_resizes,
     )
 
@@ -249,7 +241,6 @@ def truncate_regions(
     /,
     left_amt: int = 0,
     right_amt: int = 0,
-    inplace: bool = False,
     strand_aware: bool = False,
     discard_invalid_resizes: bool = False,
 ):
@@ -267,7 +258,7 @@ def truncate_regions(
     check_nonneg_resize_amounts(left_amt, right_amt)
     check_truncation_fits(rdf, left_amt, right_amt)
     return _resize_region_boundaries(
-        rdf, left_amt, -right_amt, inplace, strand_aware,
+        rdf, left_amt, -right_amt, strand_aware,
         discard_invalid_resizes,
     )
 
@@ -321,14 +312,12 @@ def check_new_size_positive(rdf: "RegionDataFrame", new_size) -> None:
 def resize_regions(
     rdf: "RegionDataFrame",
     new_size: Union[int, Sequence[int]],
-    inplace: bool = False,
     discard_invalid_resizes: bool = False,
     discard_buffer_bp: int = 0,
 ):
     from fragmentomics_tools.region import Region
 
-    if not inplace:
-        rdf = rdf.copy()
+    rdf = rdf.copy()
 
     check_new_size_alignment(rdf, new_size)
     # Normalise once: per-row sizes become an array, so every use below is

@@ -603,9 +603,9 @@ class RegionDataFrame(DataFrameBase):
         from fragmentomics_tools.geometry import region_lengths
         return region_lengths(self)
 
-    def center_on_summit(self, inplace=False):
+    def center_on_summit(self):
         from fragmentomics_tools.geometry import center_on_summit
-        return center_on_summit(self, inplace=inplace)
+        return center_on_summit(self)
 
     def center_regions_on_tf_motif(
         self,
@@ -616,7 +616,6 @@ class RegionDataFrame(DataFrameBase):
         batch_size: int = 30,
         cuda: bool = False,
         verify_motif_scores: bool = False,
-        inplace: bool = False,
         unique_regions: bool = False,
         shuffle_tf_motif: bool = False,
         default_jaspar: bool = False,
@@ -633,7 +632,6 @@ class RegionDataFrame(DataFrameBase):
          background, set this to True.
         :param unique_regions: Do you want to drop non-unique regions after the top tfs are found in each
          `tf_search_width` bp window?
-        :param inplace: Should these operations be performed in place?
         :param verify_motif_scores: Do you want a final verification that the coordinates match the tf top scores?
         :param cuda: Run this on cuda. Pretty fast on CPU for regions of size ~500.
         :param tf_search_width: width to search for TFs, regions are temporarily resized to this width.
@@ -659,8 +657,7 @@ class RegionDataFrame(DataFrameBase):
         if isinstance(target_tfs, str):
             target_tfs = [target_tfs]
 
-        if not inplace:
-            self = self.copy()
+        self = self.copy()
 
         if pfms is not None:
             tf_conv = TFConv1D(
@@ -967,13 +964,12 @@ class RegionDataFrame(DataFrameBase):
         self,
         left: int = 0,
         right: int = 0,
-        inplace: bool = False,
         strand_aware: bool = False,
         discard_invalid_resizes: bool = False,
     ):
         from fragmentomics_tools.geometry import _resize_region_boundaries
         return _resize_region_boundaries(
-            self, left, right, inplace, strand_aware,
+            self, left, right, strand_aware,
             discard_invalid_resizes,
         )
 
@@ -982,7 +978,6 @@ class RegionDataFrame(DataFrameBase):
         /,
         left_amt: int = 0,
         right_amt: int = 0,
-        inplace: bool = False,
         strand_aware: bool = False,
         discard_invalid_resizes: bool = False,
     ):
@@ -993,7 +988,7 @@ class RegionDataFrame(DataFrameBase):
         from fragmentomics_tools.geometry import check_nonneg_resize_amounts
         check_nonneg_resize_amounts(left_amt, right_amt)
         return self._resize_region_boundaries(
-            -left_amt, right_amt, inplace, strand_aware,
+            -left_amt, right_amt, strand_aware,
             discard_invalid_resizes,
         )
 
@@ -1002,7 +997,6 @@ class RegionDataFrame(DataFrameBase):
         /,
         left_amt: int = 0,
         right_amt: int = 0,
-        inplace: bool = False,
         strand_aware: bool = False,
         discard_invalid_resizes: bool = False,
     ):
@@ -1014,20 +1008,19 @@ class RegionDataFrame(DataFrameBase):
         check_nonneg_resize_amounts(left_amt, right_amt)
         check_truncation_fits(self, left_amt, right_amt)
         return self._resize_region_boundaries(
-            left_amt, -right_amt, inplace, strand_aware,
+            left_amt, -right_amt, strand_aware,
             discard_invalid_resizes,
         )
 
     def resize_regions(
         self,
         new_size: Union[int, Sequence[int]],
-        inplace: bool = False,
         discard_invalid_resizes: bool = False,
         discard_buffer_bp: int = 0,
     ):
         from fragmentomics_tools.geometry import resize_regions
         return resize_regions(
-            self, new_size, inplace, discard_invalid_resizes,
+            self, new_size, discard_invalid_resizes,
             discard_buffer_bp,
         )
 
@@ -1516,14 +1509,12 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         self,
         left: int = 0,
         right: int = 0,
-        inplace: bool = False,
         strand_aware: bool = False,
         discard_invalid_resizes: bool = False,
     ):
         self = super()._resize_region_boundaries(
             left=left,
             right=right,
-            inplace=inplace,
             strand_aware=strand_aware,
             discard_invalid_resizes=discard_invalid_resizes,
         )

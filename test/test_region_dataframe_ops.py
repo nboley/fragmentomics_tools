@@ -277,6 +277,40 @@ class TestCenterOnSummitStrand:
         assert int(out.start.iloc[0]) == self.SUMMIT - length // 2
 
 
+class TestGeometryFamilyHasNoInplace:
+    """Owner, 2026-12-01: `inplace` is dropped from the geometry family.
+    Layer 2 computes on a copy and refuses before any row changes, which an
+    in-place mutation would contradict."""
+
+    CALLS = [
+        ("center_on_summit", (), True),
+        ("_resize_region_boundaries", (), True),
+        ("expand_regions", (1, 1), True),
+        ("truncate_regions", (1, 1), True),
+        ("resize_regions", (50,), True),
+        ("center_regions_on_tf_motif", (["CTCF"],), False),  # method only
+    ]
+
+    PARAMS = [(n, a, v) for n, a, has_free in CALLS
+              for v in (("method", "free") if has_free else ("method",))]
+
+    @pytest.mark.parametrize("name,args,via", PARAMS,
+                             ids=[f"{n}-{v}" for n, _, v in PARAMS])
+    def test_inplace_is_rejected(self, name, args, via):
+        from fragmentomics_tools import geometry
+
+        frame = mixed_rdf()
+        frame["summit"] = frame.start + 1
+        before = frame.copy()
+        if via == "method":
+            fn = getattr(frame, name)
+        else:
+            fn = lambda *a, **k: getattr(geometry, name)(frame, *a, **k)
+        with pytest.raises(TypeError, match="inplace"):
+            fn(*args, inplace=True)
+        pd.testing.assert_frame_equal(pd.DataFrame(frame), pd.DataFrame(before))
+
+
 class TestResizeSeriesNewSize:
     """A Series new_size must carry the frame's exact index, or it raises."""
 
@@ -528,21 +562,6 @@ class TestAntiJoinReplacement:
 
 
 class TestResizeBoundaryConditions:
-    def test_discard_does_not_corrupt_self(self):
-        rdf = RegionDataFrame(
-            pd.DataFrame({
-                "contig": ["chr1", "chr1"],
-                "start": [10, 1000],
-                "stop": [100, 2000],
-            }),
-            ref="hg38",
-        )
-        original_starts = list(rdf.start)
-        rdf._resize_region_boundaries(
-            left=-50, inplace=True, discard_invalid_resizes=True
-        )
-        assert list(rdf.start) == original_starts
-
     def test_no_warning_when_zero_discarded(self, caplog):
         import logging
         rdf = RegionDataFrame(
