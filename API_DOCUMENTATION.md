@@ -267,7 +267,7 @@
 
 **Location**: dataframe.py
 
-**Description**: A `RegionDataFrame` with `sample_id` and `frag_h5` columns and, once attached, a `fragment_array` column. The geometry overrides keep attached fragment arrays in step with the regions; call the methods, not the `geometry` free functions, on a frame that may carry arrays.
+**Description**: A `RegionDataFrame` with `sample_id` and `frag_h5` columns and, once attached, a `fragment_array` column. The geometry overrides keep attached fragment arrays in step with the regions; call the methods, not the `geometry` free functions, on a frame that may carry arrays. Exceptions: `center_on_summit` and `center_regions_on_tf_motif` have no SRDF override, so on a frame with arrays they move the regions and leave the arrays at their old extent, with no error.
 
 **Methods**:
 

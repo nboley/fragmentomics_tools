@@ -71,8 +71,8 @@ not the plan: it would build a layer already marked for deletion.
 **Before this change, `pybedtools` was imported in exactly one library file**
 — `dataframe.py`. It was declared in three manifests — `environment.yml`,
 `pyproject.toml`, `recipe/recipe.yaml` — and supplies the `bedtools` binary.
-(It is also listed in `requirements.in`, which still carries it and does not
-list `bioframe`.)
+(It is also listed in `requirements.in`, next to `bioframe`, for
+`scripts/band_model/build_inactive_regions.py`.)
 Nothing else in the library needs that binary: the other declared externals
 (`htslib`, the `ucsc-*` tools) serve `formats.py`.
 
@@ -659,7 +659,7 @@ manual.
 **`2.0.0b1`** after Phase 1 was the plan; no such tag was cut (the repo's
 tags are `v1.4.0` and `v1.5.0`). The release is **`2.0.0`**, tagged when
 `version_2` merges to `main` — see the handoff. If a pre-release is ever cut,
-write it without a hyphen: `2.0.0-b1`
+write it without a hyphen, as `2.0.0b1`. `2.0.0-b1`
 is valid PEP 440 but normalises to `2.0.0b1`, while conda treats `-` as the
 version/build separator and rejects it inside a version — so the hyphenated
 spelling would make the wheel and the conda package disagree about their own
