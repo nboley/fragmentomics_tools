@@ -1583,13 +1583,21 @@ class RegionFragmentArray(FragmentArray):
 
     @property
     def midpoint_0(self) -> int:
-        """Index, in this array's OWN data order, of ``region.midpoint``.
+        """Index, in this array's OWN data order, of the site (D14).
 
-        ``reverse_strand`` flips the data but leaves ``self.region`` genomic,
-        so on a flipped array data index 0 is the genomic right edge.
+        Unflipped: ``region.midpoint - region.start``. ``reverse_strand``
+        flips the data and keeps the coordinates genomic, so on a flipped
+        array data index 0 is the genomic right edge. It ALSO flips the
+        strand label, and ``midpoint`` is strand-aware, so the relabel moves
+        it one base on even lengths. ``flip_strand()`` undoes the relabel:
+        the site is the pre-flip region's midpoint, at data index
+        ``region.stop - 1 - site``. An oriented minus-strand site therefore
+        sits at ``length // 2``, as D14 requires.
         """
-        offset = self.region.midpoint - self.region.start
-        return self.region.length - 1 - offset if self.is_flipped else offset
+        if not self.is_flipped:
+            return self.region.midpoint - self.region.start
+        site = self.region.flip_strand().midpoint
+        return self.region.stop - 1 - site
 
     @property
     def starts(self):

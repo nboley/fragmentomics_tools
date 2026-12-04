@@ -1044,33 +1044,41 @@ class TestStrandAwareMidpoint:
         assert Region("chr1", 1000, stop, strand).midpoint == 1000 + (stop - 1000) // 2
 
     @staticmethod
-    def _one_base_at_midpoint(region, flip):
-        """A 1 bp fragment on the genomic base the FINAL array's region
-        calls its midpoint. reverse_strand flips the region's strand, which
-        moves `midpoint` on even lengths, so the base is taken from the
-        region the array will carry."""
-        final_region = region.flip_strand() if flip else region
-        i = final_region.midpoint - region.start
-        rfa = RegionFragmentArray(np.array([i]), np.array([i + 1]), region,
-                                  max_frag_len=511)
-        return rfa.reverse_strand() if flip else rfa
+    def _one_base_at_d14_site(start, stop, strand):
+        """A 1 bp fragment on the D14 site of the ORIGINAL region: oriented
+        5'->3' index L//2, i.e. genomic start + L//2 on + and strandless,
+        stop - 1 - L//2 on -. Computed here from (start, stop, strand), never
+        from any array's region label."""
+        n = stop - start
+        i = (n - 1 - n // 2) if strand == "-" else n // 2
+        return RegionFragmentArray(np.array([i]), np.array([i + 1]),
+                                   Region("chr1", start, stop, strand),
+                                   max_frag_len=511)
 
-    @pytest.mark.parametrize("flip", [False, True], ids=["unflipped", "flipped"])
-    def test_midpoint_0_is_data_order_index_of_midpoint_base(self, flip):
-        """midpoint_0 indexes the array's OWN data order. On a flipped array
-        data index 0 is the genomic right edge."""
-        for rfa in mixed_srdf_with_arrays().fragment_array:
-            arr = self._one_base_at_midpoint(rfa.region, flip)
-            assert arr.is_flipped is flip
-            assert arr.region.midpoint == self._expected(
-                arr.region.start, arr.region.stop, arr.region.strand)
-            # Read the position from the data, both as starts_0 and as the
-            # dense pileup, rather than from any formula.
-            assert arr.dense_array.sum(axis=0).nonzero()[0].tolist() == [arr.starts_0[0]]
-            assert arr.midpoint_0 == arr.starts_0[0], (arr.region, flip)
-            r = arr.region
-            want = r.stop - 1 - r.midpoint if flip else r.midpoint - r.start
-            assert arr.midpoint_0 == want
+    @pytest.mark.parametrize("stop", [1100, 1101], ids=["evenL", "oddL"])
+    @pytest.mark.parametrize("orient,strand", [
+        ("none", "+"), ("none", "-"), ("none", "."),
+        # make_data_direction_match_strand raises TypeError on strandless.
+        ("match_strand", "+"), ("match_strand", "-"),
+        ("reverse_strand", "+"), ("reverse_strand", "-"), ("reverse_strand", "."),
+    ])
+    def test_midpoint_0_is_data_order_index_of_d14_site(self, orient, strand, stop):
+        """F1: midpoint_0 is the data-order index of the D14 site, on
+        unflipped, flipped strandless and flipped stranded (odd and even L)
+        arrays. The expectation is the fragment's own data position."""
+        n = stop - 1000
+        arr = self._one_base_at_d14_site(1000, stop, strand)
+        if orient == "match_strand":
+            arr = arr.make_data_direction_match_strand()
+            assert arr.is_flipped is (strand == "-")
+        elif orient == "reverse_strand":
+            arr = arr.reverse_strand()
+            assert arr.is_flipped
+        # Read the position from the data, as starts_0 and as the pileup.
+        assert arr.dense_array.sum(axis=0).nonzero()[0].tolist() == [arr.starts_0[0]]
+        assert arr.midpoint_0 == arr.starts_0[0], (orient, strand, stop)
+        if orient == "match_strand" and strand == "-":
+            assert arr.midpoint_0 == n // 2
 
     def test_midpoint_equals_summit_after_centering(self):
         rdf = mixed_rdf()
