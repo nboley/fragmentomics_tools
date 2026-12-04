@@ -1,0 +1,373 @@
+# fragmentomics_tools 2.0.0 — release notes (DRAFT)
+
+Compared with `main` / 1.5.0 (`d54fb59`). Drafted from `version_2` at
+`734b267`. Not yet released: `pyproject.toml` still declares `1.5.0`.
+
+2.0.0 is a clean break. Removed methods are gone, with no deprecation period
+and no compatibility shim. Everything that moved must be imported from its
+new home (see B30).
+
+Every entry carries an evidence tag. **[Verified]** means it was run on both
+`main` and HEAD (scripts under
+`/efs/analytics/nathanboley/em_evidence/version_2/docs_update/verify/`) or read in the code at
+HEAD. **[Inferred]** means it follows from reading the code but was not run.
+Strip the tags before publishing if you want.
+
+---
+
+## Highlights
+
+- **Interval algebra is a module, not methods.** `fragmentomics_tools.intervals`
+  has five free functions backed by `bioframe`: `overlap_indices`, `overlaps`,
+  `nearest`, `cluster`, `merge`. Thirteen `bedtools`-backed `RegionDataFrame`
+  methods are gone. The library no longer needs `pybedtools` or the
+  `bedtools` binary. (`7856498`, `63ae010`, `4115857`, `5f6f11d`)
+- **Geometry is a module.** Resizing, truncation, expansion, summit centring
+  and binning live in `fragmentomics_tools.geometry`; the `RegionDataFrame`
+  methods delegate to it. `FlDist` lives in `fragmentomics_tools.fldist`.
+  (`01eff15`)
+- **One reference per frame.** Operations between objects with different refs
+  raise. Only `lift_over` changes a frame's ref. Attaching fragments checks
+  the h5 against the frame's ref. (`6ee4f68`…`d50fe64`)
+- **Sites line up across strands (owner rule D14).** A site lands at the same
+  5'->3' index on both strands: `center_on_summit`, `Region.midpoint` and
+  `RegionFragmentArray.midpoint_0` follow it. (`e317266`, `eb0a8ce`, `615adc3`,
+  `a85f268`)
+- **`bin_regions_into_windows` has one behaviour.** `mode` is gone; regions
+  must already fit, and no window leaves its parent. (`94de686`, `b72bf36`)
+- **Bad input raises `ValueError`, not `AssertionError`.** These checks now
+  survive `python -O`. (`198a827`, `1e017c0`, `3737d50`)
+- **Import is lighter.** `import fragmentomics_tools.dataframe` loads 1,679
+  modules, down from 2,779 on `main`. [Verified, `biomarker_env`]
+
+---
+
+## Breaking changes and migration
+
+Notation: `a`, `b` are `RegionDataFrame`s on the same ref; `from fragmentomics_tools import intervals`.
+
+### Removed `RegionDataFrame` interval methods (`7856498`)
+
+`overlap_indices` and `nearest` return **row positions** (`a_pos`, `b_pos`),
+not index labels (`63ae010`). Select rows with `a.iloc[...]`. This stays
+correct when labels repeat, as they do after `bin_regions_into_windows`.
+
+**B1. `drop_overlapping_regions` removed.**
+- Old: `a.drop_overlapping_regions(b)`
+- New: `a.iloc[intervals.overlap_indices(a, b, how="anti").a_pos]`
+- Why: interval algebra moved to free functions; `bioframe` replaced
+  `pybedtools`. [Verified: method absent at HEAD; replacement pinned by
+  `test_drop_overlapping_regions_replacement`]
+
+**B2. `join_on_overlap` removed.**
+- Old: `a.join_on_overlap(b, sorted=False, rsuff="other", **intersect_kwargs)`
+  — one row per A/B pair, B's columns suffixed `_other`.
+- New: `idx = intervals.overlap_indices(a, b)`, then `a.iloc[idx.a_pos]` and
+  `b.iloc[idx.b_pos]`. The pair frame also carries `overlap_bases`.
+  `how=` gives `inner`/`left`/`right`/`outer`/`anti`; `min_frac_a`,
+  `min_frac_b`, `reciprocal` and `same_strand` replace the bedtools
+  `-f`/`-F`/`-r`/`-s` kwargs.
+- Why: the method serialised frames to BED text to carry columns through a
+  backend that cannot hold them. [Verified]
+
+**B3. `merge_regions` removed.**
+- Old: `a.merge_regions(**bedtools_kwargs)`
+- New: `intervals.merge(a, min_dist=0)`. `min_dist=0` joins book-ended
+  intervals (`bedtools merge -d 0`); `min_dist=None` joins only overlapping
+  ones. The result has `contig`, `start`, `stop` and `strand` ("." unless
+  `same_strand=True`). [Verified]
+
+**B4. `overlaps_rdf` removed.**
+- Old: `a.overlaps_rdf(b, max_distance=N)`
+- New: `intervals.overlaps(a, b, pad=N)` — a per-row boolean Series aligned to
+  `a`. A pair matches when the gap is strictly less than `pad`.
+- [Verified: identical masks for N in {0,1,2,5,6,7} on a toy frame;
+  [Inferred] identical in general, since both expand B by N on each side and
+  test half-open overlap.]
+
+**B5. `intersect_with_bed` removed.**
+- Old: `a.intersect_with_bed(path)`
+- New: `intervals.overlap_indices(a, RegionDataFrame.from_bed(path, ref=a.ref))`
+- Why: interval functions never take a file path; load first. [Verified]
+
+**B6. `get_overlapping_base_counts`, `bases_overlap_with_bed`,
+`bases_overlap_with_beds`, `overlaps_with_bed`, `overlaps_with_beds` removed.**
+- Old: `a.get_overlapping_base_counts(path)["counts"]` / `["max_counts"]`;
+  `a.bases_overlap_with_bed(path)`; `a.overlaps_with_bed(path, invert, min_size)`
+- New:
+  ```python
+  b = RegionDataFrame.from_bed(path, ref=a.ref)
+  ob = intervals.overlap_indices(a, b).groupby("a_pos").overlap_bases
+  counts = ob.sum().reindex(range(len(a)), fill_value=0)      # was ["counts"]
+  max_counts = ob.max().reindex(range(len(a)), fill_value=0)  # was ["max_counts"]
+  mask = max_counts > min_size                                 # was overlaps_with_bed
+  ```
+  The `*_beds` forms become a list comprehension over paths.
+- Why: no live callers; statistics are a `groupby` at the call site.
+  [Inferred from the removed code; not run]
+
+**B7. `get_interval_dict` removed.** No replacement; it existed only to serve
+`overlaps_rdf`. [Verified absent]
+
+**B8. `intersect_with_rdf` removed.** It was already a stub that raised
+`AttributeError`. Use B2. [Verified]
+
+**B9. `get_fragment_coverage_sum`, `get_fragment_coverage_track` (and their
+`_`-prefixed helpers) removed.** No replacement in the library; they had no
+live callers. For a fragment BED, count hits with
+`intervals.overlap_indices(a, from_bed(path, ref=a.ref)).groupby("a_pos").size()`;
+for h5 data, attach fragment arrays. [Verified absent]
+
+### Removed for scope (`28598e7`, `7856498`)
+
+**B10. `label_balanced` removed from `RegionDataFrame` and `SampleDataFrame`,
+with `get_indices_of_balanced_labels`.**
+- Old: `df.label_balanced("label", random_state=1)`
+- New: no library replacement. A call-site equivalent (different random draws):
+  ```python
+  labels = df["label"].to_numpy()
+  n = pd.Series(labels).value_counts().min()
+  rng = np.random.default_rng(seed)
+  pos = np.sort(np.concatenate([rng.choice(np.flatnonzero(labels == v), n, replace=False)
+                                for v in np.unique(labels)]))
+  df.iloc[pos]
+  ```
+- Why: owner decision; minority-class downsampling is not interval algebra.
+  It had about 30 notebook call sites. [Verified: method absent; snippet run]
+
+### Changed signatures
+
+**B11. `from_beds_merged` lost `bed_filter_callback`, and merges a single file
+too.**
+- Old: `RegionDataFrame.from_beds_merged(files, ref, chroms=None, bed_filter_callback=None)`
+- New: `RegionDataFrame.from_beds_merged(files, ref, chroms=None)`. To filter,
+  load with `from_bed`, filter the frame, `RegionDataFrame.concat`, then
+  `intervals.merge`.
+- **Result change for one file:** on `main` a single path returned
+  `from_bed(path)` unmerged, with all its columns. It now merges and returns
+  `contig`, `start`, `stop`, `strand="."`. Several files behave as before.
+- [Verified: one 4-row BED gave 4 rows with name/score/strand on `main` and 2
+  merged rows on HEAD]
+
+**B12. `attach_blacklist_regions` lost `rsuff` and never mutates.**
+- Old: `a.attach_blacklist_regions(path, rsuff="other")` — mutated `a` and
+  returned it when nothing overlapped; returned a new frame otherwise.
+- New: `a.attach_blacklist_regions(path)` — always a new frame. The column is
+  assigned by row position, so windows that share a parent's index label are
+  no longer annotated together (`c36b901`). [Verified]
+
+**B13. `bin_regions_into_windows` lost `mode`.**
+- Old: `rdf.bin_regions_into_windows(window_size, mode="valid"|"exact"|"full", stride=None)`
+  (`mode` was required; keyword-only on `SampleAndRegionDataFrame`).
+- New: `rdf.bin_regions_into_windows(window_size, stride=None)`. Passing
+  `mode=` raises `TypeError`.
+- Each region now yields `(L - window_size) // stride + 1` windows of exactly
+  `window_size` bp, all inside it. It raises `ValueError`, naming the row,
+  unless `L % stride == 0` and `L >= window_size`.
+- Migration:
+  - `mode="exact"`: drop `mode`. If `stride < window_size`, the window count
+    changes: old `exact` emitted `L / stride` windows and the last ones
+    overhung the parent by `window_size - stride` bp. Measured on
+    `chr1:1000-2000`, `window_size=200`, `stride=100`: 10 windows ending at
+    2100 on `main`, 9 ending at 2000 on HEAD. [Verified]
+  - `mode="valid"`: drop rows with `L < window_size`, then
+    `rdf.resize_regions(stride * (rdf.region_lengths // stride)).bin_regions_into_windows(window_size, stride)`.
+    This is a strand-aware centre trim, **not identical** to the old trim.
+    With `E = stride * (L // stride)`, it moves 1 bp against the old rule on
+    strand `+`/`.` when `L` is even and `E` odd, and on strand `-` when `L` is
+    odd and `E` even. [Verified on 4 rows, `window_size=3`; rule from the
+    `geometry.bin_regions_into_windows` docstring]
+  - `mode="full"`: no replacement (no consumer). Widen with `resize_regions`
+    first if you need it.
+- `SampleAndRegionDataFrame.bin_regions_into_windows` no longer refuses any
+  mode; it always subsets attached fragment arrays.
+- Why: one rule, no silent trim, no overhang. (`94de686`, `b72bf36`)
+
+### Results that change for the same call (D14 and fixes)
+
+**B14. `center_on_summit` moves minus-strand, even-length rows by 1 bp.**
+- The summit now lands at 5'->3' index `L // 2` on every strand. Plus-strand,
+  strandless and odd-length rows do not move. Minus-strand rows with even `L`
+  start 1 bp later.
+- Example: `chr1:100-110`, strand `-`, summit 105 → `100-110` on `main`,
+  `101-111` on HEAD. (`e317266`) [Verified]
+- Any meta-profile built from both strands shifts on the minus side.
+
+**B15. `Region.midpoint` is strand-aware.**
+- Minus strand: `stop - 1 - length // 2`, one base lower than before for even
+  lengths. `Region("chr1", 100, 110, "-").midpoint` was 105, is 104.
+  (`eb0a8ce`) [Verified]
+- Propagates to `RegionFragmentArray.midpoint`, `RegionFragmentArray.midpoint_0`
+  and `RegionFragmentMatrix.midpoint`, which forward to it. `Fragment.midpoint`
+  is unchanged. [Inferred from commit message and code]
+
+**B16. `RegionFragmentArray.midpoint_0` is an index in the array's own data
+order.**
+- On a flipped array (after `reverse_strand()`), it now indexes the site in
+  data order: `region.stop - 1 - <pre-flip region.midpoint>`. An oriented
+  minus-strand site sits at `length // 2`. On an unflipped array it is
+  `region.midpoint - region.start`, which moves with B15.
+- Example, unflipped, `chr1:100-110` strand `-`: 5 on `main`, 4 on HEAD.
+  (`615adc3`, `a85f268`) [Verified]
+
+**B17. `intersect_region_dataframes` returns a subset, not a join.**
+- Old: one row per A/B overlap pair from `join_on_overlap`, with B's columns
+  suffixed `_other`.
+- New: the rows of the first frame that overlap every later frame, once each,
+  with the first frame's columns only.
+- [Verified: same inputs gave 3 rows / 10 columns on `main`, 2 rows / 6
+  columns on HEAD]
+
+**B18. `bed_df` / `save_as_bed` on a `SampleAndRegionDataFrame` write 4
+columns, not 6.**
+- `sample_id` and `frag_h5` are no longer written; the output is `contig`,
+  `start`, `stop`, `strand`. `RegionDataFrame` output is unchanged.
+  (`12a76db`, owner decision D3) [Verified at HEAD; `main` figure from the
+  commit message]
+
+### New errors
+
+**B19. Cross-ref combination raises `ValueError`.**
+- `pd.concat`, `DataFrame.merge`, `DataFrame.join` and `pd.merge` on two
+  ref-carrying frames with different refs raise. On `main`, `pd.concat`
+  silently kept the first frame's ref. `RegionDataFrame.concat` and `&` keep
+  raising, with a one-line message. A plain DataFrame or Series carries no
+  ref and never conflicts. (`6412c20`, `7e54720`) [Verified]
+- Message: `Can not combine objects with different references (pd.concat,
+  merge and join all combine through concat): 'hg38' vs 'hg19'`.
+- Migration: `lift_over` one frame first.
+
+**B20. Attaching fragments checks the h5 against the frame's ref.**
+- `RegionFragmentArray.from_fragments_h5(..., check_ref=True)` raises
+  `ValueError` when the h5's recorded length for `region.chrom` differs from
+  `CONTIG_LENGTHS[region.ref]`. `load_fragment_arrays` and
+  `attach_fragment_arrays` check each h5 once per process. `ref="NA"` is not
+  checked; a contig missing on either side is not compared. (`60d4640`,
+  `7e54720`) [Verified by reading code; covered by
+  `test/fragment_array/test_load_fragment_arrays_handle_reuse.py`]
+- **Watch for:** `Region(...)` defaults to `ref="hg38"`. Code that builds a
+  `Region` without `ref` and loads an hg19 h5 now raises. Pass `ref=`
+  explicitly. The band-model Phase A loader hit exactly this (`47c8701`).
+- Escape hatch: `check_ref=False` on `from_fragments_h5`.
+
+**B21. `resize_regions` validates `new_size`.** (`198a827`, `1e017c0`) [Verified]
+- `new_size < 1` raises `ValueError`, naming the row. On `main`, 0 gave
+  zero-length regions.
+- A Series `new_size` whose index is not exactly the frame's index raises.
+  On `main` it matched by label. Pass `new_size.to_numpy()` (by position) or
+  `new_size.reindex(rdf.index)` (by label).
+- A list, tuple or array must have one entry per row; a length-1 sequence no
+  longer broadcasts. A plain list now works (it raised `TypeError` on `main`,
+  `1b3cb88`).
+
+**B22. Negative amounts raise `ValueError`, not `AssertionError`.**
+`expand_regions`, `truncate_regions` (and the `geometry` free functions),
+`Region.truncate` and `FragmentArray.truncate`. (`1e017c0`) [Verified]
+
+**B23. `RegionFragmentArray.subset_by_region` refuses more, with `ValueError`.**
+- It raises on a flipped array (`is_flipped=True`): the subregion is genomic
+  but a flipped array's data runs right-to-left, so the trims landed on the
+  wrong ends. Subset first, then orient. (`fa1a5e3`) [Verified by reading code]
+- A subregion that is not inside `self.region` raises `ValueError` instead of
+  a bare `assert`, which `python -O` stripped (and then returned the array
+  unchanged). (`3737d50`) [Verified by reading code]
+
+### Fixes that change results
+
+**B24. `Region.intersect` and `RegionDataFrame.iter_region_row` keep `ref`.**
+Both built their `Region` without `ref`, so it defaulted to hg38. On an hg19
+frame, any SRDF fragment-array subset (resize, truncate, bin) past an hg38
+contig end raised. `Region.intersects` and `is_subregion` inherit the fix.
+`iter_region_row` still does not pass strand. (`6ee4f68`) [Verified]
+
+### Structural and import changes
+
+**B25. Required-column validation removed.** `_required_columns` and
+`_additional_required_columns` are gone, with the assert in
+`DataFrameBase.__init__`. Column subsets, `groupby().first()`, `describe()`
+and `.T` now work. A `SampleDataFrame` without `frag_h5` now constructs
+instead of raising `AssertionError`, so a missing column fails later, at
+use. (`12a76db`) [Verified]
+
+**B26. `DataFrameBase.to_string` override removed.** Output comes from the
+inherited pandas method. (`12a76db`) [Verified absent; output equality not
+checked]
+
+**B27. `Region.intersect_with_bed` and `Region.get_bed_coverage_array`
+removed.** No live callers. A per-region tabix fetch is
+`TabixBedReader(path).fetch(chrom, start, stop)`; pass the records to
+`region.get_coverage_array(...)`. [Inferred from the removed code]
+
+**B28. `fragmentomics_tools.dataframe` no longer re-exports
+`RegionFragmentArray`, `FragmentArray` or `merge_fragment_arrays`** (they
+are imported lazily inside methods). Import them from `fragmentomics_tools`
+or `fragmentomics_tools.fragment_array`. [Verified:
+`fragmentomics_tools.dataframe.RegionFragmentArray` raises `AttributeError`
+at HEAD]
+
+**B29. `pybedtools` is no longer a library dependency; `bioframe` is.**
+`pyproject.toml` and `recipe/recipe.yaml` swap them. The `bedtools` binary
+is not needed to import or use the library. `environment.yml` keeps
+`pybedtools` for `scripts/band_model/build_inactive_regions.py`.
+[Verified: no `pybedtools`, `sklearn`, `intervaltree` or `bioframe` in
+`sys.modules` after importing `dataframe`, `intervals` and `geometry`]
+
+**B30. `FlDist` and `windowed_range` moved; `dataframe` no longer exports
+them.** `FlDist` lives in `fragmentomics_tools.fldist` and `windowed_range`
+in `fragmentomics_tools.geometry`. `from fragmentomics_tools.dataframe import
+FlDist` now raises `ImportError`. Migration:
+`from fragmentomics_tools.fldist import FlDist` and
+`from fragmentomics_tools.geometry import windowed_range`. The owner chose
+the clean break over a shim on 2.0.0 day (2026-12-04); the known callers in
+`biomarker-projects` (3 scripts, 16 notebooks) are migrated in a companion
+branch there.
+
+**Count: 30 breaking or result-changing entries (B1–B30).**
+
+---
+
+## New
+
+- `fragmentomics_tools.intervals`: `overlap_indices`, `overlaps`, `nearest`,
+  `cluster`, `merge`. Pair results are sorted by `(a_pos, b_pos)` so order is
+  stable across processes. `nearest` follows `bedtools closest -d` (0 for
+  overlapping, gap + 1 otherwise). `same_strand` never matches `.` with `.`.
+  See `docs/architecture/interval_api_design.md` and
+  `docs/architecture/bedtools_equivalence.md`.
+- `fragmentomics_tools.geometry`: free-function forms of the geometry methods.
+  Calling them directly on a `SampleAndRegionDataFrame` does **not** update
+  attached fragment arrays; use the methods there.
+- `fragmentomics_tools.annotation.PositionalAnnotation`, a `runtime_checkable`
+  protocol. `RegionFragmentArray` satisfies it (`shrink_only = True`,
+  `on_resize`). Nothing applies it yet. (`91f5c32`)
+- `fragment_array.check_fragments_h5_ref` and `check_ref=` on
+  `from_fragments_h5`.
+- `RegionDataFrame.concat` and `&` accept a plain DataFrame in any position.
+  (`7e54720`)
+
+## Known limits (not fixed in 2.0.0)
+
+- `combine_first` on two frames with different refs silently takes the left
+  frame's ref; `update` copies coordinates across refs with no error; a
+  `pd.concat` whose first object is a plain DataFrame does not raise. [Verified]
+- `center_on_summit` and `center_regions_on_tf_motif` on a
+  `SampleAndRegionDataFrame` with fragment arrays attached move the regions
+  but leave the arrays stale, with no error. [Inferred: no SRDF override
+  exists at HEAD; handoff records a measured case]
+- `iter_region_row` does not pass strand to the `Region` it yields. [Verified]
+- `RegionFragmentArray.from_fname` raises `TypeError`; use
+  `from_fragments_h5`. (Unchanged from 1.5.0.)
+- Deferred to after 2.0.0: Phase 4b annotation helpers, the `joblib` →
+  `parallel_apply` consolidation, a `combine_first` cross-ref fix, profiling
+  `subset_by_region`.
+
+## Internal
+
+- The relabelled `hg19` real-data test dataset was retired; the frozen SRDF
+  manifest went from 919 to 911 rows (`60d4640`).
+- New test target `make test-equivalence` (bedtools differential; fails if
+  `bedtools` is absent). `make test-realdata` now also runs
+  `test_interval_real_data.py`. New frozen fixtures
+  `test/fixtures/interval_manifest.tsv` and
+  `test/fixtures/srdf_differential_manifest.tsv`. [Verified against both
+  Makefiles]

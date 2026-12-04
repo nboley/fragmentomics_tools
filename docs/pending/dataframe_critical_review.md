@@ -65,16 +65,31 @@ still deadlock a worker. Demonstrated, not theoretical. Closing it means
 abandoning `fork`, and with it lambda support and copy-on-write frames.
 Recorded in the `parallel_apply` docstring.
 
+**Cross-ref combination has two known holes.** The owner rule is that
+operations between objects with different refs are not allowed. The check is
+`RegionDataFrame.__finalize__` on `method="concat"`, so it fires only where
+pandas builds the result through concat: `pd.concat`, `merge`, `join` and
+`pd.merge` raise on pandas 2.3, as do `RegionDataFrame.concat` and `&`.
+Three cases escape it. `combine_first` on two frames with different refs
+silently takes the LEFT frame's ref. `update` copies an hg19 frame's
+coordinates into an hg38 frame in place, with no error. A `pd.concat` whose
+FIRST object is a plain DataFrame builds a plain DataFrame and never reaches
+the check. The first and last are recorded in the `RegionDataFrame` class
+docstring; `update` is not. Other pandas combinators have not been checked.
+
 ---
 
 ## Not in this file
 
-**Fragment orientation.** `from_fragments_h5` reverses coordinates and swaps
-strands for minus-strand regions, and flip must precede concat in the `gc`
-path. That invariant is real and expensive, but it belongs to
-`fragment_array/`, not here; its guard is
-`test/fragment_array/test_gc_alignment.py`. It matters for the annotation
-protocol work — see the handoff.
+**Fragment orientation.** `from_fragments_h5` no longer orients anything: it
+always returns genomic order with `is_flipped=False`, whatever the region's
+strand, and orientation is the consumer's job via `reverse_strand()` or
+`make_data_direction_match_strand()`. Subset first and orient afterwards —
+`subset_by_region` refuses a flipped array. Per-field alignment (`gc` and the
+other per-fragment arrays) through flips and merges is guarded by
+`test/fragment_array/test_gc_alignment.py`. All of this belongs to
+`fragment_array/`, not here, and CLAUDE.md carries the traps. It matters for
+the annotation protocol work — see the handoff.
 
 **Previously tracked findings S3-S9.** S3, S4 and S5 are fixed in the code.
 S6-S9 were low severity, were never re-verified, and named a `SampleDataFrame`

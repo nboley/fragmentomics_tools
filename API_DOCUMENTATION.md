@@ -4,6 +4,7 @@
 
 - [Region & Fragment](#region-&-fragment)
 - [Core DataFrames](#core-dataframes)
+- [Interval Algebra & Geometry](#interval-algebra-&-geometry)
 - [Fragment Arrays](#fragment-arrays)
 - [Plotting](#plotting)
 
@@ -55,8 +56,6 @@
 - `from_region_str(cls, region_str, ref: str, data)`
 - `get_annotation_coverage_array(self, annotation_names)`
   - :param annotation_names: ex: ['repeat_masker'] one of fbio.annotation.ANNOTATION.keys()
-- `get_bed_coverage_array(self, bed_path)`
-  - :param bed_path:
 - `get_coverage_array(self, regions)`
   - Gets a coverage array of the number of pileup intersections with the regions in regions.
 - `get_one_hot_encoded_sequence(self, reference_fasta, reverse_complement_sequence_if_minus_strand: bool)`
@@ -69,10 +68,10 @@
   - get the sequence of a region from a fasta file
 - `get_subregion_from_jitter_and_strand(self, output_size: int, jitter: int, strand)`
 - `intersect(self, other: Region)`
-  - >>> x = Region('chr1', 10, 20)
+  - Return the overlapping Region, or None if they do not overlap.
+  - Raises `ValueError` if the refs differ; the result keeps the operands' `ref`.
 - `intersect_annotation(self, annotation_name: str)`
   - Intersects this Region with a annotation_name
-- `intersect_with_bed(self, bed_path)`
 - `intersects(self, other: Region)`
   - >>> x = Region('chr1', 10, 20)
 - `is_minus_strand(self)`
@@ -85,6 +84,7 @@
 - `liftover(self)`
   - Alias for convert_region.
 - `midpoint(self)`
+  - The genomic base at oriented 5'->3' index `length // 2`. Strand-aware: on the minus strand it is `stop - 1 - length // 2`, one base lower than `start + length // 2` for even lengths.
 - `name(self)`
 - `parse_region_str(s)`
   - Parses a string into chrom, start, stop, strand
@@ -108,6 +108,7 @@
 - `to_bed6_line(self, name, score)`
   - contig start stop
 - `truncate(left_amt, right_amt)`
+  - Raises `ValueError` if either amount is negative.
 
 ### fragment.py
 
@@ -164,6 +165,8 @@
 
 ### dataframe.py
 
+**Reference rule** (owner, 2026-12-04): operations between objects with different refs are not allowed, and only `lift_over` changes the ref. `pd.concat`, `merge`, `join`, `pd.merge`, `RegionDataFrame.concat` and `&` raise `ValueError` across refs. A plain DataFrame carries no ref and never conflicts. Known gaps: `combine_first` silently takes the left frame's ref, and a `pd.concat` whose first object is a plain DataFrame does not raise. See the `RegionDataFrame` class docstring.
+
 #### `DataFrameBase`
 
 **Location**: dataframe.py
@@ -178,111 +181,76 @@
   - Cast to a normal pandas dataframe
 - `from_fname_s3_or_local(cls, fname)`
 - `parallel_apply(self, fn, n_workers, verbose)`
+  - Apply `fn` to each row across worker processes.
 - `reorder_columns(self)`
-- `to_string(self)`
-  - When formatting for pandas dfs columns are sometimes dropped and then the
+  - No-op by design: the base class has no privileged columns.
 
 #### `RegionDataFrame`
 
 **Location**: dataframe.py
 
+**Description**: A DataFrame of genomic regions on one reference, `ref`. The geometry methods delegate to `geometry.py` and keep `ref`.
+
 **Methods**:
 
 - `__and__(self, other)`
+  - Concatenate two frames. Raises `ValueError` if both carry a ref and the refs differ; a plain DataFrame is accepted.
+- `__finalize__(self, other, method, **kwargs)`
+  - Refuse a `pd.concat` that combines different refs. `merge` and `join` build their result through concat, so they raise too.
 - `__init__(self, data)`
-- `_error_on_invalid_new_starts(new_start)`
-- `_error_on_invalid_new_stops(rdf, new_stop)`
-- `_get_fragment_coverage_sum(self, in_fname: str, sorted)`
-  - For each region, get the fragment coverage for in_fname, which is a fragment coverage bigwig or fragment bed
-- `_get_fragment_coverage_track(self, in_fname: str)`
-  - :param in_fname: a bigwig or fragments h5 file
-- `_get_seq(self, fasta_path, seq_type, reverse_complement_sequence_if_minus_strand, verbose)`
-- `_required_columns(self)`
+- `_get_seq(self, fasta_path, seq_type, reverse_complement_sequence_if_minus_strand, left_pad, right_pad, verbose)`
+  - Fetch one sequence per region.
 - `_resize_region_boundaries(self, left: int, right: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
-- `_valid_regions_mask(self, new_start, new_stop, discard_buffer_bp)`
-  - Add TF related columns and set start/stop to be the start/stop of the tf. Each region in the output will be `target_len` long. The max tf score involves
 - `attach_blacklist_regions(self, bed_fname)`
+  - Attach a list of overlapping blacklist regions to each row. Always returns a new frame.
 - `attach_one_hot_encoded_sequence(self)`
 - `attach_sequence(self)`
-- `bases_overlap_with_bed(self, bed_file)`
-  - Finds intersection between RegionDataFrame and some bed file, returning the number of overlapping bases
-- `bases_overlap_with_beds(self, bed_files, num_cores)`
-  - Finds intersection between RDF and a list of bed files, returning list of number of overlapping bases
 - `bed_df(self)`
+  - The critical BED columns `contig`, `start`, `stop`, plus the `strand` column every RegionDataFrame carries.
 - `bin_regions_into_windows(self, window_size, stride)`
-  - Multiply all regions by tiling windows across each region in self.
-- `center_on_summit(self)`
-  - Center regions on summit, resize the regions, and then drop the summit column.
-- `center_regions_on_tf_motif(self, target_tfs, target_len: int, tf_search_width, num_workers: int, batch_size: int, cuda: bool, verify_motif_scores: bool, inplace: bool, unique_regions: bool, shuffle_tf_motif: bool, default_jaspar: bool, shuffle_tf_seed: int, quiet: bool)`
+  - Tile fixed-width windows across each region, inside it. There is no `mode`. Raises `ValueError` unless every region length is a multiple of `stride` and at least `window_size`; trim first with `resize_regions(stride * (region_lengths // stride))`.
+- `center_on_summit(self, inplace)`
+  - Move each region, keeping its length, so it is centred on its summit. Strand-aware: the summit lands at 5'->3' index `L // 2` on every strand.
+- `center_regions_on_tf_motif(self, target_tfs, target_len: int, tf_search_width, num_workers: int, batch_size: int, cuda: bool, verify_motif_scores: bool, inplace: bool, unique_regions: bool, shuffle_tf_motif: bool, default_jaspar: bool, shuffle_tf_seed: int, quiet: bool, ref_path, pfms)`
   - Add TF related columns and set start/stop to be the start/stop of the tf. Each region in the output will be
 - `concat(rdfs)`
-- `downsample_stratified_by_label(self, max_features_per_label)`
-  - Downsample so that there is at most `max_number_of_samples_per_label` for each label.  Useful for quick
-- `drop_overlapping_regions(self, other_rdf)`
-  - Masks blacklist regions, returning a new dataframe with regions that don't overlap blacklist regions.
+  - Concatenate in order; the result takes the type and ref of the first ref-carrying object. Plain DataFrames may sit anywhere. Raises `ValueError` across refs.
 - `equals_rdf(self, other)`
   - Checks if two region dataframes have identical regions, in the same order.
     Was `__eq__`, which broke pandas element-wise `==`.
 - `expand_regions(left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
+  - Raises `ValueError` on a negative amount.
 - `from_bed(cls, in_bed_file, ref)`
   - Convenience function to load from a bed file.
-- `from_beds_merged(cls, in_bed_files, ref, chroms, bed_filter_callback)`
-  - Reads in multiple beds, concatenates and merges them, safely truncating to get rid of strand
+- `from_beds_merged(cls, in_bed_files, ref, chroms)`
+  - Read one or more BED files, concatenate and merge with `intervals.merge`. The result has `contig`, `start`, `stop` (and `strand` "."), even for a single file.
 - `from_fname_s3_or_local(cls, fname)`
 - `from_random_regions(cls, size, region_lengths, ref, chroms)`
   - Create a RegionDataFrame from a random set of regions
 - `from_regions(cls, regions, ref: str)`
   - Create a RegionDataFrame from a set of regions
 - `get_fasta_path(self)`
-- `get_fragment_coverage_sum(self, in_fnames, num_cores, sorted, verbose)`
-  - For each region, return the sum of the number of reads in in_fnames
-- `get_fragment_coverage_track(self, in_fnames, num_cores, verbose)`
-  - :param in_fnames: file or list of bigwig or fragment h5 files
-- `get_interval_dict(self, data_cols, expand_upstream: int, expand_downstream: int)`
-  - :param data_cols: if None, use dataframe's row index as the return
-- `get_one_hot_encoded_sequence(self, fasta_path, reverse_complement_sequence_if_minus_strand, verbose)`
-- `get_overlapping_base_counts(self, bed_file, rsuff, sorted)`
-  - Returning the number of overlapping bases in an intersection between a RDF and bed file
+- `get_one_hot_encoded_sequence(self, fasta_path, reverse_complement_sequence_if_minus_strand, left_pad, right_pad, verbose)`
 - `get_pfm(self, reverse_complement_sequence_if_minus_strand, verbose)`
   - Get the pfm by stacking up the sequence over all regions.
 - `get_pwm(self)`
-- `get_sequence(self, fasta_path, reverse_complement_sequence_if_minus_strand, verbose)`
-- `intersect_with_bed(self, bed_file_path, sorted, rsuff)`
-  - Finds intersection between RegionDataFrame and some bed file
-- `intersect_with_rdf(self, *args, **kwargs)`
-  - REMOVED. Raises `AttributeError` pointing at `join_on_overlap`. The old
-    name claimed to return intersections but never did -- see `join_on_overlap`.
+- `get_sequence(self, fasta_path, reverse_complement_sequence_if_minus_strand, left_pad, right_pad, verbose)`
+  - One bytes sequence per region, optionally with flanking context.
 - `iter_region_row(self)`
-  - iterates over dataframe rows with the region, each item yielded will be: (region, row)
+  - iterates over dataframe rows with the region, each item yielded will be: (region, row). The Region carries the frame's `ref`; it does not carry strand.
 - `iter_regions(self)`
-- `join_on_overlap(self, other, sorted, rsuff, **intersect_kwargs)`
-  - Joins rows whose regions overlap. Returns the WHOLE self interval for each
-    overlapping pair (bedtools `-wa -wb`), NOT the geometric intersection.
-- `label_balanced(self, column_name, random_state)`
-  - Return a copy of self with balanced labels.
 - `lift_over(self, new_ref, transfer_columns, remove_non_liftoverable_regions)`
-  - Lifts over RegionDataFrame to a new reference
-- `merge_regions(self)`
+  - Lifts over RegionDataFrame to a new reference. The only operation that changes `ref`.
 - `nrow(self)`
-- `overlaps_rdf(self, query: RegionDataFrame, max_distance: int)`
-  - Returns a boolean series of which regions overlap the other dataframe
-- `overlaps_with_bed(self, bed_file, invert, min_size)`
-  - Finds intersection between RegionDataFrame and some bed file, returning a True/False array
-- `overlaps_with_beds(self, bed_files, num_cores)`
-  - Finds intersection between RegionDataFrame and a list of bed files, returning a list of True/False arrays
 - `rdf_from_bed3(cls, fname, ref, nrows, label)`
-- `ref_path(self)`
 - `region_lengths(self)`
-- `region_mask(self, region)`
-  - Returns a mask of this dataframe of all regions which intersect region
+- `reorder_columns(self)`
+  - Return a frame with `contig`, `start`, `stop` first.
 - `resize_regions(self, new_size, inplace: bool, discard_invalid_resizes: bool, discard_buffer_bp: int)`
+  - Strand-aware centred resize. `new_size` is a scalar or one entry per row; a Series must carry the frame's exact index. Raises `ValueError` on `new_size < 1`, a wrong-length sequence, or a misaligned Series.
 - `save_as_bed(self, path)`
-- `set_binary_label(self, on_query, off_query, drop_unlabeled_records, inplace, label_column)`
-  - Add a label column.
-- `set_binary_label_by_thresholds(self, columns, on_threshold, off_threshold, drop_unlabeled_records, inplace, label_column)`
-  - Applies on/off thresholds to columns and sets the label column.
 - `sort(self, inplace)`
-  - Sorts dataframe by contig, start, and stop (same as pybedtools)
+  - Sorts dataframe by contig, start, and stop
 - `split(self, num_sections)`
 - `split_on_column(self, column_name, value_groups)`
 - `split_on_contig(self, contig_groups)`
@@ -291,6 +259,7 @@
 - `to_tsv(self, path_or_buf, columns)`
   - Using this function to write regions dataframes to disk facilitates writing and also
 - `truncate_regions(left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
+  - Raises `ValueError` on a negative amount, or when a truncation would consume a whole region.
 - `unique_regions(self, by, best_by, ascending_best: bool)`
   - Remove
 
@@ -298,28 +267,39 @@
 
 **Location**: dataframe.py
 
+**Description**: A `RegionDataFrame` with `sample_id` and `frag_h5` columns and, once attached, a `fragment_array` column. The geometry overrides keep attached fragment arrays in step with the regions; call the methods, not the `geometry` free functions, on a frame that may carry arrays. Exceptions: `center_on_summit` and `center_regions_on_tf_motif` have no SRDF override, so on a frame with arrays they move the regions and leave the arrays at their old extent, with no error.
+
 **Methods**:
 
 - `_check_has_fragment_array(self)`
 - `_resize_region_boundaries(self, left: int, right: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
-- `attach_fragment_arrays(self)`
+- `attach_fragment_arrays(self, *args, rebuild_fragment_arrays, **kwargs)`
 - `bin_regions_into_windows(self, window_size, stride)`
+  - Subsets attached fragment arrays to follow each window.
+- `close_handles(self)`
+  - Close all live HDF5 handles and replace them with file paths.
+- `detach_h5(self)`
+  - Replace live FragmentsH5 handles with their file paths.
 - `expand_regions(self)`
+  - Raises `ValueError` if fragment arrays are attached.
 - `filter_outlier_counts(self, min_frags, num_sd, return_stat_columns)`
 - `get_sample_count_bounds(self, num_sd)`
 - `has_fragment_array(self)`
 - `init_from_rdf_and_sdf(cls, rdf, sdf)`
-- `load_fragment_arrays(self, n_workers, verbose, max_frag_len: int, generate_weights_callback, fragment_array_callback)`
+- `lift_over(self)`
+  - Refuse to lift over an SRDF that still has fragment arrays attached.
+- `load_fragment_arrays(self, n_workers, verbose, max_frag_len: int, generate_weights_callback, fragment_array_callback, fetch_array_kwargs: dict, min_mapq: int)`
+  - Checks each fragments h5's contig lengths against the frame's `ref`, once per h5 per process, and raises `ValueError` on a mismatch.
 - `reorder_columns(self)`
-- `reset_fragment_array_weights(self)`
-  - Set the fragment array weights to zero.
+  - Return a frame with `contig`, `start`, `stop`, `sample_id`, `frag_h5` and (if present) `fragment_array` first.
 - `resize_regions(self, new_size)`
-- `set_fragment_array_gc_weights(self, normalizer)`
-- `set_fragment_array_weights(self, model, n_workers)`
+  - Raises `ValueError` if any `new_size` exceeds its region's length while fragment arrays are attached; otherwise subsets the arrays.
+- `set_fragment_array_weights(self, weight_fn, n_workers, verbose)`
+  - Apply a weight callback to all fragment arrays in place.
 
 #### `FlDist`
 
-**Location**: dataframe.py
+**Location**: fldist.py (import it from `fragmentomics_tools.fldist`; `fragmentomics_tools.dataframe` no longer exports it)
 
 **Methods**:
 
@@ -334,11 +314,76 @@
 
 **Methods**:
 
-- `__init__(self, data)`
+- `close_handles(self)`
+  - Close all live HDF5 handles and replace them with file paths.
+- `detach_h5(self)`
+  - Replace live FragmentsH5 handles with their file paths.
 - `dropna(self)`
-- `fl_dist(self)`
-- `label_balanced(self, column_name, random_state)`
-  - Return a copy of self with balanced labels.
+
+#### Module functions
+
+- `intersect_region_dataframes(region_dataframes, sort)`
+  - Return regions from the first frame that overlap every subsequent frame: a subset of the first frame's rows, with its columns only.
+
+## Interval Algebra & Geometry
+
+### intervals.py
+
+Five free functions over `RegionDataFrame`, backed by `bioframe`. Every two-frame function raises `ValueError` if the refs differ. `a_pos`/`b_pos` are 0-based row positions, so `a.iloc[result.a_pos]` is unambiguous even with duplicate index labels. See `docs/architecture/interval_api_design.md` and `docs/architecture/bedtools_equivalence.md`.
+
+**Functions**:
+
+- `overlap_indices(a, b, *, how, pad, min_frac_a, min_frac_b, reciprocal, same_strand)`
+  - Return `(a_pos, b_pos, overlap_bases)` for overlapping pairs. `how` is one of `inner`, `left`, `right`, `outer`, `anti`.
+- `overlaps(a, b, *, pad, same_strand)`
+  - Boolean mask: which rows of *a* overlap at least one row in *b*.
+- `nearest(a, b, *, k, ignore_overlaps, direction, same_strand)`
+  - For each row in *a*, find the *k* nearest rows in *b*. Returns `a_pos`, `b_pos`, `distance` (`bedtools closest -d` convention).
+- `cluster(a, b, *, min_dist, same_strand)`
+  - Label connected components among overlapping intervals.
+- `merge(a, *, min_dist, same_strand)`
+  - Merge overlapping (or within-distance) intervals.
+
+### geometry.py
+
+Free functions behind the `RegionDataFrame` geometry methods. Called directly on a `SampleAndRegionDataFrame`, they do **not** update attached fragment arrays; use the methods there.
+
+**Functions**:
+
+- `bin_regions_into_windows(rdf, window_size, stride)`
+  - Tile fixed-width windows across each region, inside it.
+- `center_on_summit(rdf, inplace)`
+  - Move each region, keeping its length `L`, so it is centred on its summit.
+- `check_new_size_alignment(rdf, new_size)`
+  - Refuse a Series `new_size` whose index is not exactly `rdf.index`.
+- `check_new_size_positive(rdf, new_size)`
+  - Refuse any `new_size < 1`, naming the first bad row.
+- `check_nonneg_resize_amounts(left_amt, right_amt)`
+  - Shared precondition for expand/truncate.
+- `check_truncation_fits(rdf, left_amt, right_amt)`
+  - Refuse a truncation that would consume a whole region.
+- `expand_regions(rdf, /, left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
+  - Grow each region by `left_amt` and `right_amt`.
+- `region_lengths(rdf)`
+- `resize_regions(rdf, new_size, inplace: bool, discard_invalid_resizes: bool, discard_buffer_bp: int)`
+- `truncate_regions(rdf, /, left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
+  - Shrink each region by `left_amt` and `right_amt`.
+- `windowed_range(start, stop, window_size)`
+
+### annotation.py
+
+#### `PositionalAnnotation`
+
+**Location**: annotation.py
+
+**Description**: A `runtime_checkable` Protocol for a per-row annotation that must follow its row's region when it moves. `RegionFragmentArray` satisfies it structurally. Nothing in the geometry layer applies it yet.
+
+**Members**:
+
+- `shrink_only: ClassVar[bool]`
+  - True means the annotation can only narrow onto a sub-region of its current one.
+- `on_resize(self, region: Region)`
+  - Return this annotation transformed onto `region`.
 
 ## Fragment Arrays
 
@@ -395,13 +440,13 @@ array([0., 0., 1., 1., 1.])
 You can add two FragmentArrays from identical regions (example, same region over two different BAMs)
 >>> fa2 = FragmentArray(starts_0=[3,4,4], stops_0=[6,7,8], length=5, max_frag_len=10)
 >>> fa + fa2
-FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, 3, 4, 4], stops_0=[3, 4, 5, 6, 7, 8], weights=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], first_covered_base_weights=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], last_covered_base_weights=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], num_cpgs=[0, 0, 0, 0, 0, 0], num_meth_cpgs=[0, 0, 0, 0, 0, 0], max_frag_len=10)
+FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, 3, 4, 4], stops_0=[3, 4, 5, 6, 7, 8], strand=None, weights=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], num_cpgs=[0, 0, 0, 0, 0, 0], num_converted_cpgs=[0, 0, 0, 0, 0, 0], num_cytosines=[0, 0, 0, 0, 0, 0], num_converted_cytosines=[0, 0, 0, 0, 0, 0], max_frag_len=10)
 
 You can add two FragmentArrays over different regions as long as the region lengths are the same.  It
 produces a fragment array with a "Pseudo-Region" (a region with "NA" for its chromosome, and a start of 0)
 >>> fa2 = FragmentArray(starts_0=[-1,2,3], stops_0=[3,4,5], length=5, max_frag_len=10)
 >>> fa + fa2
-FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4, 5, 3, 4, 5], weights=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], first_covered_base_weights=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], last_covered_base_weights=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], num_cpgs=[0, 0, 0, 0, 0, 0], num_meth_cpgs=[0, 0, 0, 0, 0, 0], max_frag_len=10)
+FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4, 5, 3, 4, 5], strand=None, weights=[1.0, 1.0, 1.0, 1.0, 1.0, 1.0], num_cpgs=[0, 0, 0, 0, 0, 0], num_converted_cpgs=[0, 0, 0, 0, 0, 0], num_cytosines=[0, 0, 0, 0, 0, 0], num_converted_cytosines=[0, 0, 0, 0, 0, 0], max_frag_len=10)
 
 **Methods**:
 
@@ -409,11 +454,13 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
   - Adds two FragmentArrays together.  Both FragmentArrays must have the same region length.
 - `__eq__(self, other: FragmentArray)`
   - >>> fa1 = FragmentArray([-1,2,3], [3,4,500], 100, 511)
-- `__init__(self, starts_0, stops_0, length: int, max_frag_len: int, validate_data: bool, fragment_strands, weights, first_covered_base_weights, last_covered_base_weights, num_cpgs, num_converted_cpgs, num_cytosines, num_converted_cytosines, is_flipped: bool)`
+- `__init__(self, starts_0, stops_0, length: int, max_frag_len: int, validate_data: bool, fragment_strands, weights, num_cpgs, num_converted_cpgs, num_cytosines, num_converted_cytosines, is_flipped: bool, gc)`
   - A FragmentArray is a collection of fragments stored in a spare-array-like coordinate format.  The
 - `__radd__(self, other)`
 - `__repr__(self)`
 - `__str__(self)`
+- `_get_coverage_index(strands, fl_bands)`
+  - Return a cached MultiIndex for the given strand/fl_band combination.
 - `_get_covered_base_array(self, positions_attr, weights_attr, return_sparse)`
 - `_ones_if_none(self, _x)`
 - `_replace(self, validate_data: bool)`
@@ -425,6 +472,8 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
   - Keep fragments that satisfy mask.
 - `_zeros_if_none(self, _x)`
 - `arr(self)`
+- `assign_weights(self, weights)`
+  - Assign per-fragment weights with a length check.
 - `build_coverage_counts(self, fl_bands, split_strand, return_sparse)`
 - `dense_array(self)`
   - Returns a dense array who's axes are fragment_length/midpoint over the region
@@ -471,7 +520,8 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `plot(self)`
 - `plot_region(self)`
   - The Region instance to use for plotting
-- `reset_cutsite_bias_weights(self)`
+- `reset_weights(self)`
+  - Reset all per-fragment weights to one (the identity weight).
 - `resize(self, new_size: int)`
 - `resize_offset(self, new_size: int, region)`
   - Return the integer offset for fragment starts/ends when asking for
@@ -498,7 +548,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `subset_fragment_lengths(self, min_frag_len, max_frag_len)`
 - `to_fragment_matrix(self)`
 - `truncate(left_amt, right_amt)`
-  - Make self smaller by left_amt and/or right_amt
+  - Make self smaller by left_amt and/or right_amt. Raises `ValueError` if either amount is negative.
 - `valid_idxs(starts_0, stops_0, length: int)`
   - Returns a boolean array to filter out fragments that do not overlap a desired length
 - `vplot(self, sum_pool_by, title)`
@@ -508,13 +558,20 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 
 **Location**: fragment_array.py
 
+**Description**: A `FragmentArray` tied to a `Region`. Satisfies `annotation.PositionalAnnotation` structurally.
+
+**Class attributes**:
+
+- `shrink_only = True`
+  - `subset_by_region` can only narrow; widening needs the fragments h5.
+
 **Methods**:
 
 - `__add__(self, other)`
   - Adds two FragmentArrays together.  Both FragmentArrays must have the same region length.
 - `__eq__(self, other: RegionFragmentArray)`
   - >>> fa1 = RegionFragmentArray([-1,2,3], [3,4,500], Region('chr1', 0, 100), 511)
-- `__init__(self, starts_0, stops_0, region: Region, max_frag_len: int, validate_data: bool, fragment_strands, weights, first_covered_base_weights, last_covered_base_weights, num_cpgs, num_converted_cpgs, num_cytosines, num_converted_cytosines, is_flipped: bool)`
+- `__init__(self, starts_0, stops_0, region: Region, max_frag_len: int, validate_data: bool, fragment_strands, weights, num_cpgs, num_converted_cpgs, num_cytosines, num_converted_cytosines, is_flipped: bool, gc)`
 - `__str__(self)`
 - `_shift_boundaries(left, right, validate_data)`
   - Modify the length of self.region without changin fragments.
@@ -523,11 +580,10 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
   - Resize self by modifying the five prime end.
 - `fragment_matrix(self)`
 - `from_fname(cls, fname: str, region: Region, min_mapq: int, max_frag_len: int, include_fragment_strand, flip_data_to_match_region_strand, background_model, min_background_scaling_factor: float, max_background_scaling_factor: float)`
-- `from_frag_bed(cls, in_frag_bed: str, region: Region, min_mapq: int, max_frag_len: int)`
-  - Read an indexed frag bed.
+  - Broken: forwards kwargs `from_fragments_h5` does not accept and raises `TypeError`. Use `from_fragments_h5`.
 - `from_frag_length_midpoint_dense_array(cls, dense_array, region)`
-- `from_fragments_h5(cls, in_fragments_h5, region: Region, max_frag_len: int, generate_weights_callback)`
-  - :param flip_data_to_match_region_strand: If True, the data is placed on the strand matching the region strand (if set).
+- `from_fragments_h5(cls, in_fragments_h5, region: Region, max_frag_len: int, generate_weights_callback, fetch_array_kwargs: dict, min_mapq: int, return_gc: bool, check_ref: bool)`
+  - Load the fragments overlapping `region`, in genomic order (`is_flipped=False`, whatever the region's strand). With `check_ref=True` (the default) it raises `ValueError` if the h5's contig length for `region.chrom` differs from `region.ref`'s.
 - `init_from_fragment_array(cls, fa: FragmentArray, region: Region)`
   - Convenience function to add a region toa  base fragmnet array
 - `is_minus_strand(self)`
@@ -536,7 +592,10 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `mask_overlapping_fragments(self, mask_regions, expansion)`
 - `midpoint(self)`
 - `midpoint_0(self)`
+  - Index, in this array's own data order, of the site (`region.midpoint` before any flip). Correct on flipped arrays: an oriented minus-strand site sits at `length // 2`.
 - `midpoints(self)`
+- `on_resize(self, region)`
+  - `PositionalAnnotation` hook: this array subset onto `region`.
 - `plot_region(self)`
   - The Region instance to use for plotting
 - `resize(self, new_size: int)`
@@ -552,8 +611,14 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `stops(self)`
 - `strand(self)`
 - `subset_by_region(self, subregion)`
+  - Raises `ValueError` if `is_flipped=True` (subset first, then orient), or if `subregion` is not within `self.region`.
 - `three_prime_resize(self, new_length)`
   - Resize self by modifying the three prime end.
+
+#### Module functions
+
+- `check_fragments_h5_ref(fragments_h5, ref, contigs)`
+  - Raise `ValueError` if `fragments_h5` was aligned to another ref. Compares the h5's recorded contig lengths with `CONTIG_LENGTHS[ref]`; `ref="NA"` is not checked.
 
 ### fragment_matrix.py
 

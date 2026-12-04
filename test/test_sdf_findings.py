@@ -6,8 +6,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from fragmentomics_tools.fldist import FlDist
 from fragmentomics_tools.dataframe import (
-    FlDist,
     RegionDataFrame,
     SampleDataFrame,
     SampleAndRegionDataFrame,

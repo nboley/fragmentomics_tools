@@ -7,8 +7,12 @@
 > review r1-r5 (A-/A-/A/A/A), test audit with zero wrong assertions, and
 > `merge` byte-identical to `bedtools` on 964,593 real regions.
 >
-> Still unbuilt and still in `docs/pending/`: Phases 3-4 of
-> [`dataframe_layering_design.md`](../pending/dataframe_layering_design.md).
+> The parent design is
+> [`dataframe_layering_design.md`](../pending/dataframe_layering_design.md),
+> still in `docs/pending/`. Its Phase 3 (geometry in
+> `fragmentomics_tools/geometry.py`, `FlDist` in `fldist.py`) is done; Phase 4
+> (the annotation protocol) is in progress — see
+> [`HANDOFF_NEXT.md`](../pending/HANDOFF_NEXT.md).
 
 Design for the interval-algebra layer of `fragmentomics_tools`: five free
 functions over region frames, backed by `bioframe`, replacing the thirteen
@@ -16,8 +20,8 @@ functions over region frames, backed by `bioframe`, replacing the thirteen
 dependency and the `bedtools` binary along with them.
 
 Self-contained and implementable on its own. It is a prerequisite for
-[`dataframe_layering_design.md`](dataframe_layering_design.md), which covers the
-layering, the annotation protocol and the later phases.
+[`dataframe_layering_design.md`](../pending/dataframe_layering_design.md), which
+covers the layering, the annotation protocol and the later phases.
 
 ## Requirements
 
@@ -64,14 +68,16 @@ the API is built directly on `bioframe` in a single phase. Staging it — an
 implementation over `pybedtools` first, a backend swap second — is explicitly
 not the plan: it would build a layer already marked for deletion.
 
-**In the library, `pybedtools` is imported in exactly one file** —
-`dataframe.py`. It is declared in three manifests — `environment.yml`,
+**Before this change, `pybedtools` was imported in exactly one library file**
+— `dataframe.py`. It was declared in three manifests — `environment.yml`,
 `pyproject.toml`, `recipe/recipe.yaml` — and supplies the `bedtools` binary.
+(It is also listed in `requirements.in`, next to `bioframe`, for
+`scripts/band_model/build_inactive_regions.py`.)
 Nothing else in the library needs that binary: the other declared externals
 (`htslib`, the `ucsc-*` tools) serve `formats.py`.
 
 **But one script outside the library uses it heavily, and the naive removal
-breaks it.** `scripts/build_inactive_regions.py` (916 lines, last touched
+breaks it.** `scripts/band_model/build_inactive_regions.py` (916 lines, last touched
 2026-09-09, and the generator of the committed `docs/qc/region_set_qc.md`) has
 roughly 25 `pybedtools` call sites. It is not portable to this API even in
 principle: it relies on `slop` — genome-end clamping, which this document
@@ -304,12 +310,12 @@ notebooks — and that composition is too noisy to write at each of them. This i
 an ergonomics exception to the "one way to do it" rule, recorded as an
 exception rather than dressed up as a principle. No other reduction gets one.
 
-**Why index pairs are the primitive.** Today `join_on_overlap` stuffs
-`self.index` into a column, serialises to BED text, and reconstructs the index
+**Why index pairs are the primitive.** The deleted `join_on_overlap` stuffed
+`self.index` into a column, serialised to BED text, and reconstructed the index
 on the way back — along with `reordered_columns`, suffix collision handling and
-column renaming. All of that machinery exists *only* to carry columns through a
+column renaming. All of that machinery existed *only* to carry columns through a
 backend that cannot hold them. A primitive returning
-`(a_pos, b_pos, overlap_bases)` deletes it: column carrying becomes one
+`(a_pos, b_pos, overlap_bases)` deleted it: column carrying becomes one
 pandas `.join`, performed where we control the semantics. It also collapses the
 differential-test surface to a single function returning integers, which is far
 less brittle to pin than a DataFrame with backend-dependent column order.
@@ -320,7 +326,7 @@ less brittle to pin than a DataFrame with backend-dependent column order.
 |---|---|
 | B's column values for each hit | `b.iloc[idx.b_pos]`, reindexed onto `idx.a_pos` |
 | boolean mask | `overlaps(a, b)` |
-| blacklist / non-overlapping | `overlap_indices(a, b, how="anti")` |
+| blacklist / non-overlapping | `a.iloc[overlap_indices(a, b, how="anti").a_pos]` |
 | overlapping bases per region | `.groupby("a_pos").overlap_bases.sum()` |
 | widest single overlap | `.groupby("a_pos").overlap_bases.max()` |
 | count of hits per region | `.groupby("a_pos").size()` |
@@ -423,7 +429,7 @@ Requirement
 | `a.overlaps_with_bed(p)` | `overlaps(a, from_bed(p, ref=a.ref))` |
 | `a.bases_overlap_with_bed(p)` | `overlap_indices(a, b).groupby("a_pos").overlap_bases.sum()` |
 | `a.overlaps_with_beds(ps)` | `[overlaps(a, from_bed(p, ref=a.ref)) for p in ps]` |
-| `a.drop_overlapping_regions(b)` | `overlap_indices(a, b, how="anti")` |
+| `a.drop_overlapping_regions(b)` | `a.iloc[overlap_indices(a, b, how="anti").a_pos]` |
 | `a._get_fragment_coverage_sum(p)` | `overlap_indices(a, from_bed(p, ref=a.ref)).groupby("a_pos").size()` |
 
 The last row is worth noting: the method whose migration was going to require a
@@ -439,10 +445,12 @@ index pairs, not columns, so this is a genuine rewrite: take the pairs, use
 and it must be called out because an earlier version of this table listed it as
 unchanged.
 
-It also has a latent defect to fix while it is open: it **mutates the caller's
+It also had a latent defect, fixed in the rewrite: it **mutated the caller's
 frame** on the empty-overlap path (`self["blacklist_regions"] = ""; return
-self`) but returns a new frame otherwise — two aliasing contracts from one
-call, selected by the data.
+self`) but returned a new frame otherwise — two aliasing contracts from one
+call, selected by the data. It now always returns a new frame, and assigns
+the annotation by row position, so windows that share a parent's index label
+are no longer annotated together. Its `rsuff` parameter is gone.
 
 ### Mapping onto `bioframe`
 
@@ -451,18 +459,21 @@ Verified against bioframe 0.8.0 by introspection, not from documentation.
 
 | Ours | `bioframe` | We supply |
 |---|---|---|
-| `overlap_indices` | `overlap(..., return_index=True)`, `how ∈ {left,right,outer,inner}` | `contig`→`chrom` mapping; **column renaming — see below**; `how="anti"` as outer + null filter; fraction thresholds; `same_strand` |
+| `overlap_indices` | `overlap(..., return_index=True)`, `how ∈ {left,right,outer,inner}` | `contig`/`stop` column names via `cols1`/`cols2`; **column renaming — see below**; `how="anti"` as left + null filter; `pad` as B expansion; fraction thresholds; `same_strand` |
 | `nearest` | `closest(k=, ignore_overlaps=, ignore_upstream=, ignore_downstream=, return_distance=)` | bedtools distance convention (gap+1 for non-overlapping, 0 for overlapping) and direction |
-| `cluster`, `merge` | `cluster(min_dist=, return_cluster_ids=)`, `merge(min_dist=)` | two-frame `cluster` — see below — and label alignment |
+| `cluster`, `merge` | `cluster(min_dist=, cols=)` only — `merge` does **not** call `bioframe.merge` | two-frame `cluster` — see below; label alignment; the per-strand split for `same_strand`; `merge` collapses each cluster with a `groupby` (`contig` first, `start` min, `stop` max) |
 
 **The returned column names are ours to produce, not `bioframe`'s.** Verified
 against 0.8.0: `return_index=True` emits `index` and `index_` — a bare name and
 the same name with the default suffix — not `a_index`/`b_index`. And
-`return_overlap=True` emits `overlap_start`/`overlap_end`, the clipped
-coordinates, not a length. So `overlap_bases` is **computed by us** as
-`overlap_end - overlap_start`, not read from the backend. This is small but it
+`return_overlap=True` emits the clipped coordinates, not a length:
+`overlap_start`/`overlap_end` under bioframe's default column names, and
+`overlap_start`/`overlap_stop` under ours, because the suffix follows the
+`cols` passed in. So `overlap_bases` is **computed by us** as
+`overlap_stop - overlap_start` (and from the un-padded B coordinates when
+`pad > 0`), not read from the backend. This is small but it
 is the kind of detail that silently produces a column of the wrong meaning:
-`overlap_end` alone is a coordinate, and treating it as a count would be
+`overlap_stop` alone is a coordinate, and treating it as a count would be
 wrong everywhere it is summed.
 
 Two gaps confirmed by reading the source rather than assumed:
@@ -470,9 +481,9 @@ Two gaps confirmed by reading the source rather than assumed:
 - **The two-frame `cluster(a, b)` is new code, not a thin wrapper.**
   `bioframe.cluster` accepts a single frame only. The single-frame case
   delegates; the two-frame case — label the connected components across `a` and
-  `b` together — must be built here: concatenate with provenance, cluster, then
-  split the labels back onto each input. Budget for it as an implementation
-  task rather than assuming the backend supplies it.
+  `b` together — is built here: concatenate `a`'s rows then `b`'s, cluster,
+  and return the first `len(a)` labels aligned to `a`. Labels for `b` are not
+  returned.
 - **Fraction thresholds do not exist in `bioframe`.** No `min_frac`,
   `reciprocal` or equivalent token appears anywhere in the package, so
   bedtools' `-f/-F/-r` must be implemented on our side by filtering on the
@@ -501,8 +512,8 @@ Two gaps confirmed by reading the source rather than assumed:
 
   **Therefore `overlap_indices` validates `how` itself, before the backend is
   called**, rejecting anything outside `{inner, left, right, outer, anti}` and
-  handling `anti` by composition (outer, then filter to null `b_pos`) rather
-  than forwarding it. This is a one-line guard and it is not optional: it is
+  handling `anti` by composition (a left join, then filter to null `b_pos`)
+  rather than forwarding it. This is a one-line guard and it is not optional: it is
   the only thing standing between a typo and an inverted blacklist filter.
 
 `same_strand` must **not** be implemented as `on=['strand']` — that is the
@@ -587,6 +598,11 @@ Anything else that moves is a regression, not a decision.
    against an hg38 one. Requirement 6 forbids withdrawing capability, and this
    is a live guard against a silent wrong answer, so every two-frame function
    keeps it. This preserves existing behaviour rather than changing it.
+   (Since generalised by owner rule, 2026-12-04: operations between objects
+   with different refs are not allowed, and only `lift_over` changes the ref.
+   `pd.concat`, `merge`, `join`, `RegionDataFrame.concat` and `&` now raise
+   across refs too; see the `RegionDataFrame` class docstring for the known
+   gaps.)
 1. Build the five functions in a new `intervals` module against `bioframe`.
    Validate `how` ourselves against an explicit allowed set, raising on anything
    else — `bioframe.overlap` does not validate it at all, and an unrecognised
@@ -601,7 +617,7 @@ Anything else that moves is a regression, not a decision.
    plus layer-2 `merge`.
 4. Make `pybedtools` a script-only dependency: remove it from `pyproject.toml`
    and `recipe/recipe.yaml`, **keep** it in `environment.yml` for
-   `scripts/build_inactive_regions.py`, and add `bioframe` from bioconda.
+   `scripts/band_model/build_inactive_regions.py`, and add `bioframe` from bioconda.
    Verify no `import pybedtools` remains **in `fragmentomics_tools/`**, and that
    the library's own suite passes with the `bedtools` binary absent from `PATH`
    — that last check is the one that proves the exercise worked. Do not assert
@@ -635,10 +651,15 @@ redundant.
 
 ## Release
 
-Version bump plus git tag only — no conda publish, no container rebuild, no
-CHANGELOG. There is no CI in this repo; it is manual.
+Version bump plus git tag only — no conda publish, no container rebuild.
+2.0.0 does ship release notes, `CHANGELOG.md` at the repo root, because it is
+a clean break with a migration list. There is no CI in this repo; it is
+manual.
 
-**`2.0.0b1`** after Phase 1. Written without a hyphen deliberately: `2.0.0-b1`
+**`2.0.0b1`** after Phase 1 was the plan; no such tag was cut (the repo's
+tags are `v1.4.0` and `v1.5.0`). The release is **`2.0.0`**, tagged when
+`version_2` merges to `main` — see the handoff. If a pre-release is ever cut,
+write it without a hyphen, as `2.0.0b1`. `2.0.0-b1`
 is valid PEP 440 but normalises to `2.0.0b1`, while conda treats `-` as the
 version/build separator and rejects it inside a version — so the hyphenated
 spelling would make the wheel and the conda package disagree about their own
@@ -649,9 +670,11 @@ compatibility shim and no deprecation period. **Downstream breaks loudly and is
 not updated** — the same call made for `join_on_overlap`. `overlaps_rdf` →
 `overlaps` alone breaks 22 call sites across 11 `biomarker-projects` notebooks.
 
-The bump also closes a pre-existing hazard unrelated to this work: `main` is
-198 commits ahead of `v1.4.0` while `pyproject.toml` still declares `1.4.0`, so
-anything installed from `main` in that window reports a version it is not.
+A pre-existing hazard this section used to name — `main` 198 commits ahead of
+`v1.4.0` while `pyproject.toml` still declared `1.4.0` — was closed separately
+by the `1.5.0` declaration and tag. `pyproject.toml` on `version_2` still
+declares `1.5.0`, so the same hazard returns for anything installed from
+`version_2` until the `2.0.0` bump.
 
 ## Distance parameter semantics — DECIDED
 
@@ -684,12 +707,12 @@ Equivalent to ``bioframe.expand(b, pad=pad)`` then overlap.
 ``min_dist=0`` joins book-ended (the ``bedtools merge -d 0`` default).
 ``min_dist=N`` joins when the gap is ``<= N``.  ``min_dist=None`` joins
 only genuinely overlapping intervals.  Passed straight through to
-``bioframe.cluster``/``bioframe.merge``.
+``bioframe.cluster``; ``merge`` is a ``groupby`` over those cluster labels.
 
 This also deletes the hand-rolled sweep in ``_cluster_one_group`` (~55 lines)
 and the ``wiggle == 0`` special-casing, which existed because ``_wiggle_to_min_dist``
 claimed "bioframe cannot express strictly overlapping only".  That claim was
-false: ``bioframe.cluster(min_dist=None)`` and ``bioframe.merge(min_dist=None)``
+false: ``bioframe.cluster(min_dist=None)`` (and ``bioframe.merge(min_dist=None)``)
 give exactly that behaviour.
 
 **Required tests, at the boundary.**
@@ -722,7 +745,7 @@ longer exists.
   `bias_correction/` should be deleted outright; that is its own decision.
 - **Whether `subtract` belongs in the API after all.** It was declined on the
   grounds that "nothing needs the clipped coordinates". That justification is
-  **wrong**, and `scripts/build_inactive_regions.py` is the counter-example: it
+  **wrong**, and `scripts/band_model/build_inactive_regions.py` is the counter-example: it
   builds the background model's training set as "the genome MINUS the union of
   five exclusion sets", then samples tiles that must fit *entirely inside the
   remainder*. That needs the remaining coordinates, not the surviving rows —
