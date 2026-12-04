@@ -31,6 +31,7 @@ from fragmentomics_tools.intervals import (
     overlap_indices,
     overlaps,
 )
+from test_interval_nearest_strand import _triples
 
 # ── bedtools discovery ──────────────────────────────────────────────
 
@@ -667,16 +668,11 @@ class TestSameStrandMergeCluster:
             "strand": [".", ".", "+", "+", "-", "."],
         })
 
-    def _bed6(self, rdf, path):
-        with open(path, "w") as f:
-            for i, r in enumerate(rdf.itertuples()):
-                f.write(f"{r.contig}\t{r.start}\t{r.stop}\tr{i}\t0\t{r.strand}\n")
-
     def test_merge_s_row_set(self, request, tmp_path):
         _require_bedtools(request)
         rdf = self._frame()
         bed = tmp_path / "a.bed"
-        self._bed6(rdf, bed)
+        _write_bed6(rdf, bed, "r")
         bt = set()
         for line in _run_bedtools(
             ["merge", "-s", "-c", "6", "-o", "distinct", "-i", str(bed)]
@@ -694,7 +690,7 @@ class TestSameStrandMergeCluster:
         _require_bedtools(request)
         rdf = self._frame()
         bed = tmp_path / "a.bed"
-        self._bed6(rdf, bed)
+        _write_bed6(rdf, bed, "r")
         bt = {}
         for line in _run_bedtools(["cluster", "-s", "-i", str(bed)]):
             p = line.split("\t")
@@ -715,16 +711,6 @@ class TestSameStrandMergeCluster:
 # ═══════════════════════════════════════════════════════════════════════
 # Strand, direction, -k and -io differentials on a strand-mixed fixture
 # ═══════════════════════════════════════════════════════════════════════
-
-
-def _triples(result):
-    """``(a_pos, b_pos, distance)`` with nulls as ``None``, in result order."""
-    return [
-        (int(a_pos),
-         None if pd.isna(b_pos) else int(b_pos),
-         None if pd.isna(dist) else int(dist))
-        for a_pos, b_pos, dist in zip(result.a_pos, result.b_pos, result.distance)
-    ]
 
 
 def _write_bed6(rdf, path, prefix):
