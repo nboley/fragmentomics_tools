@@ -1161,3 +1161,73 @@ class TestDiscardUsesFrameContigLengths:
         assert len(out) == 0
         hg38 = self._one("chrX", HG19_CHRX_LEN - 100, HG19_CHRX_LEN, "hg38")
         assert len(hg38.resize_regions(400, discard_invalid_resizes=True)) == 1
+
+
+# ── ref preservation: only lift_over may change a ref ─────────────────
+#
+# Owner rule (2026-12-04): operations between different refs are not
+# allowed, and only lift_over changes the ref. Every geometry op below must
+# hand back the input's ref on the frame AND on every fragment array. Add a
+# new geometry op here; one that drops the ref then fails.
+
+REF_OFFSET = 10_000_000  # hg19 chr1 is liftable to hg38 here
+
+# (id, frame kind, transform). "srdf" frames carry fragment arrays.
+REF_PRESERVING_OPS = [
+    ("rdf_resize", "rdf", lambda f: f.resize_regions(90)),
+    ("rdf_resize_per_row", "rdf",
+     lambda f: f.resize_regions([m - 1 for m in MIXED_LENGTHS])),
+    ("rdf_resize_discard", "rdf",
+     lambda f: f.resize_regions(90, discard_invalid_resizes=True)),
+    ("rdf_expand", "rdf", lambda f: f.expand_regions(left_amt=5, right_amt=7)),
+    ("rdf_expand_strand_aware", "rdf",
+     lambda f: f.expand_regions(left_amt=5, right_amt=7, strand_aware=True)),
+    ("rdf_truncate", "rdf", lambda f: f.truncate_regions(left_amt=3, right_amt=4)),
+    ("rdf_truncate_strand_aware", "rdf",
+     lambda f: f.truncate_regions(left_amt=3, right_amt=4, strand_aware=True)),
+    ("rdf_bin", "rdf", lambda f: f.bin_regions_into_windows(50, stride=1)),
+    ("rdf_center_on_summit", "rdf", lambda f: _with_summit(f).center_on_summit()),
+    ("rdf_sort", "rdf", lambda f: f.sort()),
+    ("rdf_unique_regions", "rdf", lambda f: f.unique_regions()),
+    ("srdf_no_arrays_expand", "srdf_bare",
+     lambda f: f.expand_regions(left_amt=5, right_amt=7)),
+    ("srdf_resize", "srdf", lambda f: f.resize_regions(90)),
+    ("srdf_resize_discard", "srdf",
+     lambda f: f.resize_regions(90, discard_invalid_resizes=True)),
+    ("srdf_truncate", "srdf", lambda f: f.truncate_regions(left_amt=3, right_amt=4)),
+    ("srdf_truncate_strand_aware", "srdf",
+     lambda f: f.truncate_regions(left_amt=3, right_amt=4, strand_aware=True)),
+    ("srdf_bin", "srdf", lambda f: f.bin_regions_into_windows(50, stride=1)),
+    ("srdf_center_on_summit", "srdf",
+     lambda f: _with_summit(f).center_on_summit()),
+]
+
+
+def _ref_frame(kind, ref="hg19"):
+    if kind == "rdf":
+        return mixed_rdf(ref, "chr1", REF_OFFSET)
+    srdf = mixed_srdf_with_arrays(ref, "chr1", REF_OFFSET)
+    return srdf.drop(columns="fragment_array") if kind == "srdf_bare" else srdf
+
+
+class TestGeometryOpsKeepRef:
+    @pytest.mark.parametrize(
+        "kind,transform", [(k, t) for _, k, t in REF_PRESERVING_OPS],
+        ids=[n for n, _, _ in REF_PRESERVING_OPS],
+    )
+    def test_output_ref_equals_input_ref(self, kind, transform):
+        frame = _ref_frame(kind)
+        assert frame.ref == "hg19"
+        out = transform(frame)
+        assert len(out) > 0
+        assert out.ref == "hg19"
+        if "fragment_array" in out.columns:
+            assert [fa.region.ref for fa in out.fragment_array] == ["hg19"] * len(out)
+            assert [r.ref for r in out.iter_regions()] == ["hg19"] * len(out)
+
+    def test_lift_over_changes_ref(self):
+        """The one sanctioned ref change: lift_over DOES move the ref."""
+        out = mixed_rdf("hg19", "chr1", REF_OFFSET).lift_over("hg38")
+        assert len(out) > 0
+        assert out.ref == "hg38"
+        assert [r.ref for r in out.iter_regions()] == ["hg38"] * len(out)
