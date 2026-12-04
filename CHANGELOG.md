@@ -475,6 +475,9 @@ removed.**
   states now raises `ValueError` instead of silently concatenating two
   coordinate frames (flipped and genomic) into one `FragmentArray`.
 
+**B46.** Moved to New: see `drop_duplicate_fragments(include_strand=False)`,
+below.
+
 **B47. `analysis.strand_bias.calc_tss_cov_bias` is correct on minus-strand
 genes.**
 - A minus-strand `RegionFragmentArray` is now oriented inside the function
@@ -488,7 +491,7 @@ genes.**
 - New `offset=2000` argument replaces the module global `offset`, which is
   removed. A strandless `RegionFragmentArray` raises `TypeError` (was
   `AssertionError`).
-- `make_tss_exp_vs_bias_df` keeps only plus-strand rows.
+- `make_tss_exp_vs_bias_df` keeps only plus-strand rows (unchanged).
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
 **B47b. `analysis.strand_bias.calc_gene_cov_bias` is correct on
