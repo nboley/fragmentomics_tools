@@ -167,7 +167,11 @@ def check_fragments_h5_ref(fragments_h5, ref, contigs):
     under ``ref="hg19"`` otherwise succeeds and silently labels hg38
     fragments as hg19 (owner rule, 2026-12-04: operations between different
     refs are not allowed). A contig absent from either side is not compared.
+    ``ref == "NA"`` is the library's "no reference" sentinel and is not
+    checked, as in ``geometry``.
     """
+    if ref == "NA":
+        return
     expected = CONTIG_LENGTHS[ref]
     found = fragments_h5.contig_lengths
     for contig in contigs:

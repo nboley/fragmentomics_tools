@@ -291,3 +291,15 @@ def test_ref_check_runs_once_per_h5_not_per_region(small_h5_path, monkeypatch):
     make_srdf(small_h5_path).load_fragment_arrays(n_workers=1, verbose=0)
     assert len(REGIONS) > 1
     assert calls == [("hg38", ["chr6"])]
+
+
+def test_na_ref_is_not_checked(small_h5_path):
+    """F4: ref="NA" is the library's "no reference" sentinel (as in
+    geometry); the check skips it instead of raising KeyError."""
+    c, s, e = REGIONS[0]
+    rfa = RegionFragmentArray.from_fragments_h5(
+        small_h5_path, region=Region(c, s, e, ".", ref="NA"))
+    assert rfa.n_frags > 0
+    got = make_srdf_ref(small_h5_path, "NA").load_fragment_arrays(
+        n_workers=1, verbose=0)
+    assert len(got) == len(REGIONS)

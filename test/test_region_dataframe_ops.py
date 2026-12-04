@@ -402,6 +402,33 @@ class TestConcatRefs:
         out = pd.concat([a, pd.DataFrame(a)])
         assert type(out) is cls and out.ref == "hg19"
 
+    def test_merge_message_names_combine_not_only_concat(self, cls):
+        """F5: merge reaches the check through concat; the message says so."""
+        a, b = _concat_frame(cls, "hg19"), _concat_frame(cls, "hg38")
+        with pytest.raises(ValueError, match=r"merge and join.*'hg19' vs 'hg38'"):
+            a.merge(b, on=["contig", "start", "stop"])
+
+    @pytest.mark.parametrize("plain_at", [0, 1, 2])
+    def test_classmethod_concat_accepts_plain_df_anywhere(self, cls, plain_at):
+        """F11: a plain DataFrame carries no ref, in any position."""
+        a = _concat_frame(cls, "hg19")
+        objs = [a, a]
+        objs.insert(plain_at, pd.DataFrame(a))
+        out = cls.concat(objs)
+        assert type(out) is cls and out.ref == "hg19" and len(out) == 18
+
+    def test_and_accepts_plain_df(self, cls):
+        a = _concat_frame(cls, "hg19")
+        out = a & pd.DataFrame(a)
+        assert type(out) is cls and out.ref == "hg19" and len(out) == 12
+
+    def test_classmethod_concat_mixed_refs_still_raise_past_a_plain_df(self, cls):
+        a, b = _concat_frame(cls, "hg19"), _concat_frame(cls, "hg38")
+        with pytest.raises(ValueError, match="'hg19' vs 'hg38'"):
+            cls.concat([pd.DataFrame(a), a, b])
+        with pytest.raises(ValueError, match="'hg19' vs 'hg38'"):
+            a & b
+
     def test_plain_df_first_returns_plain_dataframe(self, cls):
         a = _concat_frame(cls, "hg19")
         out = pd.concat([pd.DataFrame(a), a])

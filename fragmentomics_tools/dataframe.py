@@ -408,6 +408,28 @@ class DataFrameBase(pandas.DataFrame):
         return rv
 
 
+def _raise_if_mixed_refs(objs):
+    """Return the distinct refs among ``objs``; raise if there are two.
+
+    Only objects with ``ref`` in ``_metadata`` carry a ref. A plain
+    DataFrame or Series does not, even one with a ``ref`` COLUMN (a sample
+    sheet, say), so it never conflicts.
+    """
+    refs = []
+    for obj in objs:
+        ref = getattr(obj, "ref", None) if "ref" in getattr(
+            obj, "_metadata", ()) else None
+        if ref is not None and ref not in refs:
+            refs.append(ref)
+    if len(refs) > 1:
+        raise ValueError(
+            "Can not combine objects with different references (pd.concat, "
+            "merge and join all combine through concat): "
+            + " vs ".join(repr(r) for r in refs)
+        )
+    return refs
+
+
 class RegionDataFrame(DataFrameBase):
     """A DataFrame of genomic regions on one reference, ``ref``.
 
@@ -416,8 +438,7 @@ class RegionDataFrame(DataFrameBase):
     carries no ref and so never conflicts. Known limits, deferred: the
     cross-ref check lives in ``__finalize__`` for ``method="concat"``, so it
     runs only where pandas builds a result through concat. On pandas 2.3,
-    ``merge``, ``join`` and ``pd.merge`` do, and raise -- but with a message
-    about concat, not merge. ``combine_first`` does not: on two frames with
+    ``merge``, ``join`` and ``pd.merge`` do, and raise. ``combine_first`` does not: on two frames with
     different refs it silently takes the LEFT frame's ref. And a
     ``pd.concat`` whose FIRST object is a plain DataFrame builds a plain
     DataFrame, never reaches the check, and does not raise.
@@ -450,17 +471,7 @@ class RegionDataFrame(DataFrameBase):
         DataFrame and never reaches this code, so it does not raise.
         """
         if method == "concat":
-            refs = []
-            for obj in other.objs:
-                ref = getattr(obj, "ref", None) if "ref" in getattr(
-                    obj, "_metadata", ()) else None
-                if ref is not None and ref not in refs:
-                    refs.append(ref)
-            if len(refs) > 1:
-                raise ValueError(
-                    "Can not concat objects with different references: "
-                    + " vs ".join(repr(r) for r in refs)
-                )
+            _raise_if_mixed_refs(other.objs)
         return super().__finalize__(other, method=method, **kwargs)
 
     def reorder_columns(self):
@@ -503,23 +514,21 @@ class RegionDataFrame(DataFrameBase):
             self["strand"] = "."
 
     def __and__(self, other):
-        for metadata_key in self._metadata:
-            if not self.__dict__[metadata_key] == other.__dict__[metadata_key]:
-                raise ValueError(
-                    f"{self} and {other} have different metadata for {metadata_key}: "
-                    f"{self.__dict__[metadata_key]} and {other.__dict__[metadata_key]}"
-                )
+        # A plain DataFrame carries no ref and is accepted (owner rule).
+        _raise_if_mixed_refs([self, other])
         return type(self)(pandas.concat([self, other]), ref=self.ref)
 
     @classmethod
     def concat(cls, rdfs):
+        """Concatenate in order; the result takes the type and ref of the
+        first ref-carrying object. Plain DataFrames may sit anywhere."""
         rdfs = list(rdfs)
-        if len(rdfs) == 0:
+        _raise_if_mixed_refs(rdfs)
+        first = next(
+            (r for r in rdfs if "ref" in getattr(r, "_metadata", ())), None)
+        if first is None:
             raise ValueError("concat requires at least one RegionDataFrame")
-        merged_rdf = rdfs[0].copy()
-        for rdf in rdfs[1:]:
-            merged_rdf = merged_rdf & rdf
-        return merged_rdf
+        return type(first)(pandas.concat(rdfs), ref=first.ref)
 
     def equals_rdf(self, other):
         """Check if two region dataframes have identical regions, in the same order.
