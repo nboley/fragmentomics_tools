@@ -429,6 +429,18 @@ class TestConcatRefs:
         with pytest.raises(ValueError, match="'hg19' vs 'hg38'"):
             a & b
 
+    def test_plain_df_with_a_ref_column_keeps_the_rdf_ref(self, cls):
+        """F6: a plain frame's `ref` COLUMN is data, not metadata (a sample
+        sheet, say). concat and the cross merge init_from_rdf_and_sdf runs
+        must keep the rdf's ref, not read the column as a ref."""
+        a = _concat_frame(cls, "hg19")
+        sheet = pd.DataFrame({"sample": ["x", "y"], "ref": ["hg38", "hg19"]})
+        out = pd.concat([a, sheet])
+        assert type(out) is cls and out.ref == "hg19"
+        crossed = a.merge(sheet, how="cross")
+        assert type(crossed) is cls and crossed.ref == "hg19"
+        assert len(crossed) == 2 * len(a)
+
     def test_plain_df_first_returns_plain_dataframe(self, cls):
         a = _concat_frame(cls, "hg19")
         out = pd.concat([pd.DataFrame(a), a])
@@ -1170,7 +1182,22 @@ SRDF_GEOMETRY_TRANSFORMS = [
     ("bin_regions_into_windows",
      lambda f: f.bin_regions_into_windows(50, stride=1)),
     ("center_on_summit", lambda f: _with_summit(f).center_on_summit()),
+    # F10: the HOOK path (free geometry function + fa.on_resize), as the
+    # real-data tests' `_hook` runs it. Keeps the non-hg38 hook path covered
+    # until 4a-ii moves the SRDF methods onto it.
+    ("hook_resize_regions", lambda f: _hook_path(lambda g, s: g.resize_regions(s, 90), f)),
 ]
+
+
+def _hook_path(free, srdf):
+    from fragmentomics_tools import geometry
+
+    moved = free(geometry, srdf.copy())
+    moved["fragment_array"] = [
+        fa.on_resize(region)
+        for region, fa in zip(moved.iter_regions(), moved["fragment_array"])
+    ]
+    return moved
 
 
 class TestHg19ContigEnd:

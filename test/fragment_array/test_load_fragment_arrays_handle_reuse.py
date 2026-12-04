@@ -303,3 +303,44 @@ def test_na_ref_is_not_checked(small_h5_path):
     got = make_srdf_ref(small_h5_path, "NA").load_fragment_arrays(
         n_workers=1, verbose=0)
     assert len(got) == len(REGIONS)
+
+
+def test_second_of_two_live_handles_is_checked(small_h5_path):
+    """F7: two live handles in one frame. The first matches the frame's ref
+    (hg38); the second's header says hg19. The check is keyed per handle, so
+    the second must still be checked, and the message names its lengths."""
+    good = FragmentsH5(small_h5_path, cache_pointers=False)
+    bad = FragmentsH5(small_h5_path, cache_pointers=False)
+    bad.contig_lengths = {"chr6": HG19_CHR6}
+    n = len(REGIONS)
+    srdf = SampleAndRegionDataFrame(
+        pd.DataFrame({"contig": [c for c, _, _ in REGIONS] * 2,
+                      "start": [s for _, s, _ in REGIONS] * 2,
+                      "stop": [e for _, _, e in REGIONS] * 2,
+                      "sample_id": ["s1"] * n + ["s2"] * n,
+                      "frag_h5": [good] * n + [bad] * n}),
+        ref="hg38",
+    )
+    try:
+        with pytest.raises(ValueError, match=rf"'hg38'.*chr6.*{HG19_CHR6}.*{HG38_CHR6}"):
+            srdf.load_fragment_arrays(n_workers=1, verbose=0)
+    finally:
+        good.close()
+        bad.close()
+
+
+def test_contig_absent_from_h5_does_not_stop_the_check(small_h5_path):
+    """F8: frame contigs [absent-from-h5, mismatched]. The absent one is
+    skipped and checking continues, so the mismatch still raises the ref
+    ValueError."""
+    from fragmentomics_tools.fragment_array.fragment_array import (
+        check_fragments_h5_ref,
+    )
+
+    h5 = FragmentsH5(small_h5_path, cache_pointers=False)
+    h5.contig_lengths = {"chr7": 12345}
+    try:
+        with pytest.raises(ValueError, match=r"'hg38'.*chr7.*12345"):
+            check_fragments_h5_ref(h5, "hg38", ["chr6", "chr7"])
+    finally:
+        h5.close()

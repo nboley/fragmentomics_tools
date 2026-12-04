@@ -566,6 +566,18 @@ class TestSrdfManifestIntegrity:
         extra = {k for k in have if k[0].startswith("srdf_")} - want
         assert not extra, f"frozen ops the differential no longer runs: {sorted(extra)}"
 
+    def test_dataset_tuple_and_row_count_are_pinned(self):
+        """F9: pinned independently of SRDF_DATASETS, which the integrity
+        test above derives its expectation from. Dropping a dataset together
+        with its manifest rows must fail here."""
+        cap = _load_capture_module()
+        assert tuple(cap.SRDF_DATASETS) == ("plain", "weighted", "reindexed", "oriented")
+        df = _srdf_manifest()
+        assert len(df) == 911
+        srdf = df[df["op"].str.startswith("srdf_")]
+        assert srdf.groupby("ds").size().to_dict() == {
+            "plain": 300, "weighted": 300, "reindexed": 300, "oriented": 8}
+
     def test_refusals_are_recorded_as_refusals(self):
         df = _srdf_manifest()
         srdf = df[df["op"].str.startswith("srdf_")]
