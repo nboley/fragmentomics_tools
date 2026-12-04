@@ -461,8 +461,10 @@ resampled, and raises its own `ValueError` for a 1-D coverage array input.
 seeds the resamples.** The old default drew 25 multinomial resamples per
 line from an unseeded generator, so two renders of one call differed.
 Every `CoverageTrack` (and `MidpointCoverageTrack`, `EndpointCoverageTrack`,
-`SummedEndpointsCoverageTrack`, `CoverageDifferenceTrack`) built without
-`n_boot_coverage` now draws one line instead of 26. This includes the five
+`SummedEndpointsCoverageTrack`) built without `n_boot_coverage` now draws
+one line instead of 26. A default `CoverageDifferenceTrack` rendered only
+when the difference summed to 0 or less and raised `ValueError` otherwise;
+it now always renders. This includes the five
 coverage tracks of `FragmentArray.make_tracks` and `FragmentArray.plot`.
 To keep the resamples, pass `n_boot_coverage=25`; add `seed=` to make them
 reproducible. `CoverageTrack` also accepts a precomputed 1-D coverage
@@ -482,7 +484,7 @@ figure title was pinned at the figure edge (`y=1.0`); it is now 4 points
 above the top track's title. New arguments: `x_origin=` (labels read
 `position - x_origin`; the default stays the centre of an `"NA"`
 pseudo-region and 0 otherwise), `xticks=` (positions relative to
-`x_origin`), `xlabel=` (replaces the contig name, which is `"NA"` for a
+`x_origin`; ticks outside the plotted region are dropped), `xlabel=` (replaces the contig name, which is `"NA"` for a
 pseudo-region) and `ylabel=` (every track). `GenomeTrack.plot` takes
 `x_origin=` and `xticks=` too. `VLine`s, data and `plot_region` stay in
 data coordinates.
