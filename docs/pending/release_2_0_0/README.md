@@ -37,4 +37,4 @@ Delete each one when it is applied or rejected.
   4a-ii round 1 (B+), intervals fix A (A-), test-audit fixes M1/M2/M5 (B+;
   its F1-F4 fixed in `6f2ceb2`), bed-strand H3 + L5-L10 (A-),
   intervals fix B (B+), 4a-ii round 2 (A-), BED6 round 2 (B+), intervals
-  combined (B+; branch's own diff A-).
+  combined (B+; branch's own diff A-), API branch Group A/B/C + fold (B+).
