@@ -206,7 +206,7 @@
 - `attach_one_hot_encoded_sequence(self)`
 - `attach_sequence(self)`
 - `bed_df(self)`
-  - The critical BED columns `contig`, `start`, `stop`, plus the `strand` column every RegionDataFrame carries.
+  - BED6 columns `contig`, `start`, `stop`, `name`, `score`, `strand`. `name` and `score` come from the frame's own columns when present, else `.` and `0`; a missing strand is `.`. No other column is included, so an SRDF drops `sample_id` and `frag_h5`.
 - `bin_regions_into_windows(self, window_size, stride)`
   - Tile fixed-width windows across each region, inside it. There is no `mode`. Raises `ValueError` unless every region length is a multiple of `stride` and at least `window_size`; trim first with `resize_regions(stride * (region_lengths // stride))`.
 - `center_on_summit(self, inplace)`
@@ -249,6 +249,7 @@
 - `resize_regions(self, new_size, inplace: bool, discard_invalid_resizes: bool, discard_buffer_bp: int)`
   - Strand-aware centred resize. `new_size` is a scalar or one entry per row; a Series must carry the frame's exact index. Raises `ValueError` on `new_size < 1`, a wrong-length sequence, or a misaligned Series.
 - `save_as_bed(self, path)`
+  - Write `bed_df` as tab-separated BED6, no header. `from_bed` and `bedtools` read the strand back.
 - `sort(self, inplace)`
   - Sorts dataframe by contig, start, and stop
 - `split(self, num_sections)`

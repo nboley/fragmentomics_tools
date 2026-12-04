@@ -218,18 +218,24 @@ order.**
 - [Verified: same inputs gave 3 rows / 10 columns on `main`, 2 rows / 6
   columns on HEAD]
 
-**B18. `bed_df` / `save_as_bed` on a `SampleAndRegionDataFrame` write 4
-columns, not 6.**
-- `sample_id` and `frag_h5` are no longer written; the output is `contig`,
-  `start`, `stop`, `strand`. (`12a76db`, owner decision D3) [Verified at
-  HEAD; `main` figure from the commit message]
-- The `strand` field now carries each row's own strand, for
-  `RegionDataFrame` and `SampleAndRegionDataFrame`. Before, `bed_df`
-  selected only `contig`, `start`, `stop` and the constructor re-added
-  `strand="."`, so every row was written as `.` (test audit H3; same on
-  `main`). A missing strand is written as `.`. Stranded inputs therefore
-  produce different files, and `bed_df.drop_duplicates()` keeps rows that
-  differ only in strand.
+**B18. `bed_df` / `save_as_bed` write BED6 for `RegionDataFrame` and
+`SampleAndRegionDataFrame`.**
+- Columns: `contig`, `start`, `stop`, `name`, `score`, `strand`. `name` and
+  `score` come from the frame's own columns when present, else `.` and `0`.
+  `strand` is each row's strand; a missing strand is `.`. `save_as_bed`
+  writes no header. (`14aecb9`) [Verified]
+- A `SampleAndRegionDataFrame` does not write `sample_id`, `frag_h5` or any
+  other non-BED column. (`12a76db`, `14aecb9`) [Verified]
+- The file is BED6, so `RegionDataFrame.from_bed` and `bedtools` read the
+  strand back from column 6. (`14aecb9`) [Verified: round-trip and
+  `bedtools intersect -s` tests]
+- Breaks: code that reads 4 columns by position gets `name` in column 4,
+  not the strand. Column 4 is `.` unless the frame has a `name` column.
+  `bed_df.drop_duplicates()` keys on all six columns, so rows that differ
+  only in strand, `name` or `score` stay distinct. (`14aecb9`) [Verified]
+- Migration: select fields by name (`bed_df[["contig", "start", "stop",
+  "strand"]]`), or read column 6 for the strand. Drop `name` and `score`
+  first if `drop_duplicates()` must key on coordinates and strand only.
 
 ### New errors
 
