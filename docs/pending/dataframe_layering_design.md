@@ -128,8 +128,9 @@ Note this does not fix the root cause: the `_constructor` hack that bypasses
 > `_required_columns`, and SRDF never overrode `bed_df` — so
 > `srdf.save_as_bed()` was emitting six tab-separated fields **including the
 > h5 path**. It now selects `_critical_bed_columns`: RDF output unchanged, SRDF
-> 6 columns → 4. That is a computed-output change and carries explicit owner
-> approval.
+> now writes BED6 (`contig, start, stop, name, score, strand`) without
+> `sample_id` and `frag_h5`. That is a computed-output change and carries
+> explicit owner approval.
 >
 > `DataFrameBase.reorder_columns` had **never worked** — the base attribute was
 > a tuple and the method concatenated a list to it, so it raised `TypeError` on

@@ -411,3 +411,50 @@ class TestBedDf:
         )
         bed = rdf.bed_df
         assert list(bed["strand"]) == ["-", ".", "."]
+
+    def test_rdf_bed_df_deleted_strand_column_is_dot(self):
+        rdf = _make_stranded_rdf()
+        del rdf["strand"]
+        bed = rdf.bed_df
+        assert list(bed["strand"]) == [".", ".", "."]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
+            rdf.save_as_bed(f.name)
+            text = Path(f.name).read_text()
+        assert text == (
+            "chr1\t100\t200\t.\t0\t.\n"
+            "chr1\t300\t400\t.\t0\t.\n"
+            "chr2\t500\t600\t.\t0\t.\n"
+        )
+
+    def test_rdf_bed_df_repeated_index(self):
+        df = pd.DataFrame({
+            "contig": ["chr1", "chr1", "chr2"],
+            "start": [100, 300, 500],
+            "stop": [200, 400, 600],
+            "strand": ["-", "+", None],
+        })
+        df.index = [0, 0, 1]
+        df["name"] = ["a", "b", "c"]
+        df["score"] = [1, 2, 3]
+        bed = RegionDataFrame(df, ref="hg19").bed_df
+        assert bed.values.tolist() == [
+            ["chr1", 100, 200, "a", 1, "-"],
+            ["chr1", 300, 400, "b", 2, "+"],
+            ["chr2", 500, 600, "c", 3, "."],
+        ]
+
+    def test_rdf_bed_df_shuffled_index(self):
+        df = pd.DataFrame({
+            "contig": ["chr1", "chr1", "chr2"],
+            "start": [100, 300, 500],
+            "stop": [200, 400, 600],
+            "strand": ["-", "+", None],
+        })
+        df.index = [5, 3, 9]
+        df["name"] = ["a", "b", "c"]
+        bed = RegionDataFrame(df, ref="hg19").bed_df
+        assert bed.values.tolist() == [
+            ["chr1", 100, 200, "a", 0, "-"],
+            ["chr1", 300, 400, "b", 0, "+"],
+            ["chr2", 500, 600, "c", 0, "."],
+        ]

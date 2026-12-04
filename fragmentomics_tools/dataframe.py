@@ -950,7 +950,11 @@ class RegionDataFrame(DataFrameBase):
         # bin_regions_into_windows) must not realign the columns.
         bed["name"] = self["name"].to_numpy() if "name" in self.columns else "."
         bed["score"] = self["score"].to_numpy() if "score" in self.columns else 0
-        strand = self["strand"]
+        strand = (
+            self["strand"]
+            if "strand" in self.columns
+            else pd.Series(".", index=self.index)
+        )
         bed["strand"] = strand.where(strand.notna(), ".").to_numpy()
         # The column subset above re-adds `strand` at position 4 on
         # construction, so fix the BED6 order last.
