@@ -343,7 +343,11 @@ def nearest(
     ----------
     a, b : RegionDataFrame
     k : int
-        Number of nearest neighbours to return per A row.
+        Number of nearest neighbours to return per A row.  Each rank holds
+        exactly one B row.  Among B rows at equal distance, the one with the
+        lowest row position in *b* wins.  bedtools ``closest`` instead
+        reports every tied B by default (``-t all``), so on tied input the
+        two give different row counts.
     ignore_overlaps : bool
         If True, skip B intervals that overlap A.
     direction : {None, "upstream", "downstream"}

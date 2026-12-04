@@ -1426,32 +1426,37 @@ class TestNearestParameters:
         assert int(r["b_pos"].iloc[0]) == 1
 
     def test_direction_with_strandless(self):
-        """direction with strand='.' (normalises to None).
+        """direction on strandless A rows, with and without a strand column.
 
-        Region(strand='.') normalises .strand to None. The strandless path
-        is the default in this codebase, and strand-aware direction is the
-        area it gets wrong most often.
+        A strandless A row is oriented as '+' (bedtools -D a), so upstream is
+        lower coordinates. A 500-600; B0 100-200 (gap 300 -> 301);
+        B1 800-900 (gap 200 -> 201).
         """
-        a = _rdf({
-            "contig": ["chr1"],
-            "start": [500],
-            "stop": [600],
-            "strand": ["."],
-        })
-        b = _rdf({
-            "contig": ["chr1", "chr1"],
-            "start": [100, 800],
-            "stop": [200, 900],
-            "strand": [".", "."],
-        })
-        # With strandless data, direction should still work — bioframe
-        # treats strandless as +.
-        r_up = nearest(a, b, direction="upstream")
-        r_down = nearest(a, b, direction="downstream")
-        assert len(r_up) == 1
-        assert len(r_down) == 1
-        # They should find different B intervals.
-        assert int(r_up["b_pos"].iloc[0]) != int(r_down["b_pos"].iloc[0])
+        coords = {"contig": ["chr1"], "start": [500], "stop": [600]}
+        b_coords = {"contig": ["chr1", "chr1"], "start": [100, 800],
+                    "stop": [200, 900]}
+        for a, b in [
+            (_rdf(dict(coords, strand=["."])),
+             _rdf(dict(b_coords, strand=[".", "."]))),
+            (_rdf(coords), _rdf(b_coords)),
+        ]:
+            r_up = nearest(a, b, direction="upstream")
+            r_down = nearest(a, b, direction="downstream")
+            assert list(zip(r_up.b_pos, r_up.distance)) == [(0, 301)]
+            assert list(zip(r_down.b_pos, r_down.distance)) == [(1, 201)]
+
+    def test_tie_returns_lowest_b_position(self):
+        """Equidistant B rows: k=1 returns one row, the lowest B position.
+
+        A 1000-1100. B0 1200-1220 (gap 100 -> 101) and B1 880-900
+        (gap 100 -> 101) tie. B0 wins on row position although B1 has the
+        lower coordinate.
+        """
+        a = _rdf({"contig": ["chr1"], "start": [1000], "stop": [1100]})
+        b = _rdf({"contig": ["chr1", "chr1"], "start": [1200, 880],
+                  "stop": [1220, 900]})
+        r = nearest(a, b)
+        assert list(zip(r.a_pos, r.b_pos, r.distance)) == [(0, 0, 101)]
 
     def test_direction_invalid_raises(self):
         a = _rdf({"contig": ["chr1"], "start": [100], "stop": [200]})
