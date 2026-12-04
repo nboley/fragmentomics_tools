@@ -1,9 +1,9 @@
 """`PositionalAnnotation` protocol and `RegionFragmentArray`'s conformance.
 
-Phase 4a-i of the dataframe layering refactor: the protocol exists and
-`RegionFragmentArray` satisfies it, while the SRDF geometry overrides are
-still the code that runs. The real-data differential test (hook path vs
-override path) lives in `test_orientation_real_data.py`; these tests need no
+Phase 4a-ii of the dataframe layering refactor: layer 2 discovers values
+satisfying the protocol and calls `on_resize`. How the geometry entry points
+apply it is tested in `test_region_dataframe_ops.py`; the frozen real-data
+reference lives in `test_orientation_real_data.py`. These tests need no
 data.
 """
 
@@ -51,11 +51,13 @@ class TestDiscovery:
     def test_region_fragment_array_satisfies_protocol(self, strand):
         assert isinstance(_rfa(strand), PositionalAnnotation)
 
-    def test_shrink_only_is_readable_on_the_class(self):
+    def test_can_widen_is_false_on_the_class(self):
         # Rule 2 reads it before any row is touched, so it must be a class
-        # attribute, not something set per instance.
-        assert RegionFragmentArray.shrink_only is True
-        assert "shrink_only" in vars(RegionFragmentArray)
+        # attribute, not something set per instance. A fragment array can
+        # only narrow, so it cannot widen.
+        assert RegionFragmentArray.can_widen is False
+        assert "can_widen" in vars(RegionFragmentArray)
+        assert not hasattr(RegionFragmentArray, "shrink_only")
 
     def test_unpositioned_fragment_array_does_not_satisfy_protocol(self):
         # A FragmentArray has no region, so it cannot follow one.
@@ -77,10 +79,10 @@ class TestDiscovery:
                 return self
 
         class OnlyFlag:
-            shrink_only = True
+            can_widen = True
 
         class Both(OnlyHook):
-            shrink_only = False
+            can_widen = False
 
         assert not isinstance(OnlyHook(), PositionalAnnotation)
         assert not isinstance(OnlyFlag(), PositionalAnnotation)
@@ -155,7 +157,7 @@ class TestOnResize:
         ((990, 1110), "left trim -10"),
     ])
     def test_widening_is_refused(self, bounds, match):
-        """shrink_only=True: widening cannot be served from memory, so it is
+        """can_widen=False: widening cannot be served from memory, so it is
         a ValueError naming the offending trim, never a clamp."""
         rfa = _rfa()
         before = _fields(rfa)

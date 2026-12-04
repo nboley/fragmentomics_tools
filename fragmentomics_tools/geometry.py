@@ -9,6 +9,7 @@ See ``docs/pending/dataframe_layering_design.md``, Phase 3.
 
 from __future__ import annotations
 
+import functools
 import logging
 from typing import TYPE_CHECKING, Union, Sequence
 
@@ -16,12 +17,124 @@ import numpy as np
 import pandas as pd
 from tqdm import tqdm
 
+from fragmentomics_tools.annotation import (
+    AnnotationCannotFollowError,
+    PositionalAnnotation,
+)
 from fragmentomics_tools.contig import CONTIG_LENGTHS
 
 if TYPE_CHECKING:
     from fragmentomics_tools.dataframe import RegionDataFrame
 
 logger = logging.getLogger(__name__)
+
+
+# ── positional annotations (design: "the hardest problem") ─────────
+#
+# Every geometry entry point runs one path:
+#   snapshot -> compute -> discover -> containment check -> refuse -> hook.
+# Nothing here knows what a fragment array is. An annotation column is any
+# object-dtype column holding values that satisfy `PositionalAnnotation`.
+
+# Carries each output row's parent position through the compute step, so a
+# parent is found even when the index is non-monotonic or, after binning,
+# duplicated. Added to the working copy only, and removed before returning.
+_PARENT_POS = "__geometry_parent_pos__"
+
+
+def _positional_columns(rdf):
+    """``[(column, can_widen), ...]`` for the columns holding annotations.
+
+    One scan per operation: ``isinstance`` runs once per distinct value type
+    in each object-dtype column, not once per row. A value that has
+    ``on_resize`` but fails the protocol is an error, because the failure
+    mode is silent non-discovery -- the annotation would be left stale.
+    """
+    found = []
+    for col in rdf.columns:
+        if col == _PARENT_POS or rdf[col].dtype != object:
+            continue
+        values = rdf[col].tolist()
+        one_per_type = dict(zip(map(type, values), values))
+        hits = []
+        for v in one_per_type.values():
+            if isinstance(v, PositionalAnnotation):
+                hits.append(v)
+            elif hasattr(v, "on_resize"):
+                raise TypeError(
+                    f"column {col!r} holds a {type(v).__name__} that has "
+                    f"on_resize but does not satisfy PositionalAnnotation "
+                    f"(missing can_widen?); geometry would leave it stale."
+                )
+        if hits:
+            found.append((col, all(bool(v.can_widen) for v in hits)))
+    return found
+
+
+def _apply_geometry(rdf, compute, method):
+    """Run ``compute(working_copy)`` and make positional annotations follow.
+
+    ``compute`` returns the transformed frame without mutating its argument;
+    it may drop or duplicate rows, but must carry every column through.
+    Refusal happens after compute but before any annotation is touched, and
+    ``rdf`` itself is never modified, so a refusal leaves nothing
+    half-transformed.
+    """
+    columns = _positional_columns(rdf)
+    if not columns:
+        return compute(rdf)
+
+    # Snapshot.
+    old_start = rdf["start"].to_numpy()
+    old_stop = rdf["stop"].to_numpy()
+    work = rdf.copy()
+    work[_PARENT_POS] = np.arange(len(rdf))
+
+    # Compute.
+    out = compute(work)
+    parent = out[_PARENT_POS].to_numpy()
+    out = out.drop(columns=[_PARENT_POS])
+
+    # Containment: every output row inside its parent's span.
+    new_start = out["start"].to_numpy()
+    new_stop = out["stop"].to_numpy()
+    contained = (new_start >= old_start[parent]) & (new_stop <= old_stop[parent])
+    if not contained.all():
+        for col, can_widen in columns:
+            if can_widen:
+                continue
+            i = int(np.argmin(contained))
+            p = int(parent[i])
+            raise AnnotationCannotFollowError(
+                col, method,
+                f"output row {i} (index {out.index.tolist()[i]!r}) "
+                f"{out['contig'].iloc[i]}:{new_start[i]}-{new_stop[i]} "
+                f"leaves its input row's span "
+                f"{rdf['contig'].iloc[p]}:{old_start[p]}-{old_stop[p]}",
+            )
+
+    # Hook: each row's NEW region, with its strand and ref (iter_regions).
+    regions = list(out.iter_regions())
+    for col, _ in columns:
+        out[col] = [
+            v.on_resize(r) if isinstance(v, PositionalAnnotation) else v
+            for v, r in zip(out[col], regions)
+        ]
+    return out
+
+
+def _follows_annotations(fn):
+    """Route a ``fn(rdf, ...)`` geometry function through `_apply_geometry`.
+
+    Decorated functions must not call each other, or the inner call would
+    discover and hook a second time; share an undecorated helper instead.
+    """
+    @functools.wraps(fn)
+    def wrapper(rdf, /, *args, **kwargs):
+        return _apply_geometry(
+            rdf, lambda work: fn(work, *args, **kwargs), fn.__name__
+        )
+    return wrapper
 
 
 # ── windowed_range ──────────────────────────────────────────────────
@@ -54,6 +167,7 @@ def region_lengths(rdf: "RegionDataFrame") -> pd.Series:
 
 # ── center_on_summit ────────────────────────────────────────────────
 
+@_follows_annotations
 def center_on_summit(rdf: "RegionDataFrame"):
     """Move each region, keeping its length ``L``, so it is centred on its summit.
 
@@ -143,14 +257,14 @@ def _valid_regions_mask(rdf, new_start, new_stop, discard_buffer_bp=0):
 
 # ── _resize_region_boundaries ──────────────────────────────────────
 
-def _resize_region_boundaries(
+def _shift_boundaries(
     rdf: "RegionDataFrame",
     left: int = 0,
     right: int = 0,
     strand_aware: bool = False,
     discard_invalid_resizes: bool = False,
 ):
-    """Resize region boundaries by ``left``/``right``."""
+    """Undecorated core shared by the three boundary entry points."""
     if strand_aware:
         neg_mask = rdf.strand == "-"
 
@@ -177,18 +291,27 @@ def _resize_region_boundaries(
     return result
 
 
+@_follows_annotations
+def _resize_region_boundaries(
+    rdf: "RegionDataFrame",
+    left: int = 0,
+    right: int = 0,
+    strand_aware: bool = False,
+    discard_invalid_resizes: bool = False,
+):
+    """Resize region boundaries by ``left``/``right``."""
+    return _shift_boundaries(
+        rdf, left, right, strand_aware, discard_invalid_resizes,
+    )
+
+
 # ── expand_regions ─────────────────────────────────────────────────
 
 def check_nonneg_resize_amounts(left_amt, right_amt) -> None:
     """Shared precondition for expand/truncate.
 
-    Lives here, and is called from BOTH this module's free functions and
-    `RegionDataFrame`'s methods, because the two cannot delegate to each
-    other: the methods must call `self._resize_region_boundaries` to keep
-    `SampleAndRegionDataFrame`'s override in the path, while these functions
-    call the module-level one. Only the *dispatch* has to be duplicated — the
-    *validation* does not, and two copies of one rule is what CLAUDE.md's
-    first rule exists to prevent.
+    Called from `expand_regions` and `truncate_regions` before any
+    coordinate moves.
     """
     if not (np.array(left_amt) >= 0).all():
         raise ValueError("left_amt must be non-negative")
@@ -199,9 +322,7 @@ def check_nonneg_resize_amounts(left_amt, right_amt) -> None:
 def check_truncation_fits(rdf: "RegionDataFrame", left_amt, right_amt) -> None:
     """Refuse a truncation that would consume a whole region.
 
-    Shared for the same reason as `check_nonneg_resize_amounts`. Keeping the
-    message in one place matters more here: it is prose, and prose edited in
-    one of two copies drifts without anything failing.
+    Called from `truncate_regions` before any coordinate moves.
     """
     total_truncation = np.array(left_amt) + np.array(right_amt)
     if (total_truncation >= region_lengths(rdf)).any():
@@ -210,6 +331,7 @@ def check_truncation_fits(rdf: "RegionDataFrame", left_amt, right_amt) -> None:
         )
 
 
+@_follows_annotations
 def expand_regions(
     rdf: "RegionDataFrame",
     /,
@@ -220,15 +342,11 @@ def expand_regions(
 ):
     """Grow each region by `left_amt` and `right_amt`.
 
-    **Same dispatch hazard as `truncate_regions`** — calling this directly on
-    a `SampleAndRegionDataFrame` bypasses the SRDF override and so does not
-    touch attached fragment arrays. In SRDF's case the method additionally
-    *refuses* outright when arrays are attached (widening cannot be served
-    from an in-memory array; it needs the h5 again), so going through this
-    function would silently produce what the method deliberately rejects.
+    Positional annotations that cannot widen (fragment arrays) make any
+    row that actually grows raise `AnnotationCannotFollowError`.
     """
     check_nonneg_resize_amounts(left_amt, right_amt)
-    return _resize_region_boundaries(
+    return _shift_boundaries(
         rdf, -left_amt, right_amt, strand_aware,
         discard_invalid_resizes,
     )
@@ -236,6 +354,7 @@ def expand_regions(
 
 # ── truncate_regions ───────────────────────────────────────────────
 
+@_follows_annotations
 def truncate_regions(
     rdf: "RegionDataFrame",
     /,
@@ -246,18 +365,12 @@ def truncate_regions(
 ):
     """Shrink each region by `left_amt` and `right_amt`.
 
-    **Calling this directly on a `SampleAndRegionDataFrame` SILENTLY SKIPS
-    fragment-array resizing.** SRDF overrides `_resize_region_boundaries` so
-    that attached arrays follow the geometry, and that override is only
-    reached through the *method* — `srdf.truncate_regions(...)`. This free
-    function calls the module-level `_resize_region_boundaries` instead, so
-    the arrays keep their old extent while the region shrinks, with no error.
-    Use the method on anything that might carry fragment arrays.
-    `test_bypass_leaves_fragment_arrays_stale` pins this difference.
+    Positional annotations (fragment arrays) follow each row onto its new,
+    narrower region.
     """
     check_nonneg_resize_amounts(left_amt, right_amt)
     check_truncation_fits(rdf, left_amt, right_amt)
-    return _resize_region_boundaries(
+    return _shift_boundaries(
         rdf, left_amt, -right_amt, strand_aware,
         discard_invalid_resizes,
     )
@@ -309,6 +422,7 @@ def check_new_size_positive(rdf: "RegionDataFrame", new_size) -> None:
         )
 
 
+@_follows_annotations
 def resize_regions(
     rdf: "RegionDataFrame",
     new_size: Union[int, Sequence[int]],
@@ -364,6 +478,7 @@ def resize_regions(
 
 # ── bin_regions_into_windows ───────────────────────────────────────
 
+@_follows_annotations
 def bin_regions_into_windows(
     rdf: "RegionDataFrame",
     window_size: int,

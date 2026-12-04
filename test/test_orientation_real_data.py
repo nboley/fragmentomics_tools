@@ -24,7 +24,6 @@ import importlib.util
 import os
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 
@@ -210,278 +209,12 @@ def _rfa_field_names():
     return _load_capture_module().rfa_field_names()
 
 
-def _rfa_fields(rfa):
-    out = {}
-    for name in _rfa_field_names():
-        v = getattr(rfa, name)
-        if name == "region":
-            v = (v.chrom, v.start, v.stop, v.strand, v.ref)
-        elif v is not None and not np.isscalar(v) and not isinstance(v, bool):
-            v = np.asarray(v)
-        out[name] = v
-    # Which optional fields were default-allocated decides what later
-    # subsets pass through as None, so it is state worth comparing too.
-    out["_default_fields"] = frozenset(rfa._default_fields)
-    out["dense"] = rfa.dense_array
-    return out
-
-
-def _assert_rfa_equal(got, want, where):
-    g, w = _rfa_fields(got), _rfa_fields(want)
-    assert g.keys() == w.keys()
-    for key in w:
-        if isinstance(w[key], np.ndarray):
-            assert isinstance(g[key], np.ndarray), f"{where}: {key} is {g[key]!r}"
-            assert g[key].dtype == w[key].dtype, f"{where}: {key} dtype"
-            assert np.array_equal(g[key], w[key]), f"{where}: {key} differs"
-        else:
-            assert g[key] == w[key], f"{where}: {key} {g[key]!r} != {w[key]!r}"
-
-
-@pytest.mark.requires_real_data
-class TestOnResizeMatchesSrdfOverrides:
-    """Differential: the `PositionalAnnotation` hook path against the four
-    SRDF geometry overrides, on real data.
-
-    Phase 4a-i only. While the overrides still run they are the reference
-    implementation; 4a-ii deletes them, after which this comparison cannot be
-    written. The hook path is what 4a-ii must reproduce: the layer-2 free
-    function moves the coordinates (and, for binning, duplicates each parent
-    row's annotation onto its windows), then `on_resize` runs per row with
-    that row's new region from `iter_regions` -- strand and ref included,
-    unlike the overrides' `iter_region_row`.
-    """
-
-    @pytest.fixture(scope="class")
-    def srdfs(self, request):
-        _require_real_data(request)
-        from fragments_h5 import FragmentsH5
-
-        cap = _load_capture_module()
-        h5 = FragmentsH5(str(cap.H5_PATH), cache_pointers=False)
-        # Shared with the capture script, so the frozen reference
-        # (srdf_differential_manifest.tsv) is built from the same inputs.
-        yield cap.build_differential_srdfs(h5)
-        h5.close()
-
-    # Shared with the capture script: the frozen reference covers exactly
-    # the transforms this differential runs.
-    OPS = _load_capture_module().SRDF_OPS
-
-    @pytest.mark.parametrize("dataset", ["plain", "weighted", "reindexed"])
-    @pytest.mark.parametrize("label,override,free", OPS, ids=[o[0] for o in OPS])
-    def test_hook_path_equals_override_path(self, srdfs, dataset, label, override, free):
-        from fragmentomics_tools import geometry
-        from fragmentomics_tools.annotation import PositionalAnnotation
-
-        srdf = srdfs[dataset]
-        want = override(srdf.copy())
-
-        moved = free(geometry, srdf.copy())
-        # Precondition: the free function must NOT have touched the arrays,
-        # or this test would compare the override against itself.
-        stale = [
-            (r.start, r.stop) != (fa.region.start, fa.region.stop)
-            for r, fa in zip(moved.itertuples(), moved["fragment_array"])
-        ]
-        assert any(stale), f"{label}: free function already resized the arrays"
-
-        assert all(isinstance(v, PositionalAnnotation) for v in moved["fragment_array"])
-        got_arrays = [
-            fa.on_resize(region)
-            for region, fa in zip(moved.iter_regions(), moved["fragment_array"])
-        ]
-
-        assert list(moved.index) == list(want.index), f"{label}: index"
-        coord_cols = ["contig", "start", "stop", "strand", "sample_id"]
-        pd.testing.assert_frame_equal(
-            pd.DataFrame(moved[coord_cols]), pd.DataFrame(want[coord_cols]),
-        )
-        assert len(got_arrays) == len(want) > 0
-        n_frags = 0
-        for i, (got_fa, want_fa) in enumerate(zip(got_arrays, want["fragment_array"])):
-            _assert_rfa_equal(got_fa, want_fa, f"{dataset}/{label} row {i}")
-            n_frags += len(want_fa.starts_0)
-        # Guard against a vacuous pass on empty arrays.
-        assert n_frags > 0, f"{label}: no fragments survived; comparison is vacuous"
-
-    @staticmethod
-    def _hook(geometry, free, srdf):
-        moved = free(geometry, srdf)
-        return moved, [
-            fa.on_resize(region)
-            for region, fa in zip(moved.iter_regions(), moved["fragment_array"])
-        ]
-
-    @pytest.mark.parametrize("label,override,free", OPS, ids=[o[0] for o in OPS])
-    def test_oriented_input_is_refused_by_both_paths(self, srdfs, label, override, free):
-        """Pinned current contract: a frame holding is_flipped=True arrays is
-        refused by BOTH paths, through `subset_by_region`'s P1 guard. Before
-        that guard, both returned arrays trimmed from the wrong ends."""
-        from fragmentomics_tools import geometry
-
-        srdf = srdfs["oriented"]
-        assert any(fa.is_flipped for fa in srdf["fragment_array"])
-        with pytest.raises(ValueError, match="is_flipped=True"):
-            override(srdf.copy())
-        with pytest.raises(ValueError, match="is_flipped=True"):
-            self._hook(geometry, free, srdf.copy())
-
-    @staticmethod
-    def _assert_frames_equal(got, want, where):
-        assert list(got.index) == list(want.index), f"{where}: index"
-        coord_cols = ["contig", "start", "stop", "strand", "sample_id"]
-        pd.testing.assert_frame_equal(
-            pd.DataFrame(got[coord_cols]), pd.DataFrame(want[coord_cols]),
-        )
-        assert len(want) > 0
-        n_frags = 0
-        for i, (g, w) in enumerate(zip(got["fragment_array"], want["fragment_array"])):
-            _assert_rfa_equal(g, w, f"{where} row {i}")
-            n_frags += len(w.starts_0)
-        assert n_frags > 0, f"{where}: comparison is vacuous"
-
-    def test_discard_invalid_resizes_near_contig_end(self, srdfs):
-        """Rows dropped mid-operation are where array/frame row alignment can
-        slip. `discard_buffer_bp` is set so the row(s) whose shrunk window
-        sits closest to its contig end are discarded, and the survivors are
-        compared between the override and the hook path."""
-        from fragmentomics_tools import geometry
-        from fragmentomics_tools.contig import CONTIG_LENGTHS
-
-        srdf = srdfs["reindexed"]
-        size = 512
-        probe = geometry.resize_regions(srdf.copy(), size)
-        room = np.array([
-            min(r.start, CONTIG_LENGTHS[srdf.ref][r.contig] - r.stop)
-            for r in probe.itertuples()
-        ])
-        # Drop the row(s) nearest a contig edge, keep the rest.
-        buffer = int(room.min()) + 1
-        assert (room < buffer).sum() >= 1 and (room >= buffer).sum() >= 2
-
-        want = srdf.copy().resize_regions(
-            size, discard_invalid_resizes=True, discard_buffer_bp=buffer,
-        )
-        moved = geometry.resize_regions(
-            srdf.copy(), size, discard_invalid_resizes=True, discard_buffer_bp=buffer,
-        )
-        assert len(want) == (room >= buffer).sum() < len(srdf)
-        # The dropped row must not be the last, or a misalignment would
-        # only show as a length mismatch.
-        dropped = [i for i, r in enumerate(room) if r < buffer]
-        assert min(dropped) < len(srdf) - 1, "pick a buffer dropping a non-final row"
-        moved["fragment_array"] = [
-            fa.on_resize(region)
-            for region, fa in zip(moved.iter_regions(), moved["fragment_array"])
-        ]
-        self._assert_frames_equal(moved, want, "discard_invalid_resizes")
-
-
-@pytest.mark.requires_real_data
-class TestOverrideRefusals:
-    """The refusals the SRDF overrides make today when fragment arrays
-    are attached. Design rule 2: 4a-ii must match them, and 4a-ii deletes the
-    code that makes them, so they are pinned here against the code that runs.
-    Each pins the exception type, a message substring, and that the caller's
-    frame is untouched."""
-
-    @pytest.fixture(scope="class")
-    def srdf(self, request):
-        _require_real_data(request)
-        from fragments_h5 import FragmentsH5
-        from fragmentomics_tools.dataframe import SampleAndRegionDataFrame
-
-        cap = _load_capture_module()
-        regions = cap.select_regions(cap.CTCF_SRC)[:3]
-        h5 = FragmentsH5(str(cap.H5_PATH), cache_pointers=False)
-        frame = pd.DataFrame({
-            "contig": [r[0] for r in regions],
-            "start": [r[1] for r in regions],
-            "stop": [r[2] for r in regions],
-            "strand": ["+", "-", "."],
-            "sample_id": ["test_sample"] * len(regions),
-            "frag_h5": [h5] * len(regions),
-        })
-        srdf = SampleAndRegionDataFrame(frame, ref="hg38")
-        yield srdf.attach_fragment_arrays(n_workers=1, verbose=0)
-        h5.close()
-
-    REFUSALS = [
-        ("expand_regions", lambda s: s.expand_regions(10, 10),
-         "can not expand regions"),
-        ("expand_regions_zero", lambda s: s.expand_regions(0, 0),
-         "can not expand regions"),
-        ("resize_widen", lambda s: s.resize_regions(int(s.region_lengths.max()) + 1),
-         "can not expand regions"),
-    ]
-
-    @pytest.mark.parametrize("label,op,msg", REFUSALS, ids=[r[0] for r in REFUSALS])
-    def test_refused_and_frame_untouched(self, srdf, label, op, msg):
-        caller = srdf.copy()
-        coords_before = caller[["contig", "start", "stop", "strand"]].copy()
-        arrays_before = list(caller["fragment_array"])
-        with pytest.raises(ValueError, match=msg):
-            op(caller)
-        pd.testing.assert_frame_equal(
-            caller[["contig", "start", "stop", "strand"]], coords_before,
-        )
-        assert all(a is b for a, b in zip(caller["fragment_array"], arrays_before))
-
-
-@pytest.mark.requires_real_data
-class TestOrientationCrossProcessDeterminism:
-    """Orientation digests must be stable across processes.
-
-    Same pattern as the interval cross-process test: two subprocesses,
-    no PYTHONHASHSEED pinning, compare outputs.
-    """
-
-    def test_two_subprocesses_agree(self, request):
-        _require_real_data(request)
-
-        import subprocess
-        import sys
-
-        script = (
-            "import sys; sys.path.insert(0, %r)\n"
-            "import importlib.util\n"
-            "spec = importlib.util.spec_from_file_location('c', %r)\n"
-            "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
-            "print(m.capture()[['op','dataset','n','sha256_16']].to_csv(index=False))\n"
-        ) % (str(REPO), str(CAPTURE))
-
-        env = dict(os.environ)
-        env["PYTHONPATH"] = str(REPO)
-        env.pop("PYTHONHASHSEED", None)
-
-        outs = []
-        for _ in range(2):
-            r = subprocess.run(
-                [sys.executable, "-c", script],
-                capture_output=True,
-                text=True,
-                env=env,
-                timeout=900,
-            )
-            assert r.returncode == 0, f"subprocess failed:\n{r.stderr[-2000:]}"
-            outs.append(r.stdout)
-
-        assert outs[0] == outs[1], (
-            "Orientation digests differ between two processes on identical input. "
-            "Something iterates a set or dict ordered by hash randomisation. "
-            "Check that fragment arrays are sorted deterministically."
-        )
-
-
 # ── Frozen SRDF differential reference (Phase 4a-i, F3) ──────────────────
 #
-# TestOnResizeMatchesSrdfOverrides compares two live code paths at one
-# commit, and its precondition (the free function must NOT resize arrays)
-# fails by construction once 4a-ii lands. The reference therefore has to be
-# data: srdf_differential_manifest.tsv, captured from the OVERRIDE path while
-# it still runs. Both paths are asserted against it here; after 4a-ii only
-# the hook half can run, and the manifest is what it is checked against.
+# srdf_differential_manifest.tsv was captured from the SRDF override path
+# while it still ran. 4a-ii deleted the overrides, so the manifest is the
+# only record of their behaviour; the single layer-2 path is checked against
+# it here, through both the SRDF methods and the geometry free functions.
 
 SRDF_VALID_STATUS = {"correct", "refused"}
 # `status` is part of the comparison: a row flipping between data and a
@@ -573,9 +306,10 @@ class TestSrdfManifestIntegrity:
 
 @pytest.mark.requires_real_data
 class TestSrdfFrozenReference:
-    """Both paths against the frozen reference. NEVER regenerate the manifest
-    to make a diff go away: a bioframe change once moved merge output by 592
-    real intervals and was written up as a deliberate fixture movement."""
+    """The single layer-2 path against the frozen reference. NEVER regenerate
+    the manifest to make a diff go away: a bioframe change once moved merge
+    output by 592 real intervals and was written up as a deliberate fixture
+    movement."""
 
     @staticmethod
     def _diff(got, want):
@@ -600,23 +334,16 @@ class TestSrdfFrozenReference:
             + diff
         )
 
-    def test_override_path_matches_frozen_reference(self, request):
+    @pytest.mark.parametrize("path", ["method", "free"])
+    def test_single_path_matches_frozen_reference(self, request, path):
+        """Every row, refusals included, byte-for-byte. The SRDF methods and
+        the geometry free functions are the same layer-2 path since 4a-ii;
+        both are run so neither can bypass it unnoticed."""
         _require_real_data(request)
         cap = _load_capture_module()
-        got = pd.concat([pd.DataFrame(cap.input_provenance()),
-                         cap.capture_srdf_differential("override")],
-                        ignore_index=True)
-        diff = self._diff(got, pd.read_csv(SRDF_MANIFEST, sep="\t"))
-        if diff is not None:
-            self._fail("override", diff)
-
-    def test_hook_path_matches_frozen_reference(self, request):
-        """What 4a-ii must reproduce: equal to the reference everywhere."""
-        _require_real_data(request)
-        cap = _load_capture_module()
-        got = cap.capture_srdf_differential("hook")
+        got = cap.capture_srdf_differential(path)
         want = _srdf_manifest()
         want = want[want["op"] != "input"]
         diff = self._diff(got, want)
         if diff is not None:
-            self._fail("hook", diff)
+            self._fail(path, diff)

@@ -16,10 +16,10 @@ This module deliberately imports nothing beyond `typing`. Layer-2 (interval
 and geometry) code must be able to import it without pulling in pysam, h5py or
 the fragment-array stack.
 
-See ``docs/pending/dataframe_layering_design.md``, section
-"`SampleAndRegionDataFrame` — the hardest problem", for the four rules that
-govern how layer 2 applies the protocol. Nothing applies it yet: the SRDF
-geometry overrides in ``dataframe.py`` are still the code that runs.
+Layer 2 (``geometry.py``) applies the protocol in every geometry operation:
+snapshot -> compute -> discover -> containment check -> refuse -> hook. See
+``docs/pending/dataframe_layering_design.md``, section
+"`SampleAndRegionDataFrame` — the hardest problem".
 """
 
 from typing import TYPE_CHECKING, ClassVar, Protocol, runtime_checkable
@@ -27,29 +27,50 @@ from typing import TYPE_CHECKING, ClassVar, Protocol, runtime_checkable
 if TYPE_CHECKING:
     from fragmentomics_tools.region import Region
 
+__all__ = ["PositionalAnnotation", "AnnotationCannotFollowError"]
+
 
 @runtime_checkable
 class PositionalAnnotation(Protocol):
     """A per-row annotation that must follow its row's region when it moves.
 
-    `shrink_only` is a class attribute, not a method, so a caller can decide
-    whether a transform is permissible before touching any row. True means
-    the annotation can only narrow onto a sub-region of its current one --
-    widening would need data it does not hold.
+    `can_widen` is a class attribute, not a method, so layer 2 can decide
+    whether a transform is permissible before touching any row. False (the
+    default for anything that can only narrow) means an output row may not
+    reach outside its parent row's span -- widening would need data the
+    annotation does not hold.
 
     `isinstance` checks only that both members exist. It cannot check that
-    `shrink_only` is a bool or that `on_resize` has the right signature.
+    `can_widen` is a bool or that `on_resize` has the right signature.
     Because the protocol has a non-method member, `issubclass` raises
     `TypeError`; test instances, not classes.
     """
 
-    shrink_only: ClassVar[bool]
+    can_widen: ClassVar[bool] = False
 
     def on_resize(self, region: "Region") -> "PositionalAnnotation":
         """Return this annotation transformed onto `region`.
 
-        `region` is the NEW region for this row. Must not mutate self. May
-        return `self` when nothing changes (e.g. `region` equals the current
-        one); callers must not rely on getting a distinct object.
+        `region` is the NEW region for this row, built with its strand and
+        ref. Must not mutate self. May return `self` when nothing changes
+        (e.g. `region` equals the current one); callers must not rely on
+        getting a distinct object.
         """
         ...
+
+
+class AnnotationCannotFollowError(ValueError):
+    """A geometry operation would move a row where its annotation cannot go.
+
+    Raised before any row is transformed. A `ValueError` subclass so callers
+    that already catch `ValueError` from geometry operations keep working.
+    """
+
+    def __init__(self, column, method, detail):
+        self.column = column
+        self.method = method
+        super().__init__(
+            f"{method}: column {column!r} holds positional annotations that "
+            f"cannot follow this transform; {detail}. Detach the annotation "
+            f"(drop the {column!r} column), transform, then re-attach it."
+        )

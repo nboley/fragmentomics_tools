@@ -686,11 +686,20 @@ class RegionDataFrame(DataFrameBase):
         if ref_path is None:
             ref_path = self.get_fasta_path()
 
+        from fragmentomics_tools.geometry import (
+            _apply_geometry,
+            _positional_columns,
+        )
+
         with torch.no_grad():
+            # The search window only feeds sequence scanning, so it is cut
+            # from the coordinates alone: positional annotations must not
+            # follow (or refuse) a window that is never returned.
+            search = self.drop(columns=[c for c, _ in _positional_columns(self)])
             sds = SeqDataSet(
-                region_dataframe=self
+                region_dataframe=search
                 if tf_search_width is None
-                else self.resize_regions(tf_search_width),
+                else search.resize_regions(tf_search_width),
                 ref_path=ref_path,
             )
             sdl = torch.utils.data.DataLoader(
@@ -730,10 +739,18 @@ class RegionDataFrame(DataFrameBase):
             self["original_stop"] = self["stop"]
             self["query_start"] = resized_rdf.start
             self["query_stop"] = resized_rdf.stop
-            self["start"] = self["query_start"] + self["tf_top_offset"]
-            self["stop"] = self["start"] + target_len
-            self["strand"] = "+"
-            self.loc[self.tf_on_rev_strand, "strand"] = "-"
+
+        def recentre(frame):
+            # The seventh layer-2 entry point: coordinates AND strand move,
+            # so positional annotations follow, or the move is refused.
+            frame = frame.copy()
+            frame["start"] = frame["query_start"] + frame["tf_top_offset"]
+            frame["stop"] = frame["start"] + target_len
+            frame["strand"] = "+"
+            frame.loc[frame.tf_on_rev_strand, "strand"] = "-"
+            return frame
+
+        self = _apply_geometry(self, recentre, "center_regions_on_tf_motif")
         if verify_motif_scores:
             # `self.verify_motif_scores` has never existed -- it is an orphaned
             # reference to the removed `ravel` package (see the commented-out
@@ -981,15 +998,9 @@ class RegionDataFrame(DataFrameBase):
         strand_aware: bool = False,
         discard_invalid_resizes: bool = False,
     ):
-        # Validation is shared with `geometry.expand_regions`; the dispatch is
-        # not, and cannot be. This must call `self._resize_region_boundaries`
-        # so that SampleAndRegionDataFrame's override stays in the path and
-        # attached fragment arrays follow the geometry.
-        from fragmentomics_tools.geometry import check_nonneg_resize_amounts
-        check_nonneg_resize_amounts(left_amt, right_amt)
-        return self._resize_region_boundaries(
-            -left_amt, right_amt, strand_aware,
-            discard_invalid_resizes,
+        from fragmentomics_tools.geometry import expand_regions
+        return expand_regions(
+            self, left_amt, right_amt, strand_aware, discard_invalid_resizes,
         )
 
     def truncate_regions(
@@ -1000,16 +1011,9 @@ class RegionDataFrame(DataFrameBase):
         strand_aware: bool = False,
         discard_invalid_resizes: bool = False,
     ):
-        # Same split as `expand_regions`: validation shared, dispatch not.
-        from fragmentomics_tools.geometry import (
-            check_nonneg_resize_amounts,
-            check_truncation_fits,
-        )
-        check_nonneg_resize_amounts(left_amt, right_amt)
-        check_truncation_fits(self, left_amt, right_amt)
-        return self._resize_region_boundaries(
-            left_amt, -right_amt, strand_aware,
-            discard_invalid_resizes,
+        from fragmentomics_tools.geometry import truncate_regions
+        return truncate_regions(
+            self, left_amt, right_amt, strand_aware, discard_invalid_resizes,
         )
 
     def resize_regions(
@@ -1488,82 +1492,6 @@ class SampleAndRegionDataFrame(RegionDataFrame):
 
         fas = self.load_fragment_arrays(*args, **kwargs)
         self["fragment_array"] = fas
-        return self
-
-    def bin_regions_into_windows(self, *args, **kwargs):
-        # Every window is a sub-region of its parent, so the fragment arrays
-        # can always be subset to follow.
-        self = super().bin_regions_into_windows(*args, **kwargs)
-
-        # if we have fragmnet arrays then resize them
-        if self.has_fragment_array:
-            fragment_arrays = [
-                record.fragment_array.subset_by_region(region)
-                for region, record in tqdm(self.iter_region_row(), total=self.nrow)
-            ]
-            self["fragment_array"] = fragment_arrays
-
-        return self
-
-    def _resize_region_boundaries(
-        self,
-        left: int = 0,
-        right: int = 0,
-        strand_aware: bool = False,
-        discard_invalid_resizes: bool = False,
-    ):
-        self = super()._resize_region_boundaries(
-            left=left,
-            right=right,
-            strand_aware=strand_aware,
-            discard_invalid_resizes=discard_invalid_resizes,
-        )
-
-        # if we have fragmnet arrays then resize them
-        if self.has_fragment_array:
-            fragment_arrays = [
-                record.fragment_array.subset_by_region(region)
-                for region, record in tqdm(self.iter_region_row(), total=self.nrow)
-            ]
-            self["fragment_array"] = fragment_arrays
-            # NOTE: a bare `assert False` sat here, immediately after the
-            # fragment arrays were resized, so any resize of an SRDF carrying
-            # fragment arrays crashed unconditionally. It is debug debris --
-            # there is no condition it was guarding, and the assignment above
-            # is the intended end of this branch.
-
-        return self
-
-    def expand_regions(self, *args, **kwargs):
-        if self.has_fragment_array:
-            raise ValueError(
-                "can not expand regions if the srdf has fragment arrays."
-                "Hint: If you need to grow regions with fragment arrays you'll need to drop the fragment arrays, resize the regions, and then re-attach the fragment arrays"
-            )
-        # NOTE: this previously ended with `self = super().expand_regions(...)`
-        # and no return. Rebinding the local name has no effect on the caller,
-        # so the method returned None and the expansion was silently discarded.
-        return super().expand_regions(*args, **kwargs)
-
-    def resize_regions(self, new_size, *args, **kwargs):
-        from fragmentomics_tools.geometry import check_new_size_alignment
-        # Before the widening check below, which compares positionally and
-        # would otherwise answer a misaligned Series with the wrong error.
-        check_new_size_alignment(self, new_size)
-        if self.has_fragment_array:
-            if (self.region_lengths < numpy.array(new_size)).any():
-                raise ValueError(
-                    "can not expand regions if the srdf has fragment arrays."
-                    "Hint: If you need to grow regions with fragment arrays you'll need to drop the fragment arrays, resize the regions, and then re-attach the fragment arrays"
-                )
-        self = super().resize_regions(new_size, *args, **kwargs)
-        if self.has_fragment_array:
-            fragment_arrays = [
-                record.fragment_array.subset_by_region(region)
-                for region, record in tqdm(self.iter_region_row(), total=self.nrow)
-            ]
-            self["fragment_array"] = fragment_arrays
-
         return self
 
     def lift_over(self, *args, **kwargs):
