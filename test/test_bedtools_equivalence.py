@@ -639,12 +639,77 @@ class TestClosestSynthetic:
             a_key = (ar.contig, int(ar.start), int(ar.stop))
             our_dists[a_key] = int(row.distance)
 
+        # Not vacuous: bedtools reported every A row, and we report no extra
+        # or missing keys.
+        assert len(bt_dists) == len(gaps)
+        assert our_dists.keys() == bt_dists.keys()
         for key in bt_dists:
-            assert key in our_dists, f"Missing from our result: {key}"
             assert bt_dists[key] == our_dists[key], (
                 f"Distance mismatch at {key}: "
                 f"bedtools={bt_dists[key]}, ours={our_dists[key]}"
             )
+
+
+@pytest.mark.requires_bedtools
+class TestSameStrandMergeCluster:
+    """``merge``/``cluster(same_strand=True)`` against ``merge -s``/``cluster -s``.
+
+    bedtools leaves out rows whose strand is ``.``. The frame mixes
+    overlapping ``.`` rows, overlapping ``+`` rows and a ``-`` row nested
+    inside the ``+`` pair.
+    """
+
+    def _frame(self):
+        return _rdf({
+            "contig": ["chr1"] * 6,
+            "start": [100, 150, 300, 350, 360, 500],
+            "stop": [200, 250, 400, 450, 370, 600],
+            "strand": [".", ".", "+", "+", "-", "."],
+        })
+
+    def _bed6(self, rdf, path):
+        with open(path, "w") as f:
+            for i, r in enumerate(rdf.itertuples()):
+                f.write(f"{r.contig}\t{r.start}\t{r.stop}\tr{i}\t0\t{r.strand}\n")
+
+    def test_merge_s_row_set(self, request, tmp_path):
+        _require_bedtools(request)
+        rdf = self._frame()
+        bed = tmp_path / "a.bed"
+        self._bed6(rdf, bed)
+        bt = set()
+        for line in _run_bedtools(
+            ["merge", "-s", "-c", "6", "-o", "distinct", "-i", str(bed)]
+        ):
+            p = line.split("\t")
+            bt.add((p[0], int(p[1]), int(p[2]), p[3]))
+        ours = {
+            (r.contig, int(r.start), int(r.stop), r.strand)
+            for r in merge(rdf, same_strand=True).itertuples()
+        }
+        assert ours == bt
+        assert len(bt) == 2  # not vacuous: one '+' and one '-' interval
+
+    def test_cluster_s_groupings(self, request, tmp_path):
+        _require_bedtools(request)
+        rdf = self._frame()
+        bed = tmp_path / "a.bed"
+        self._bed6(rdf, bed)
+        bt = {}
+        for line in _run_bedtools(["cluster", "-s", "-i", str(bed)]):
+            p = line.split("\t")
+            bt[int(p[3][1:])] = p[6]
+        labels = cluster(rdf, same_strand=True)
+        # Rows bedtools leaves out are exactly the rows we label null.
+        assert set(bt) == {i for i in range(len(rdf)) if pd.notna(labels.iloc[i])}
+        # Same partition of the remaining rows.
+        bt_groups = {frozenset(i for i in bt if bt[i] == c) for c in bt.values()}
+        our_groups = {
+            frozenset(i for i in bt if labels.iloc[i] == labels.iloc[j])
+            for j in bt
+        }
+        assert our_groups == bt_groups
+        assert len(bt) == 3
 
 
 # ═══════════════════════════════════════════════════════════════════════

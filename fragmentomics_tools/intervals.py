@@ -7,6 +7,9 @@ Layer 2 of the three-layer model (load → operate → write).  Takes and
 returns ``RegionDataFrame``; imports it lazily so that ``import
 fragmentomics_tools.intervals`` does not pull in the heavy stack.
 
+Every argument may also be a plain ``pandas.DataFrame`` with the same
+columns. It carries no ref, so it never fails the same-ref check.
+
 See ``docs/architecture/interval_api_design.md`` for the design rationale.
 """
 
@@ -26,11 +29,25 @@ _COLS = ("contig", "start", "stop")
 _VALID_HOW = frozenset({"inner", "left", "right", "outer", "anti"})
 
 
+def _ref(frame):
+    """The frame's ref, or None for a plain DataFrame (which carries none).
+
+    Same test as ``dataframe._raise_if_mixed_refs``: only ``ref`` in
+    ``_metadata`` counts, so a plain frame with a ``ref`` COLUMN has no ref.
+    """
+    if "ref" not in getattr(frame, "_metadata", ()):
+        return None
+    return getattr(frame, "ref", None)
+
+
 def _assert_same_ref(a: "RegionDataFrame", b: "RegionDataFrame") -> None:
-    if a.ref != b.ref:
+    """Raise on two different refs. A plain DataFrame carries no ref and never
+    conflicts (ref rule; CHANGELOG B19), so it is accepted on either side."""
+    ref_a, ref_b = _ref(a), _ref(b)
+    if ref_a is not None and ref_b is not None and ref_a != ref_b:
         raise ValueError(
             f"RegionDataFrames must have the same reference: "
-            f"{a.ref!r} vs {b.ref!r}"
+            f"{ref_a!r} vs {ref_b!r}"
         )
 
 
@@ -72,6 +89,26 @@ def _positional(*frames):
     API, not an internal detail mapped back to labels on exit.
     """
     return tuple(f.reset_index(drop=True) for f in frames)
+
+
+def _unmatched_pairs(a_pos, b_pos, extra_col, extra_fill):
+    """Pair rows with no partner, for an empty input.
+
+    An empty frame is an ordinary input -- the result of a filter -- but
+    ``bioframe`` cannot take one: a zero-row slice fails inside
+    ``closest``/``overlap(how="left")``, and ``from_bed`` on an empty file
+    gives object-dtype columns that bioframe rejects as an invalid bedFrame.
+    No pair can exist, so the answer is built here without the backend:
+    *a_pos* rows get a null partner, then *b_pos* rows get a null partner.
+    *a_pos* rows carry *extra_fill* in *extra_col*; *b_pos* rows carry
+    ``pd.NA``, as unmatched B rows do on the non-empty path.
+    """
+    n_a, n_b = len(a_pos), len(b_pos)
+    return pd.DataFrame({
+        "a_pos": pd.array(list(a_pos) + [pd.NA] * n_b, dtype="Int64"),
+        "b_pos": pd.array([pd.NA] * n_a + list(b_pos), dtype="Int64"),
+        extra_col: pd.array([extra_fill] * n_a + [pd.NA] * n_b, dtype="Int64"),
+    })
 
 
 def _deterministic_order(idx):
@@ -170,6 +207,15 @@ def overlap_indices(
 
     _assert_same_ref(a, b)
 
+    if len(a) == 0 or len(b) == 0:
+        keep_a = how in ("left", "outer", "anti")
+        keep_b = how in ("right", "outer")
+        return _unmatched_pairs(
+            range(len(a)) if keep_a else [],
+            range(len(b)) if keep_b else [],
+            "overlap_bases", 0,
+        )
+
     # Pad: expand B intervals so a gap < pad still produces an overlap.
     # Half-open overlap: [a_start, a_stop) and [b_start, b_stop) overlap iff
     # b_start < a_stop AND a_start < b_stop.  Expanding B by `pad` on each
@@ -253,10 +299,7 @@ def overlap_indices(
 
         # bedtools `-r`: the fraction requirement applies reciprocally, i.e.
         # `min_frac_a` must be met against BOTH A and B. Without it the two
-        # thresholds are independent. An earlier version made `reciprocal`
-        # compute `frac_a_ok & frac_b_ok`, which is identical to the branch
-        # below it whenever both thresholds are set and a no-op otherwise --
-        # the flag could not change any result.
+        # thresholds are independent.
         if reciprocal:
             keep = (ob >= (min_frac_a * a_lens)) & (ob >= (min_frac_a * b_lens))
         else:
@@ -277,8 +320,8 @@ def overlap_indices(
     if how == "anti":
         no_match = ~has_overlap
         idx = idx[no_match].copy()
-        idx["b_pos"] = pd.NA
-        idx["overlap_bases"] = 0
+        idx["b_pos"] = pd.array([pd.NA] * len(idx), dtype="Int64")
+        idx["overlap_bases"] = pd.array([0] * len(idx), dtype="Int64")
 
     return _deterministic_order(idx)
 
@@ -297,12 +340,9 @@ def overlaps(
     The most-used operation in the family, which is why it has its own name
     rather than being spelled out at each call site.
 
-    Computed **per row**, not per index label. An earlier version was
-    `a.index.isin(pairs.a_index)`, which is label membership: when two rows
-    share an index label and only one of them overlaps, `isin` marks *both*
-    True. `pd.concat` without `ignore_index=True` produces exactly that frame.
-    Building the mask positionally makes the result independent of whatever
-    index the caller happens to carry.
+    Computed **per row**, not per index label: when two rows share an index
+    label and only one of them overlaps, only that row is True. The mask is
+    built positionally, so the result does not depend on the caller's index.
 
     Parameters
     ----------
@@ -386,6 +426,10 @@ def nearest(
         )
 
     _assert_same_ref(a, b)
+
+    if len(a) == 0 or len(b) == 0:
+        # Every A row has no neighbour: null b_pos and distance.
+        return _unmatched_pairs(range(len(a)), [], "distance", pd.NA)
 
     # Enter position space -- same invariant as overlap_indices.
     a, b = _positional(a, b)
@@ -540,26 +584,39 @@ def cluster(
         intervals (book-ended stay separate).  Passed straight through to
         ``bioframe.cluster``.
     same_strand : bool
-        If True, only connect same-strand intervals.
+        If True, only connect same-strand intervals. A row whose strand is
+        not ``+``/``-`` belongs to no cluster and gets a null label, as
+        ``bedtools cluster -s`` leaves it out.
 
     Returns
     -------
-    pd.Series[int], index-aligned to *a*.
+    pd.Series[int], index-aligned to *a*. Nullable ``Int64`` when
+    *same_strand* is True.
     """
     _check_min_dist(min_dist)
 
     if b is not None:
         _assert_same_ref(a, b)
 
+    # Empty input: bioframe cannot cluster zero rows.
+    if len(a) == 0:
+        return pd.Series([], index=a.index, name="cluster",
+                         dtype="Int64" if same_strand else "int64")
+
     df = a if b is None else pd.concat([
         a[list(_COLS) + (["strand"] if "strand" in a.columns else [])].reset_index(drop=True),
         b[list(_COLS) + (["strand"] if "strand" in b.columns else [])].reset_index(drop=True),
     ], ignore_index=True)
 
-    labels = _cluster_df(df, min_dist, same_strand)
+    labels = _cluster_df(df, min_dist, same_strand)[:len(a)]
 
-    n_a = len(a)
-    return pd.Series(labels[:n_a], index=a.index, name="cluster")
+    if same_strand:
+        # Unstranded rows belong to no cluster (bedtools `cluster -s`).
+        return pd.Series(
+            pd.array(np.where(labels == -1, None, labels), dtype="Int64"),
+            index=a.index, name="cluster",
+        )
+    return pd.Series(labels, index=a.index, name="cluster")
 
 
 def _check_min_dist(min_dist):
@@ -596,13 +653,20 @@ def _cluster_df(df, min_dist, same_strand):
     diverge on exactly this one — and strandless is the DEFAULT path in this
     codebase, since ``Region(strand=".")`` normalises to ``None``. Delegating
     here would invert the result on the common case with no error, which is
-    why the loop below iterates only ``+`` and ``-`` and leaves every
-    unstranded row in a cluster of its own.
+    why the loop below iterates only ``+`` and ``-``.
+
+    Under ``same_strand`` an unstranded row (``.``, ``None``, or no strand
+    column at all) gets the label ``-1``: it belongs to no cluster.
+    ``bedtools merge -s`` and ``cluster -s`` drop such rows from their output
+    (verified on 2.31.1), so ``merge`` drops them and ``cluster`` reports a
+    null label.
     """
     import bioframe
 
     if same_strand:
         labels = np.full(len(df), -1, dtype=int)
+        if "strand" not in df.columns:
+            return labels
         offset = 0
         for strand_val in ("+", "-"):
             mask = (df["strand"] == strand_val).values
@@ -615,10 +679,6 @@ def _cluster_df(df, min_dist, same_strand):
             sub_labels = result["cluster"].values
             labels[mask] = sub_labels + offset
             offset += sub_labels.max() + 1 if len(sub_labels) > 0 else 0
-        # Unstranded rows each get their own cluster.
-        unstranded = labels == -1
-        if unstranded.any():
-            labels[unstranded] = np.arange(offset, offset + unstranded.sum())
         return labels
     else:
         result = bioframe.cluster(
@@ -647,7 +707,9 @@ def merge(
         intervals (book-ended do **not** merge).  Passed straight through
         to ``bioframe.cluster``.
     same_strand : bool
-        If True, only merge intervals on the same strand.
+        If True, only merge intervals on the same strand, and report that
+        strand. A row whose strand is not ``+``/``-`` is dropped, as
+        ``bedtools merge -s`` drops it. If False, every output strand is ``.``.
 
     Returns
     -------
@@ -656,6 +718,15 @@ def merge(
     from fragmentomics_tools.dataframe import RegionDataFrame
 
     _check_min_dist(min_dist)
+
+    if len(a) == 0:
+        # Empty input: bioframe cannot cluster zero rows.
+        empty = pd.DataFrame({
+            "contig": pd.Series([], dtype=object),
+            "start": pd.Series([], dtype="int64"),
+            "stop": pd.Series([], dtype="int64"),
+        })
+        return RegionDataFrame(empty, ref=_ref(a))
 
     labels = _cluster_df(
         a[list(_COLS) + (["strand"] if "strand" in a.columns else [])],
@@ -667,6 +738,9 @@ def merge(
     if same_strand and "strand" in a.columns:
         df["strand"] = a["strand"].values
     df["_cluster"] = labels
+    if same_strand:
+        # Unstranded rows belong to no cluster: drop them (bedtools merge -s).
+        df = df[df["_cluster"] != -1]
 
     group_cols = ["_cluster"]
     agg = {"contig": "first", "start": "min", "stop": "max"}
@@ -676,4 +750,4 @@ def merge(
     result = df.groupby(group_cols, sort=False).agg(agg).reset_index(drop=True)
     result = result.sort_values(["contig", "start", "stop"]).reset_index(drop=True)
 
-    return RegionDataFrame(result, ref=a.ref)
+    return RegionDataFrame(result, ref=_ref(a))
