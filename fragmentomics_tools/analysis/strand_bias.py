@@ -38,6 +38,11 @@ def make_single_stranded_mask(fa, alpha_thresh=0.70, invert=False):
 
 def make_converted_fa(fa):
     """The fragments of ``fa`` that ``make_single_stranded_mask`` keeps at 0.70."""
+    if 'num_cytosines' in getattr(fa, '_default_fields', set()):
+        raise ValueError(
+            "make_converted_fa requires num_cytosines; this array never had it set "
+            "(it was default-allocated as zeros)"
+        )
     return fa.mask(make_single_stranded_mask(fa, 0.70, False))
 
 

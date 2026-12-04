@@ -507,6 +507,10 @@ minus-strand genes.**
 `make_single_stranded_mask`, ported unchanged from the strand-asymmetry
 analysis notebooks. A fragment is kept when it has more than 4 non-CpG
 cytosines and at least 70% of them are converted.
+`make_converted_fa` now raises `ValueError` on an array whose
+`num_cytosines` was never set (default-allocated as zeros): without that
+guard every fragment failed the "> 4 non-CpG cytosines" test and
+`calc_tss_cov_bias` returned a silent 0/0.
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
 **B48. `build_coverage_counts` takes `positions=`.** It selects which of

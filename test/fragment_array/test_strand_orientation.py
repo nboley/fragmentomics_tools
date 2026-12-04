@@ -259,3 +259,14 @@ class TestMakeConvertedFa:
         # Kept: 7500 "+", 7800 "-", 7900 "+", all downstream of 7000.
         out = calc_tss_cov_bias(_conversion_rfa(), "EMSeqMod", (0, 500))
         assert out.to_dict() == {"sense_cov": 2.0, "anti_sense_cov": 1.0}
+
+    def test_converted_fa_without_cytosine_counts_raises(self):
+        # No num_cytosines passed in -> it was default-allocated, not measured.
+        fa = _rfa(0, PLUS_FRAGS, "+")
+        with pytest.raises(ValueError):
+            make_converted_fa(fa)
+
+    def test_tss_cov_bias_emseqmod_without_cytosine_counts_raises(self):
+        fa = _rfa(0, PLUS_FRAGS, "+")
+        with pytest.raises(ValueError):
+            calc_tss_cov_bias(fa, "EMSeqMod", (0, 500))
