@@ -588,6 +588,22 @@ def test_from_fragments_h5(small_h5_path):
 # Addition refuses incompatible operands with ValueError
 
 
+def test_add_max_frag_len_mismatch_message():
+    a = FragmentArray([1, 2], [5, 6], 100, 500)
+    b = FragmentArray([1, 2], [5, 6], 100, 511)
+    with pytest.raises(
+        ValueError, match="Max fragment length mismatch: 500 != 511"
+    ):
+        a + b
+
+
+def test_add_shape_mismatch_message():
+    a = FragmentArray([1, 2], [5, 6], 100, 500)
+    b = FragmentArray([1, 2], [5, 6], 200, 500)
+    with pytest.raises(ValueError, match=r"shape mismatch"):
+        a + b
+
+
 def test_region_add_same_region_max_frag_len_mismatch_raises():
     a = RegionFragmentArray([1, 2], [5, 6], Region("chr1", 0, 100), 500)
     b = RegionFragmentArray([1, 2], [5, 6], Region("chr1", 0, 100), 511)
