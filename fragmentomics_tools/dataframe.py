@@ -1105,7 +1105,9 @@ class RegionDataFrame(DataFrameBase):
         name = "one_hot_encoded_sequence" if one_hot else "sequence"
         if name in self.columns and not rebuild:
             return self
-        return self.join(self.get_sequence(*args, one_hot=one_hot, **kwargs))
+        return self.drop(columns=name, errors="ignore").join(
+            self.get_sequence(*args, one_hot=one_hot, **kwargs)
+        )
 
     def get_pfm(
         self,

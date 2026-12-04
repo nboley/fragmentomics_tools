@@ -362,7 +362,7 @@ class TestSequence:
     def test_attach_sequence_skips_existing_column_unless_rebuild(self, rdf, fasta):
         rdf = rdf.assign(sequence=["x", "y", "z"])
         assert rdf.attach_sequence(fasta)["sequence"].tolist() == ["x", "y", "z"]
-        rebuilt = rdf.drop(columns="sequence").attach_sequence(fasta, rebuild=True)
+        rebuilt = rdf.attach_sequence(fasta, rebuild=True)
         assert rebuilt["sequence"].tolist() == [b"ACG", b"ACG", b"TAA"]
 
     def test_get_pfm_reverse_complements_minus_strand(self, rdf, fasta):
