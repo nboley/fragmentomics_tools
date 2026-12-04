@@ -45,8 +45,8 @@ def load_gencode_genes_rdf(ref="hg38", path=None):
     rdf = read_gff3(path).query(
         "contig not in ['chrM', 'chrY'] and element in ['three_prime_UTR', 'five_prime_UTR']"
     )  # 'gene', 'transcript', 'exon',
-    rdf["gene_id"] = rdf.meta.str.extract(";gene_id=(ENSG?\d+)\.\d+;")
-    rdf["gene_name"] = rdf.meta.str.extract(";gene_name=(.+?);")
+    rdf["gene_id"] = rdf.meta.str.extract(r";gene_id=(ENSG?\d+)\.\d+;")
+    rdf["gene_name"] = rdf.meta.str.extract(r";gene_name=(.+?);")
     rdf = rdf.drop(columns=["meta"])
     rdf = rdf.drop_duplicates()
 
@@ -90,42 +90,6 @@ def load_gencode_genes_rdf(ref="hg38", path=None):
     rdf["stop"] = rdf[["tss", "tes"]].max(axis=1)
 
     return RegionDataFrame(rdf.sort_values(["contig", "start"]), ref=ref)
-
-
-def build_bed_line(df):
-    """Build a transcript bed line from a df contianing gtf exons and a transcript.
-
-    This is useful for visualization.
-    """
-    # extract the transcript record
-    transcript = df.query("element == 'transcript'")
-    assert len(transcript) == 1
-    transcript = transcript.iloc[0]
-
-    # extract the exons
-    exons = df.query("element == 'exon'").sort_values("start", ascending=True)
-    # assert exons.start.min() == transcript.start
-    # assert exons.stop.max() == transcript.stop
-    blockCount = str(len(exons))
-    blockSizes = ",".join([str(e.stop - e.start) for e in exons.itertuples()]) + ","
-    blockStarts = (
-        ",".join([str(e.start - transcript.start) for e in exons.itertuples()]) + ","
-    )
-    rv = [
-        transcript.contig,
-        str(transcript.start),
-        str(transcript.stop),
-        transcript.gene_name,
-        "1000",
-        transcript.strand,
-        str(transcript.start),
-        str(transcript.start),
-        "0",
-        blockCount,
-        blockSizes,
-        blockStarts,
-    ]
-    return "\t".join(rv)
 
 
 def load_tss_rdf(gencode_path=None):
