@@ -7,6 +7,9 @@ Layer 2 of the three-layer model (load → operate → write).  Takes and
 returns ``RegionDataFrame``; imports it lazily so that ``import
 fragmentomics_tools.intervals`` does not pull in the heavy stack.
 
+Every argument may also be a plain ``pandas.DataFrame`` with the same
+columns. It carries no ref, so it never fails the same-ref check.
+
 See ``docs/architecture/interval_api_design.md`` for the design rationale.
 """
 
@@ -26,11 +29,25 @@ _COLS = ("contig", "start", "stop")
 _VALID_HOW = frozenset({"inner", "left", "right", "outer", "anti"})
 
 
+def _ref(frame):
+    """The frame's ref, or None for a plain DataFrame (which carries none).
+
+    Same test as ``dataframe._raise_if_mixed_refs``: only ``ref`` in
+    ``_metadata`` counts, so a plain frame with a ``ref`` COLUMN has no ref.
+    """
+    if "ref" not in getattr(frame, "_metadata", ()):
+        return None
+    return getattr(frame, "ref", None)
+
+
 def _assert_same_ref(a: "RegionDataFrame", b: "RegionDataFrame") -> None:
-    if a.ref != b.ref:
+    """Raise on two different refs. A plain DataFrame carries no ref and never
+    conflicts (ref rule; CHANGELOG B19), so it is accepted on either side."""
+    ref_a, ref_b = _ref(a), _ref(b)
+    if ref_a is not None and ref_b is not None and ref_a != ref_b:
         raise ValueError(
             f"RegionDataFrames must have the same reference: "
-            f"{a.ref!r} vs {b.ref!r}"
+            f"{ref_a!r} vs {ref_b!r}"
         )
 
 
@@ -597,4 +614,4 @@ def merge(
     result = df.groupby(group_cols, sort=False).agg(agg).reset_index(drop=True)
     result = result.sort_values(["contig", "start", "stop"]).reset_index(drop=True)
 
-    return RegionDataFrame(result, ref=a.ref)
+    return RegionDataFrame(result, ref=_ref(a))
