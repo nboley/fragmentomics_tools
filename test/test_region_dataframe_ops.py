@@ -362,6 +362,59 @@ class TestAndAndConcat:
         assert isinstance(result, RegionDataFrame)
 
 
+def _concat_frame(cls, ref):
+    if cls is RegionDataFrame:
+        return mixed_rdf(ref)
+    return SampleAndRegionDataFrame(
+        pd.DataFrame(mixed_rdf(ref)).assign(sample_id="s"), ref=ref)
+
+
+@pytest.mark.parametrize("cls", [RegionDataFrame, SampleAndRegionDataFrame])
+class TestConcatRefs:
+    """Owner rule (2026-12-04): different refs raise; a plain DataFrame
+    carries no ref and still concatenates."""
+
+    def test_two_refs_raise_naming_both(self, cls):
+        with pytest.raises(ValueError, match="'hg19' vs 'hg38'"):
+            pd.concat([_concat_frame(cls, "hg19"), _concat_frame(cls, "hg38")])
+
+    def test_mismatch_after_the_second_object_raises(self, cls):
+        a = _concat_frame(cls, "hg19")
+        with pytest.raises(ValueError, match="'hg19' vs 'hg38'"):
+            pd.concat([a, a, pd.DataFrame(a), _concat_frame(cls, "hg38")])
+
+    def test_mismatch_via_and_and_classmethod_raises(self, cls):
+        a, b = _concat_frame(cls, "hg19"), _concat_frame(cls, "hg38")
+        with pytest.raises(ValueError):
+            a & b
+        with pytest.raises(ValueError):
+            cls.concat([a, b])
+
+    # The tests below pin UNCHANGED behaviour; they pass with or without
+    # the check, by design.
+    def test_same_ref_concat_keeps_ref(self, cls):
+        a = _concat_frame(cls, "hg19")
+        out = pd.concat([a, a])
+        assert type(out) is cls and out.ref == "hg19" and len(out) == 12
+
+    def test_rdf_then_plain_df_keeps_rdf_ref(self, cls):
+        a = _concat_frame(cls, "hg19")
+        out = pd.concat([a, pd.DataFrame(a)])
+        assert type(out) is cls and out.ref == "hg19"
+
+    def test_plain_df_first_returns_plain_dataframe(self, cls):
+        a = _concat_frame(cls, "hg19")
+        out = pd.concat([pd.DataFrame(a), a])
+        assert type(out) is pd.DataFrame
+
+    def test_plain_df_first_does_not_check_refs(self, cls):
+        # Documented limit: pandas dispatches on the first object, so our
+        # code never runs. Accepted by the owner; do not patch pandas.
+        out = pd.concat([pd.DataFrame(_concat_frame(cls, "hg19")),
+                         _concat_frame(cls, "hg19"), _concat_frame(cls, "hg38")])
+        assert type(out) is pd.DataFrame
+
+
 class TestLiftOver:
     def test_empty_rdf_does_not_crash(self):
         rdf = RegionDataFrame(

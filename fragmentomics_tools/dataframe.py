@@ -420,6 +420,35 @@ class RegionDataFrame(DataFrameBase):
     _optional_bed_columns = ["id", "score", "strand"]
     _standard_bed_columns = _critical_bed_columns + _optional_bed_columns
 
+    def __finalize__(self, other, method=None, **kwargs):
+        """Refuse a ``pd.concat`` that combines different refs.
+
+        pandas 2.3 builds the concat result with the FIRST object's
+        ``_constructor`` (so it takes that object's ``ref``), then calls
+        ``result.__finalize__(concatenator, method="concat")``, where
+        ``concatenator.objs`` holds every input. This checks all of them.
+
+        Objects without a ``ref`` (a plain DataFrame or Series) cannot
+        conflict, so ``concat([rdf, plain_df])`` keeps the rdf's ref.
+
+        Limit: this runs only when the FIRST object is ref-carrying.
+        ``concat([plain_df, rdf_hg19, rdf_hg38])`` builds a plain
+        DataFrame and never reaches this code, so it does not raise.
+        """
+        if method == "concat":
+            refs = []
+            for obj in other.objs:
+                ref = getattr(obj, "ref", None) if "ref" in getattr(
+                    obj, "_metadata", ()) else None
+                if ref is not None and ref not in refs:
+                    refs.append(ref)
+            if len(refs) > 1:
+                raise ValueError(
+                    "Can not concat objects with different references: "
+                    + " vs ".join(repr(r) for r in refs)
+                )
+        return super().__finalize__(other, method=method, **kwargs)
+
     def reorder_columns(self):
         front = list(self._critical_bed_columns)
         rest = [c for c in self.columns if c not in set(front)]
