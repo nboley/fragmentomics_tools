@@ -51,6 +51,18 @@ def _assert_same_ref(a: "RegionDataFrame", b: "RegionDataFrame") -> None:
         )
 
 
+def _strand_values(df) -> np.ndarray:
+    """Each row's strand, as an object array: the one strand rule for every op.
+
+    A frame without a ``strand`` column is strandless, so every row is
+    ``"."``. Under ``same_strand`` only ``"+"``/``"-"`` count as a strand;
+    ``"."``, ``None`` and a missing value match nothing (bedtools ``-s``).
+    """
+    if "strand" not in df.columns:
+        return np.full(len(df), ".", dtype=object)
+    return df["strand"].to_numpy(dtype=object)
+
+
 def _strand_mask(a, b, idx, same_strand: bool) -> pd.Series:
     """Return a boolean mask selecting rows that satisfy the strand constraint.
 
@@ -64,8 +76,8 @@ def _strand_mask(a, b, idx, same_strand: bool) -> pd.Series:
         return pd.Series(True, index=idx.index)
 
     # Positional: callers pass frames already normalised by `_positional`.
-    a_strand = a["strand"].values[idx["a_pos"].values.astype(int)]
-    b_strand = b["strand"].values[idx["b_pos"].values.astype(int)]
+    a_strand = _strand_values(a)[idx["a_pos"].values.astype(int)]
+    b_strand = _strand_values(b)[idx["b_pos"].values.astype(int)]
 
     stranded_a = (a_strand == "+") | (a_strand == "-")
     stranded_b = (b_strand == "+") | (b_strand == "-")
@@ -508,13 +520,6 @@ def nearest(
     return _deterministic_order(idx)
 
 
-def _strand_values(df) -> np.ndarray:
-    """Strand column as an object array; a frame without one is all ``"."``."""
-    if "strand" not in df.columns:
-        return np.full(len(df), ".", dtype=object)
-    return df["strand"].to_numpy(dtype=object)
-
-
 def _closest_subset(a, b, a_rows, b_rows, bf_kwargs) -> pd.DataFrame:
     """``bioframe.closest`` of ``a[a_rows]`` against ``b[b_rows]``.
 
@@ -665,11 +670,10 @@ def _cluster_df(df, min_dist, same_strand):
 
     if same_strand:
         labels = np.full(len(df), -1, dtype=int)
-        if "strand" not in df.columns:
-            return labels
+        strands = _strand_values(df)
         offset = 0
         for strand_val in ("+", "-"):
-            mask = (df["strand"] == strand_val).values
+            mask = strands == strand_val
             if not mask.any():
                 continue
             sub = df[mask].copy()

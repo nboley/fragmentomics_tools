@@ -335,3 +335,71 @@ class TestPlainDataFrame:
         b = _rdf({"contig": ["chr1"], "start": [150], "stop": [250]}, ref="hg19")
         with pytest.raises(ValueError, match="hg19"):
             overlaps(a, b)
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# same_strand=True with a frame that has no strand column
+# ═══════════════════════════════════════════════════════════════════════
+
+class TestSameStrandNoStrandColumn:
+    """A frame without a ``strand`` column is strandless: every row is ``.``.
+
+    ``same_strand=True`` never matches a ``.`` row (bedtools ``-s``), so
+    ``[100,200) +`` against the plain ``[150,160)`` gives no pair in either
+    argument position, although the two overlap by 10bp.
+    """
+
+    @staticmethod
+    def _plus():
+        return _rdf({"contig": ["chr1"], "start": [100], "stop": [200],
+                     "strand": ["+"]})
+
+    def _pairs(self):
+        return [(self._plus(), _plain()), (_plain(), self._plus()),
+                (_plain(100, 200), _plain())]
+
+    def test_overlap_indices_inner(self):
+        for x, y in self._pairs():
+            r = overlap_indices(x, y, same_strand=True)
+            assert len(r) == 0
+
+    def test_overlap_indices_left(self):
+        for x, y in self._pairs():
+            r = overlap_indices(x, y, how="left", same_strand=True)
+            assert r["a_pos"].tolist() == [0]
+            assert r["b_pos"].isna().tolist() == [True]
+            assert r["overlap_bases"].tolist() == [0]
+
+    def test_overlap_indices_anti(self):
+        for x, y in self._pairs():
+            r = overlap_indices(x, y, how="anti", same_strand=True)
+            assert r["a_pos"].tolist() == [0]
+
+    def test_overlaps(self):
+        for x, y in self._pairs():
+            assert overlaps(x, y, same_strand=True).tolist() == [False]
+
+    def test_nearest(self):
+        """Every A row comes back once, with no neighbour."""
+        for x, y in self._pairs():
+            r = nearest(x, y, same_strand=True)
+            assert r["a_pos"].tolist() == [0]
+            assert r["b_pos"].isna().tolist() == [True]
+            assert r["distance"].isna().tolist() == [True]
+
+    def test_cluster_one_frame(self):
+        labels = cluster(_plain(100, 200), same_strand=True)
+        assert labels.isna().tolist() == [True]
+
+    def test_cluster_two_frame(self):
+        """The ``+`` row is a cluster of its own; the plain row is in none."""
+        assert cluster(self._plus(), _plain(), same_strand=True).tolist() == [0]
+        assert cluster(_plain(), self._plus(), same_strand=True).isna().tolist() \
+            == [True]
+        assert cluster(_plain(100, 200), _plain(), same_strand=True).isna().tolist() \
+            == [True]
+
+    def test_merge(self):
+        m = merge(pd.DataFrame({"contig": ["chr1", "chr1"], "start": [0, 5],
+                                "stop": [10, 20]}), same_strand=True)
+        assert len(m) == 0
