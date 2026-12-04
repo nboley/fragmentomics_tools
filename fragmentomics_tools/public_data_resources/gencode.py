@@ -128,32 +128,6 @@ def build_bed_line(df):
     return "\t".join(rv)
 
 
-def load_gencode_gtf(path):
-    rdf = pd.read_table(
-        path,
-        usecols=[0, 2, 3, 4, 6, 8],
-        names=["contig", "element", "start", "stop", "strand", "meta"],
-        comment="#",
-    ).query("contig not in ['chrM', 'chrY'] and element in ['transcript', 'exon']")
-    rdf["gene_id"] = rdf.meta.str.extract('gene_id "(ENSG?\d+\.\d+)"; ')
-    rdf["gene_name"] = rdf.meta.str.extract('gene_name "(.+?)"; ')
-    rdf["transcript_id"] = rdf.meta.str.extract('transcript_id "(.+?)"; ')
-    rdf = rdf.drop(columns=["meta"])
-    rdf = rdf.drop_duplicates()
-
-
-def build_transcript_bed_from_gencode_gtf(input_fname, output_fname):
-    # "/scratch/karius/annotation/gencode/gencode.v45.basic.annotation.gtf.gz"
-    # "/scratch/karius/annotation/gencode/gencode.v45.basic.annotation.bed"
-    with open(output_fname, "w") as ofp:
-        for _, sub_df in tqdm.tqdm(rdf.groupby("transcript_id")):
-            ofp.write(build_bed_line(sub_df) + "\n")
-    # bedtools sort -i /scratch/karius/annotation/gencode/gencode.v45.basic.annotation.bed > /scratch/karius/annotation/gencode/gencode.v45.basic.annotation.sorted.bed
-    # rm /scratch/karius/annotation/gencode/gencode.v45.basic.annotation.bed
-    # bgzip /scratch/karius/annotation/gencode/gencode.v45.basic.annotation.sorted.bed
-    # mv /scratch/karius/annotation/gencode/gencode.v45.basic.annotation.sorted.bed.gz /scratch/karius/annotation/gencode/gencode.v45.basic.annotation.bed.gz
-
-
 def load_tss_rdf(gencode_path=None):
     """Load transcription start sites from a GENCODE GFF3 annotation file.
 

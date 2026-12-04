@@ -484,6 +484,12 @@ rows and raises `KeyError` on an unknown id. The `SampleDataFrame` docstring
 now says that `frag_h5` paths are opened once per worker process by
 `load_fragment_arrays`. [Verified: `test/test_sdf_from_tsv.py`]
 
+**B55. `load_gencode_gtf` and `build_transcript_bed_from_gencode_gtf`
+removed.** Both were non-functional: `load_gencode_gtf` built `rdf` and
+dropped it without a `return`; `build_transcript_bed_from_gencode_gtf`
+referenced an undefined `rdf` and an unimported `tqdm`. Neither had a caller
+in this repo or in `biomarker-projects`. No replacement; no migration needed.
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---
