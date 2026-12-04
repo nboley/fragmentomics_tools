@@ -41,6 +41,14 @@ logger = logging.getLogger(__name__)
 # duplicated. Added to the working copy only, and removed before returning.
 _PARENT_POS = "__geometry_parent_pos__"
 
+# `pandas.api.types.infer_dtype` results that rule out an annotation. "mixed"
+# (any arbitrary object, alone or with None) is deliberately absent.
+_SCALAR_KINDS = frozenset({
+    "empty", "string", "bytes", "integer", "floating", "mixed-integer-float",
+    "decimal", "complex", "boolean", "datetime64", "datetime", "date",
+    "timedelta64", "timedelta", "time", "period", "interval", "categorical",
+})
+
 
 def _positional_columns(rdf):
     """``[(column, can_widen), ...]`` for the columns holding annotations.
@@ -53,6 +61,11 @@ def _positional_columns(rdf):
     found = []
     for col in rdf.columns:
         if col == _PARENT_POS or rdf[col].dtype != object:
+            continue
+        # Fast path: a column whose non-null values are all one scalar kind
+        # (str, bytes, numbers, ...) cannot hold an annotation. infer_dtype
+        # runs in C; the per-value scan below is what made plain frames pay.
+        if pd.api.types.infer_dtype(rdf[col], skipna=True) in _SCALAR_KINDS:
             continue
         values = rdf[col].tolist()
         one_per_type = dict(zip(map(type, values), values))

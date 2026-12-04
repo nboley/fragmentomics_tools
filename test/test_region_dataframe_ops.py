@@ -1666,6 +1666,42 @@ class TestDiscoveryIsByProtocol:
             rdf.truncate_regions(1, 1)
 
 
+class TestDiscoveryReadsEveryValue:
+    """Discovery must look past row 0 and past None, and a column mixing
+    annotation types refuses unless EVERY type can widen. These also guard
+    the scalar-column fast path in `_positional_columns`."""
+
+    def test_none_in_row_0_still_discovers_the_column(self):
+        srdf = mixed_srdf_with_arrays()
+        srdf["fragment_array"] = [None] + list(srdf["fragment_array"])[1:]
+        out = srdf.truncate_regions(7, 2, strand_aware=True)
+        assert out["fragment_array"].iloc[0] is None
+        _assert_arrays_follow(srdf.iloc[1:], out.iloc[1:])
+
+    def test_none_in_row_0_still_refuses_widening(self):
+        srdf = mixed_srdf_with_arrays()
+        srdf["fragment_array"] = [None] + list(srdf["fragment_array"])[1:]
+        with pytest.raises(AnnotationCannotFollowError):
+            srdf.resize_regions(_widen_row_3(MIXED_LENGTHS))
+
+    def test_mixed_widenable_and_narrow_types_refuse(self):
+        rdf, calls = _rdf_with_track(_WideTrack)
+        rdf["track"] = [_Track(t.region, calls) if i == 5 else t
+                        for i, t in enumerate(rdf["track"])]
+        with pytest.raises(AnnotationCannotFollowError, match="'track'"):
+            rdf.expand_regions(5, 6)
+        assert calls == []
+
+    def test_scalar_columns_are_carried_unchanged(self):
+        srdf = mixed_srdf_with_arrays()
+        srdf["name"] = [f"r{i}" if i % 2 else None for i in range(len(srdf))]
+        srdf["blob"] = [b"x"] * len(srdf)
+        out = srdf.truncate_regions(7, 2, strand_aware=True)
+        assert list(out["name"]) == list(srdf["name"])
+        assert list(out["blob"]) == list(srdf["blob"])
+        _assert_arrays_follow(srdf, out)
+
+
 class TestLiftOverRefusesPositionalAnnotations:
     """Owner, 2026-12-01: lift_over refuses while ANY positional annotation
     is attached, found by the same protocol discovery as geometry. Lifting
