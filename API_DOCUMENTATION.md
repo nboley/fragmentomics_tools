@@ -180,12 +180,13 @@
 - `__finalize__(self, other, method, **kwargs)`
   - Refuse a `pd.concat` that combines different refs. `merge` and `join` build their result through concat, so they raise too.
 - `__init__(self, data)`
-- `_get_seq(self, fasta_path, seq_type, reverse_complement_sequence_if_minus_strand, left_pad, right_pad, verbose)`
-  - Fetch one sequence per region.
 - `_resize_region_boundaries(self, left: int, right: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
 - `attach_blacklist_regions(self, bed_fname)`
   - Attach a list of overlapping blacklist regions to each row. Always returns a new frame.
 - `attach_sequence(self, one_hot, rebuild)`
+  - Join `get_sequence`'s result onto the frame. `one_hot=True` attaches
+    `one_hot_encoded_sequence` instead of `sequence`; `rebuild=True` replaces
+    an existing column rather than skipping the attach.
 - `bed_df(self)`
   - The critical BED columns `contig`, `start`, `stop`, plus the `strand` column every RegionDataFrame carries.
 - `bin_regions_into_windows(self, window_size, stride)`
@@ -209,9 +210,10 @@
   - Create a RegionDataFrame from a set of regions
 - `get_fasta_path(self)`
 - `get_pfm(self, fasta_path, reverse_complement_sequence_if_minus_strand, verbose)`
-  - Get the pfm by stacking up the sequence over all regions.
+  - Stack the one-hot sequences of all regions into a `motif.Pfm`.
 - `get_sequence(self, fasta_path, one_hot, reverse_complement_sequence_if_minus_strand, left_pad, right_pad, verbose)`
-  - One bytes sequence per region, optionally with flanking context.
+  - One sequence per region, optionally with flanking context. `one_hot=True`
+    returns a 4 x length int8 one-hot array per region instead of bytes.
 - `iter_regions(self)`
 - `lift_over(self, new_ref, transfer_columns, remove_non_liftoverable_regions)`
   - Lifts over RegionDataFrame to a new reference. The only operation that changes `ref`.
