@@ -1393,17 +1393,31 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         # that is not its own.
         open_h5s = {}
 
+        # The ref check runs once per h5 per process, on first use, rather
+        # than once per region. It cannot run up front in the parent: that
+        # would open the h5 before the fork (see above).
+        from fragmentomics_tools.fragment_array.fragment_array import (
+            check_fragments_h5_ref,
+        )
+        frame_contigs = list(pandas.unique(self["contig"]))
+        checked = set()
+
         def resolve_h5(frag_h5):
             # A live handle already in the column belongs to the caller (see
             # detach_h5/close_handles): pass it through rather than caching it,
             # so the release below never closes something we did not open.
             if not isinstance(frag_h5, str):
-                return frag_h5
-            key = (os.getpid(), frag_h5)
-            h5 = open_h5s.get(key)
-            if h5 is None:
-                h5 = FragmentsH5(frag_h5, cache_pointers=False)
-                open_h5s[key] = h5
+                h5 = frag_h5
+                key = (os.getpid(), id(frag_h5))
+            else:
+                key = (os.getpid(), frag_h5)
+                h5 = open_h5s.get(key)
+                if h5 is None:
+                    h5 = FragmentsH5(frag_h5, cache_pointers=False)
+                    open_h5s[key] = h5
+            if key not in checked:
+                check_fragments_h5_ref(h5, self.ref, frame_contigs)
+                checked.add(key)
             return h5
 
         def get_fa(record):
@@ -1414,6 +1428,7 @@ class SampleAndRegionDataFrame(RegionDataFrame):
                 generate_weights_callback=generate_weights_callback,
                 fetch_array_kwargs=fetch_array_kwargs,
                 min_mapq=min_mapq,
+                check_ref=False,  # resolve_h5 checked this h5 already
             )
             fa = RegionFragmentArray.from_fragments_h5(resolve_h5(record.frag_h5), **_kwargs)
             if fragment_array_callback is not None:

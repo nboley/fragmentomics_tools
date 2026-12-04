@@ -371,7 +371,9 @@ def capture():
 # them, so the frozen artifact and the live test cannot drift apart.
 
 SRDF_N_REGIONS = 10
-SRDF_DATASETS = ("plain", "weighted", "reindexed", "oriented", "hg19")
+# `hg19` (the hg38 h5 attached under ref="hg19") was retired on 2026-12-04:
+# attaching now checks the h5 against the frame's ref and refuses it.
+SRDF_DATASETS = ("plain", "weighted", "reindexed", "oriented")
 
 
 def position_weights(starts, stops, supp_data):
@@ -469,8 +471,7 @@ def build_differential_srdfs(h5):
 
     `oriented` puts stranded rows through make_data_direction_match_strand,
     so every "-" row is is_flipped=True (strandless rows raise TypeError
-    there and are left alone). `hg19` is built and attached under
-    ref="hg19": same coordinates, different reference label.
+    there and are left alone).
     """
     regions = select_regions(CTCF_SRC)[:SRDF_N_REGIONS]
     frame = pd.DataFrame({
@@ -495,12 +496,8 @@ def build_differential_srdfs(h5):
         fa.make_data_direction_match_strand() if fa.strand in ("+", "-") else fa
         for fa in weighted["fragment_array"]
     ]
-    hg19 = SampleAndRegionDataFrame(frame.copy(), ref="hg19")
-    hg19 = hg19.attach_fragment_arrays(
-        n_workers=1, verbose=0, generate_weights_callback=position_weights,
-    )
     out = {"plain": plain, "weighted": weighted, "reindexed": reindexed,
-           "oriented": oriented, "hg19": hg19}
+           "oriented": oriented}
     assert tuple(out) == SRDF_DATASETS
     return out
 

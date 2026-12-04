@@ -20,6 +20,7 @@ from fragments_h5 import FragmentsH5
 
 
 from ..constants import DEFAULT_VPLOT_SUMPOOL_BY, DEFAULT_MIN_MAPQ, DEFAULT_MAX_FRAG_LEN
+from ..contig import CONTIG_LENGTHS
 from ..fragment import Fragment
 from ..region import Region
 from .fragment_matrix import RegionFragmentMatrix, FragmentMatrix
@@ -155,6 +156,27 @@ def _fragment_strands_are_equal(fs1, fs2):
 logger = logging.getLogger(__name__)
 
 already_warned_diff_region_add = False
+
+
+def check_fragments_h5_ref(fragments_h5, ref, contigs):
+    """Raise ``ValueError`` if ``fragments_h5`` was aligned to another ref.
+
+    Compares the contig lengths the h5 recorded from its BAM header
+    (``FragmentsH5.contig_lengths``, written from ``_bam_header``) with
+    ``CONTIG_LENGTHS[ref]``, for each of ``contigs``. Attaching an hg38 h5
+    under ``ref="hg19"`` otherwise succeeds and silently labels hg38
+    fragments as hg19 (owner rule, 2026-12-04: operations between different
+    refs are not allowed). A contig absent from either side is not compared.
+    """
+    expected = CONTIG_LENGTHS[ref]
+    found = fragments_h5.contig_lengths
+    for contig in contigs:
+        if contig in expected and contig in found and int(found[contig]) != int(expected[contig]):
+            raise ValueError(
+                f"fragments h5 does not match the frame's ref '{ref}': "
+                f"{contig} is {int(found[contig])} bp in the h5 but "
+                f"{int(expected[contig])} bp in '{ref}'"
+            )
 
 
 class FragmentDoesNotIntersect(Exception):
@@ -1734,6 +1756,7 @@ class RegionFragmentArray(FragmentArray):
         fetch_array_kwargs: dict = None,
         min_mapq: int = None,
         return_gc: bool = None,
+        check_ref: bool = True,
     ) -> "RegionFragmentArray":
         """Load the fragments overlapping `region`, in genomic order.
 
@@ -1763,6 +1786,10 @@ class RegionFragmentArray(FragmentArray):
         :param return_gc: include per-fragment GC. Defaults to the h5's
             `has_gc` when available, else to whether a weights callback was
             supplied.
+        :param check_ref: raise ``ValueError`` if the h5's contig length for
+            ``region.chrom`` differs from ``region.ref``'s (see
+            `check_fragments_h5_ref`). ``load_fragment_arrays`` checks once
+            per h5 itself and passes False.
         """
         if isinstance(in_fragments_h5, str):
             fragments_h5 = FragmentsH5(in_fragments_h5, cache_pointers=False)
@@ -1776,6 +1803,14 @@ class RegionFragmentArray(FragmentArray):
             raise TypeError(
                 f"{type(in_fragments_h5)} must be a str or FragmentsH5 {str(type(FragmentsH5))}"
             )
+
+        if check_ref:
+            try:
+                check_fragments_h5_ref(fragments_h5, region.ref, [region.chrom])
+            except ValueError:
+                if do_close:
+                    fragments_h5.close()
+                raise
 
         return_methyl = fragments_h5.has_methyl
         include_fragment_strand = fragments_h5.has_strand

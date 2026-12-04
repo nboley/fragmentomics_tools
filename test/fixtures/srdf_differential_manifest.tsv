@@ -33,7 +33,6 @@ srdf_resize_1024	reindexed/row_007	94	959dc8adb1183c04	correct	index=107 chr2:41
 srdf_resize_1024	reindexed/row_008	44	0245a994762518d6	correct	index=108 chr2:66775370-66776394:. flipped=False
 srdf_resize_1024	reindexed/row_009	95	695dc8a269dfd4c9	correct	index=109 chr2:108988767-108989791:+ flipped=False
 srdf_resize_1024	oriented/refused	0	560eba9d0dd95c76	refused	ValueError: subset_by_region refuses an array with is_flipped=True: the subregion is in genomic coordinates but a flipped array's da
-srdf_resize_1024	hg19/refused	0	910d369802ea2e61	refused	ValueError: Can not take the intersection of two regions with different references ('hg19' vs 'hg38'
 srdf_resize_per_row	plain/row_000	51	6b277133dd1a776d	correct	index=0 chr1:15154487-15155087:+ flipped=False
 srdf_resize_per_row	plain/row_001	72	2b8ebe51a1934bfb	correct	index=1 chr1:206885611-206886248:- flipped=False
 srdf_resize_per_row	plain/row_002	89	e8845bb5c69163a7	correct	index=2 chr1:209110063-209110737:. flipped=False
@@ -65,7 +64,6 @@ srdf_resize_per_row	reindexed/row_007	76	9b834e4089be374e	correct	index=107 chr2
 srdf_resize_per_row	reindexed/row_008	37	664cb3fabb8bc0bc	correct	index=108 chr2:66775434-66776330:. flipped=False
 srdf_resize_per_row	reindexed/row_009	89	b33b5bf3aa35687c	correct	index=109 chr2:108988813-108989746:+ flipped=False
 srdf_resize_per_row	oriented/refused	0	560eba9d0dd95c76	refused	ValueError: subset_by_region refuses an array with is_flipped=True: the subregion is in genomic coordinates but a flipped array's da
-srdf_resize_per_row	hg19/refused	0	910d369802ea2e61	refused	ValueError: Can not take the intersection of two regions with different references ('hg19' vs 'hg38'
 srdf_bin_512_valid	plain/row_000	15	e1f7bd31b3359fb6	correct	index=0 chr1:15153763-15154275:+ flipped=False
 srdf_bin_512_valid	plain/row_001	31	1e4b75c5935e86f3	correct	index=0 chr1:15154275-15154787:+ flipped=False
 srdf_bin_512_valid	plain/row_002	55	b0b08612b61041b5	correct	index=0 chr1:15154787-15155299:+ flipped=False
@@ -187,7 +185,6 @@ srdf_bin_512_valid	reindexed/row_037	59	5fb213f4241731e8	correct	index=109 chr2:
 srdf_bin_512_valid	reindexed/row_038	49	c95dae82a221c8ea	correct	index=109 chr2:108989279-108989791:+ flipped=False
 srdf_bin_512_valid	reindexed/row_039	44	8897f67b364adf0a	correct	index=109 chr2:108989791-108990303:+ flipped=False
 srdf_bin_512_valid	oriented/refused	0	560eba9d0dd95c76	refused	ValueError: subset_by_region refuses an array with is_flipped=True: the subregion is in genomic coordinates but a flipped array's da
-srdf_bin_512_valid	hg19/refused	0	910d369802ea2e61	refused	ValueError: Can not take the intersection of two regions with different references ('hg19' vs 'hg38'
 srdf_bin_512_stride_128_valid	plain/row_000	15	e1f7bd31b3359fb6	correct	index=0 chr1:15153763-15154275:+ flipped=False
 srdf_bin_512_stride_128_valid	plain/row_001	14	cec05cfa00f60877	correct	index=0 chr1:15153891-15154403:+ flipped=False
 srdf_bin_512_stride_128_valid	plain/row_002	15	41e56d635b910ed3	correct	index=0 chr1:15154019-15154531:+ flipped=False
@@ -579,7 +576,6 @@ srdf_bin_512_stride_128_valid	reindexed/row_127	72	76c073949ee7e4b9	correct	inde
 srdf_bin_512_stride_128_valid	reindexed/row_128	61	572d73ab21757689	correct	index=109 chr2:108989663-108990175:+ flipped=False
 srdf_bin_512_stride_128_valid	reindexed/row_129	44	8897f67b364adf0a	correct	index=109 chr2:108989791-108990303:+ flipped=False
 srdf_bin_512_stride_128_valid	oriented/refused	0	560eba9d0dd95c76	refused	ValueError: subset_by_region refuses an array with is_flipped=True: the subregion is in genomic coordinates but a flipped array's da
-srdf_bin_512_stride_128_valid	hg19/refused	0	910d369802ea2e61	refused	ValueError: Can not take the intersection of two regions with different references ('hg19' vs 'hg38'
 srdf_bin_256_exact	plain/row_000	15	8f5df04a61ea5123	correct	index=0 chr1:15153763-15154019:+ flipped=False
 srdf_bin_256_exact	plain/row_001	1	6ed95e4736cecde1	correct	index=0 chr1:15154019-15154275:+ flipped=False
 srdf_bin_256_exact	plain/row_002	14	3f63f3afdd50f259	correct	index=0 chr1:15154275-15154531:+ flipped=False
@@ -821,7 +817,6 @@ srdf_bin_256_exact	reindexed/row_077	34	2899d06f4eb4359a	correct	index=109 chr2:
 srdf_bin_256_exact	reindexed/row_078	40	cb71072bb8f6e163	correct	index=109 chr2:108989791-108990047:+ flipped=False
 srdf_bin_256_exact	reindexed/row_079	12	4e5b44558cdc0a8a	correct	index=109 chr2:108990047-108990303:+ flipped=False
 srdf_bin_256_exact	oriented/refused	0	560eba9d0dd95c76	refused	ValueError: subset_by_region refuses an array with is_flipped=True: the subregion is in genomic coordinates but a flipped array's da
-srdf_bin_256_exact	hg19/refused	0	910d369802ea2e61	refused	ValueError: Can not take the intersection of two regions with different references ('hg19' vs 'hg38'
 srdf_truncate_100_37	plain/row_000	109	ab6e9e2def6a5b05	correct	index=0 chr1:15153863-15155774:+ flipped=False
 srdf_truncate_100_37	plain/row_001	224	bb2028f8db291658	correct	index=1 chr1:206885006-206886917:- flipped=False
 srdf_truncate_100_37	plain/row_002	228	81e05f858726d6d6	correct	index=2 chr1:209109476-209111387:. flipped=False
@@ -853,7 +848,6 @@ srdf_truncate_100_37	reindexed/row_007	188	3fb413200d5783c5	correct	index=107 ch
 srdf_truncate_100_37	reindexed/row_008	120	b97b7e88681fedb6	correct	index=108 chr2:66774958-66776869:. flipped=False
 srdf_truncate_100_37	reindexed/row_009	152	6ee3402bf8475654	correct	index=109 chr2:108988355-108990266:+ flipped=False
 srdf_truncate_100_37	oriented/refused	0	560eba9d0dd95c76	refused	ValueError: subset_by_region refuses an array with is_flipped=True: the subregion is in genomic coordinates but a flipped array's da
-srdf_truncate_100_37	hg19/refused	0	910d369802ea2e61	refused	ValueError: Can not take the intersection of two regions with different references ('hg19' vs 'hg38'
 srdf_truncate_strand_aware	plain/row_000	103	0995c939ef812f1c	correct	index=0 chr1:15154063-15155800:+ flipped=False
 srdf_truncate_strand_aware	plain/row_001	210	5d78f7a5caf1e1b0	correct	index=1 chr1:206884917-206886654:- flipped=False
 srdf_truncate_strand_aware	plain/row_002	206	4ade1a8c176404e6	correct	index=2 chr1:209109676-209111413:. flipped=False
@@ -885,7 +879,6 @@ srdf_truncate_strand_aware	reindexed/row_007	167	25c1908b24e82734	correct	index=
 srdf_truncate_strand_aware	reindexed/row_008	105	7a5443b2f4fd911d	correct	index=108 chr2:66775158-66776895:. flipped=False
 srdf_truncate_strand_aware	reindexed/row_009	148	8efedd4301537c7d	correct	index=109 chr2:108988555-108990292:+ flipped=False
 srdf_truncate_strand_aware	oriented/refused	0	560eba9d0dd95c76	refused	ValueError: subset_by_region refuses an array with is_flipped=True: the subregion is in genomic coordinates but a flipped array's da
-srdf_truncate_strand_aware	hg19/refused	0	910d369802ea2e61	refused	ValueError: Can not take the intersection of two regions with different references ('hg19' vs 'hg38'
 srdf_resize_boundaries_shrink	plain/row_000	113	7dbe8ccc8c5baa1e	correct	index=0 chr1:15153813-15155731:+ flipped=False
 srdf_resize_boundaries_shrink	plain/row_001	230	819e3a8371c653e4	correct	index=1 chr1:206884956-206886874:- flipped=False
 srdf_resize_boundaries_shrink	plain/row_002	227	d588ca0bb5371f9d	correct	index=2 chr1:209109426-209111344:. flipped=False
@@ -917,4 +910,3 @@ srdf_resize_boundaries_shrink	reindexed/row_007	182	f92a26e27e03c460	correct	ind
 srdf_resize_boundaries_shrink	reindexed/row_008	130	63b9cf9d51170c72	correct	index=108 chr2:66774908-66776826:. flipped=False
 srdf_resize_boundaries_shrink	reindexed/row_009	151	1f268a1d3d79de0e	correct	index=109 chr2:108988305-108990223:+ flipped=False
 srdf_resize_boundaries_shrink	oriented/refused	0	560eba9d0dd95c76	refused	ValueError: subset_by_region refuses an array with is_flipped=True: the subregion is in genomic coordinates but a flipped array's da
-srdf_resize_boundaries_shrink	hg19/refused	0	910d369802ea2e61	refused	ValueError: Can not take the intersection of two regions with different references ('hg19' vs 'hg38'

@@ -327,45 +327,6 @@ class TestOnResizeMatchesSrdfOverrides:
         with pytest.raises(ValueError, match="is_flipped=True"):
             self._hook(geometry, free, srdf.copy())
 
-    @pytest.mark.parametrize("label,override,free", OPS, ids=[o[0] for o in OPS])
-    def test_non_hg38_paths_diverge(self, srdfs, label, override, free):
-        """Pinned CURRENT behaviour, which the two paths do not share.
-
-        The override reads rows through `iter_region_row`, which drops the
-        frame's ref and falls back to the default (hg38), so the intersection
-        with an hg19 array raises. The hook reads `iter_regions`, keeps hg19,
-        and succeeds. 4a-ii deletes the override, so it turns this refusal
-        into success whether or not anyone decides that deliberately. When
-        that happens, the override half of this test must be rewritten as a
-        recorded decision, not deleted silently.
-        """
-        from fragmentomics_tools import geometry
-
-        srdf = srdfs["hg19"]
-        assert srdf.ref == "hg19"
-        assert all(fa.region.ref == "hg19" for fa in srdf["fragment_array"])
-        with pytest.raises(ValueError, match="different references"):
-            override(srdf.copy())
-
-        moved, got = self._hook(geometry, free, srdf.copy())
-        # The hook's hg19 answer is the hg38 reference answer relabelled:
-        # every field equal except region.ref.
-        want = override(srdfs["weighted"].copy())
-        assert len(got) == len(want) > 0
-        n_frags = 0
-        for i, (g, w) in enumerate(zip(got, want["fragment_array"])):
-            assert g.region.ref == "hg19"
-            gf, wf = _rfa_fields(g), _rfa_fields(w)
-            assert gf["region"][:4] == wf["region"][:4], f"{label} row {i}: region"
-            gf["region"] = wf["region"] = None
-            for key in wf:
-                if isinstance(wf[key], np.ndarray):
-                    assert np.array_equal(gf[key], wf[key]), f"{label} row {i}: {key}"
-                else:
-                    assert gf[key] == wf[key], f"{label} row {i}: {key}"
-            n_frags += len(w.starts_0)
-        assert n_frags > 0
-
     @staticmethod
     def _assert_frames_equal(got, want, where):
         assert list(got.index) == list(want.index), f"{where}: index"
@@ -568,11 +529,12 @@ SRDF_VALID_STATUS = {"correct", "refused"}
 # refusal is a contract change, not noise.
 SRDF_COMPARE_KEYS = ["op", "dataset", "n", "sha256_16", "status"]
 # Datasets the override refuses on every transform. `oriented` is the P1
-# contract (owner ruling). `hg19` is CURRENT behaviour only: iter_region_row
-# drops the frame's ref, so the override refuses while the hook succeeds.
-# 4a-ii flips hg19 to success; that must land as a recorded decision.
-SRDF_REFUSED_DATASETS = {"oriented", "hg19"}
-SRDF_HOOK_DIVERGES = {"hg19"}
+# contract (owner ruling). The `hg19` dataset (the hg38 h5 attached under
+# ref="hg19") was retired 2026-12-04, owner decision: attaching now checks
+# the h5 against the frame's ref and refuses it, and its 8 refused rows were
+# removed from the manifest. Synthetic hg19 coverage lives in
+# test_region_dataframe_ops.py.
+SRDF_REFUSED_DATASETS = {"oriented"}
 
 
 def _srdf_manifest():
@@ -678,26 +640,12 @@ class TestSrdfFrozenReference:
             self._fail("override", diff)
 
     def test_hook_path_matches_frozen_reference(self, request):
-        """What 4a-ii must reproduce. Equal everywhere except the pinned
-        hg19 divergence, which is asserted to diverge so it cannot be
-        resolved without someone noticing."""
+        """What 4a-ii must reproduce: equal to the reference everywhere."""
         _require_real_data(request)
         cap = _load_capture_module()
         got = cap.capture_srdf_differential("hook")
-        got["ds"] = got["dataset"].str.split("/").str[0]
         want = _srdf_manifest()
         want = want[want["op"] != "input"]
-
-        keep_g = ~got["ds"].isin(SRDF_HOOK_DIVERGES)
-        keep_w = ~want["ds"].isin(SRDF_HOOK_DIVERGES)
-        diff = self._diff(got[keep_g], want[keep_w])
+        diff = self._diff(got, want)
         if diff is not None:
             self._fail("hook", diff)
-
-        # The pinned divergence: the reference refuses hg19, the hook
-        # returns data for every transform.
-        hg = got[~keep_g]
-        assert (want[~keep_w]["status"] == "refused").all()
-        assert len(hg) > 0 and (hg["status"] == "correct").all()
-        assert set(hg["op"]) == set(want[~keep_w]["op"])
-        assert hg["n"].sum() > 0
