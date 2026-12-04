@@ -86,7 +86,7 @@ flake.
 | `bin_regions_into_windows` `mode` deletion | One binning behaviour, no silent trim | Done (`94de686`). `mode` is gone; regions that are not a stride multiple, or shorter than `window_size`, raise `ValueError` naming the row and the migration `resize_regions(stride * (region_lengths // stride))`. Each region yields `(L - W) // S + 1` windows, none leaving its parent. |
 | D14 — strand-symmetric sites | A site lands at the same 5'->3' index on both strands | Done. `center_on_summit` places the summit through `Region.get_resize_starts` (`e317266`); `Region.midpoint` is strand-aware (`eb0a8ce`); `RegionFragmentArray.midpoint_0` is a data-order index, correct on flipped arrays (`615adc3`, `a85f268`). |
 | Input validation | User-input `assert`s become `ValueError` | Done (`198a827`, `1e017c0`). `new_size < 1`, a wrong-length list, and a Series whose index is not the frame's exact index all raise. Negative `left_amt`/`right_amt` raise in `expand`/`truncate`, `Region.truncate` and `FragmentArray.truncate`. |
-| Ref phase | Owner rule (2026-12-04): operations between different refs are not allowed; only `lift_over` changes the ref | Done (`6ee4f68`…`d50fe64`). `pd.concat`, `merge`, `join`, `RegionDataFrame.concat` and `&` raise across refs; a plain DataFrame is exempt. Geometry ops keep `ref`. `Region.intersect` and `iter_region_row` keep `ref`. Attaching fragments checks the h5's contig lengths against the frame's ref (`check_ref=True` on `from_fragments_h5`). The relabelled `hg19` real-data dataset is retired (manifest 919 → 911 rows). Known gaps are in the `RegionDataFrame` class docstring. |
+| Ref phase | Owner rule (2026-12-04): operations between different refs are not allowed; only `lift_over` changes the ref | Done (`6ee4f68`…`d50fe64`). `pd.concat`, `merge`, `join`, `RegionDataFrame.concat` and `&` raise across refs; a plain DataFrame is exempt. Geometry ops keep `ref`. `Region.intersect` and `iter_regions` keep `ref`. Attaching fragments checks the h5's contig lengths against the frame's ref (`check_ref=True` on `from_fragments_h5`). The relabelled `hg19` real-data dataset is retired (manifest 919 → 911 rows). Known gaps are in the `RegionDataFrame` class docstring. |
 
 ## What is left
 
@@ -218,14 +218,15 @@ cannot strip it, and `on_resize` inherits it.
 
 This section used to record that, on a frame built with `ref="hg19"`, the
 override raised while the hook succeeded, so deleting the override would turn
-a refusal into a success. That is no longer true. `iter_region_row` and
-`Region.intersect` now pass `ref` through (`6ee4f68`), so the override
-succeeds on hg19 too. The relabelled `hg19` dataset that exhibited the
-divergence attached an hg38 h5 under `ref="hg19"`, which the attach-time ref
-check now refuses; it was retired (`60d4640`), `SRDF_HOOK_DIVERGES` is gone,
-and the hook path is a fifth `TestHg19ContigEnd` transform (`d50fe64`), so
-non-hg38 hook coverage survives 4a-ii. `iter_region_row` still does **not**
-pass strand.
+a refusal into a success. That is no longer true. `iter_regions` (the
+replacement for the removed `iter_region_row`) and `Region.intersect` now
+pass `ref` through (`6ee4f68`), so the override succeeds on hg19 too. The
+relabelled `hg19` dataset that exhibited the divergence attached an hg38 h5
+under `ref="hg19"`, which the attach-time ref check now refuses; it was
+retired (`60d4640`), `SRDF_HOOK_DIVERGES` is gone, and the hook path is a
+fifth `TestHg19ContigEnd` transform (`d50fe64`), so non-hg38 hook coverage
+survives 4a-ii. Unlike the removed `iter_region_row`, `iter_regions` sets
+strand from the frame's `strand` column.
 
    **The owner is reviewing the design themselves before implementation
    starts** — this phase's design gate is theirs, not a `design-reviewer`
