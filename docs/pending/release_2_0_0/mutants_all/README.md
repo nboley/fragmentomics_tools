@@ -189,3 +189,16 @@ fixes — but *not* 4a-ii's F3/F4/F7 (never committed; see `4a_ii_fix` above).
 ## Where a result differs from the harness's own original log, and why
 
 <!-- DIFFERENCES -->
+
+## Result summary at `b3ece21` (EM, 2026-12-04)
+
+123 mutants, 5,075 s. 100 killed, 11 survived, 12 target-missing.
+
+- Expected survivors: R1, R3b, R7 (their tests landed after `b3ece21`), R5b
+  (equivalent), N3 (equivalent).
+- Expected target-missing: X1, X2, X4 (code landed after `b3ece21`); the
+  round-1 Ref-phase M1, M2, M3, M11 (code reworded; round 2 re-points them).
+- **Unexpected survivor: M13 `iter_region_row_drops_ref`** (both Ref harnesses).
+  No test calls `iter_region_row`, then or now. It was killed at `1cb184f`
+  only through the four SRDF geometry overrides, which called it; 4a-ii
+  deleted them. It now has no caller in the library.
