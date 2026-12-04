@@ -385,6 +385,26 @@ pairs, conflating two distinct relationships.  ``bioframe.closest``
 returns the raw gap; our layer adds 1 for non-overlapping pairs.
 This is a deliberate divergence from bioframe — do not simplify it back.
 
+**`nearest(same_strand=True)` follows `bedtools closest -s`.** Strand restricts
+the *search*, not the answer: each A row gets its nearest B among the B rows on
+the same strand, even when an opposite-strand B is nearer. Both strands must be
+`+` or `-`. An A row with strand `.` matches nothing, a `.` B is never a
+candidate, and `.` never matches `.`. An A row with no candidate comes back as
+one row with null `b_pos` and `distance`; it is not dropped.
+
+**`nearest(direction=...)` follows `bedtools closest -D a` — DECIDED (owner,
+2026-12-04).** The side is relative to the A row's strand: `"upstream"` is
+`-D a -id` and `"downstream"` is `-D a -iu`. On a `+` A, upstream is lower
+coordinates; on a `-` A, upstream is higher coordinates. An A row with strand
+`.`, or a frame with no strand column, is oriented as `+`, as bedtools does. B's
+strand plays no part. An overlapping B (distance 0) lies on neither side, so it
+is reported for both directions unless `ignore_overlaps` is set (`-io`).
+`direction` and `same_strand` combine: the search is restricted by both.
+
+**Ties.** `nearest` returns exactly one B per rank. Among equidistant B rows it
+keeps the lowest row position in `b`. bedtools `closest` reports every tied B by
+default (`-t all`), so on tied input the row counts differ.
+
 ### Net change
 
 The thirteen `bedtools`-backed methods, plus the removals the three-layer rule
@@ -460,7 +480,7 @@ Verified against bioframe 0.8.0 by introspection, not from documentation.
 | Ours | `bioframe` | We supply |
 |---|---|---|
 | `overlap_indices` | `overlap(..., return_index=True)`, `how ∈ {left,right,outer,inner}` | `contig`/`stop` column names via `cols1`/`cols2`; **column renaming — see below**; `how="anti"` as left + null filter; `pad` as B expansion; fraction thresholds; `same_strand` |
-| `nearest` | `closest(k=, ignore_overlaps=, ignore_upstream=, ignore_downstream=, return_distance=)` | bedtools distance convention (gap+1 for non-overlapping, 0 for overlapping) and direction |
+| `nearest` | `closest(k=, ignore_overlaps=, ignore_upstream=, ignore_downstream=, direction_col="strand", return_distance=)` | bedtools distance convention (gap+1 for non-overlapping, 0 for overlapping); `same_strand` as one search per A strand against same-strand B only (`.` searches nothing) |
 | `cluster`, `merge` | `cluster(min_dist=, cols=)` only — `merge` does **not** call `bioframe.merge` | two-frame `cluster` — see below; label alignment; the per-strand split for `same_strand`; `merge` collapses each cluster with a `groupby` (`contig` first, `start` min, `stop` max) |
 
 **The returned column names are ours to produce, not `bioframe`'s.** Verified

@@ -175,6 +175,79 @@ Note: bedtools `closest` requires sorted input; our `nearest` does not.
 Verified column-for-column against bedtools 2.31.1 on synthetic fixtures
 covering overlapping, book-ended, and gap=1/10/100 cases.
 
+**Ties.** `nearest` returns one B per rank and keeps the lowest B row position
+among equidistant B rows. bedtools reports every tied B by default (`-t all`).
+The differential fixtures are tie-free, so row sets compare exactly.
+
+### `bedtools closest -s` — same-strand nearest neighbour
+
+```bash
+bedtools closest -a A.bed -b B.bed -d -s
+```
+
+```python
+near = intervals.nearest(a, b, same_strand=True)
+```
+
+The search is restricted to B rows on the A row's strand. A nearer
+opposite-strand B is skipped, not reported. `.` is no strand: an A row with `.`
+matches nothing, a `.` B is never a candidate, and `.` does not match `.`. An A
+row with no candidate gives one row with null `b_pos` and `distance`, as bedtools
+prints `. -1 -1`.
+
+Verified as row sets on a synthetic fixture with `+`, `-` and `.` on both sides,
+and on CTCF x blacklist. The blacklist has no strand, so there every one of the
+964,593 rows is unmatched on both sides.
+
+### `bedtools closest -D a -id` / `-iu` — upstream / downstream of A
+
+```bash
+bedtools closest -a A.bed -b B.bed -D a -id   # upstream
+bedtools closest -a A.bed -b B.bed -D a -iu   # downstream
+```
+
+```python
+near = intervals.nearest(a, b, direction="upstream")
+near = intervals.nearest(a, b, direction="downstream")
+```
+
+The side is relative to the A row's strand. On a `+` A, upstream is lower
+coordinates; on a `-` A, it is higher coordinates. An A row with `.`, or a frame
+without a strand column, is oriented as `+`. B's strand plays no part. An
+overlapping B has distance 0 and is reported for both directions. `-D a` prints
+a signed distance; `nearest` reports its absolute value, in the `-d` convention.
+`direction` combines with `same_strand` (`-s -D a -id`).
+
+Verified as row sets on the strand-mixed synthetic fixture, and for `-D a -id`
+on CTCF x blacklist (964,593 rows, identical).
+
+### `bedtools closest -k` — k nearest neighbours
+
+```bash
+bedtools closest -a A.bed -b B.bed -d -k 2
+```
+
+```python
+near = intervals.nearest(a, b, k=2)
+```
+
+Up to k rows per A row. With `-s`, when fewer than k candidates exist, both
+sides report only the candidates there are. Verified as row sets alone and with
+`-s` and `-D a -iu`.
+
+### `bedtools closest -io` — ignore overlapping B
+
+```bash
+bedtools closest -a A.bed -b B.bed -d -io
+```
+
+```python
+near = intervals.nearest(a, b, ignore_overlaps=True)
+```
+
+Overlapping B rows are not candidates; the nearest non-overlapping B is
+reported. Verified as row sets alone and with `-s` and `-D a -id`.
+
 ### `bedtools cluster` — connected component labels
 
 ```bash
