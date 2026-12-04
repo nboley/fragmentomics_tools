@@ -24,6 +24,9 @@ Deleted (15 tests): 10 were dead code that never ran -- they depended on an
 overlap every later frame, once each, with the first frame's columns only
 (CHANGELOG B17). test_intersect_region_dataframe pins this.
 """
+import shutil
+import subprocess
+import sys
 import tempfile
 
 import pandas as pd
@@ -157,20 +160,43 @@ def test_lift_over_no_id_column():
     )
     rdf_lift_over = rdf.lift_over("hg38", transfer_columns=True)
     assert (rdf.values == rdf_lift_over.values).all()
+    assert rdf_lift_over.ref == "hg38"
 
 
 def test_to_tsv():
-    """Round-trip through to_tsv preserves columns and shape."""
+    """Round-trip through to_tsv preserves the values, not just the shape."""
     rdf = RegionDataFrame.from_regions(
-        [Region("chr1", 1000 + i * 500, 1500 + i * 500) for i in range(10)],
+        [Region("chr1", 1000 + i * 500, 1500 + i * 500, strand=s)
+         for i, s in enumerate(["+", "-"] * 5)],
         ref="hg19",
     )
     with tempfile.TemporaryDirectory() as tmp_dir:
         rdf.to_tsv(f"{tmp_dir}/tmp.tsv")
         rdf_r = pd.read_csv(f"{tmp_dir}/tmp.tsv", sep="\t")
 
-    assert (rdf.columns == rdf_r.columns).all()
-    assert rdf.shape == rdf_r.shape
+    expected = pd.DataFrame({
+        "contig": ["chr1"] * 10,
+        "start": [1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500],
+        "stop": [1500, 2000, 2500, 3000, 3500, 4000, 4500, 5000, 5500, 6000],
+        "strand": ["+", "-"] * 5,
+    })
+    pd.testing.assert_frame_equal(rdf_r, expected)
+
+
+def test_rdfs_equal_rdf():
+    """equals_rdf compares regions in order; a different ref is not equal.
+
+    Cross-ref answer: False. A Region's equality includes its ref, and
+    the same coordinates name different bases on hg19 and hg38.
+    """
+    regions = [Region("chr1", 1000, 1500, strand="+"), Region("chr1", 2000, 2500)]
+    a = RegionDataFrame.from_regions(regions, ref="hg19")
+    assert a.equals_rdf(RegionDataFrame.from_regions(regions, ref="hg19"))
+    assert not a.equals_rdf(RegionDataFrame.from_regions(regions[::-1], ref="hg19"))
+    assert not a.equals_rdf(RegionDataFrame.from_regions(regions[:1], ref="hg19"))
+    assert not a.equals_rdf(RegionDataFrame.from_regions(
+        [Region("chr1", 1000, 1500, strand="-"), Region("chr1", 2000, 2500)], ref="hg19"))
+    assert not a.equals_rdf(RegionDataFrame.from_regions(regions, ref="hg38"))
 
 
 def test_rdfs_equal():
@@ -276,13 +302,55 @@ class TestReorderColumns:
         assert list(result.columns)[:3] == ["contig", "start", "stop"]
 
 
+def _make_stranded_rdf():
+    return RegionDataFrame.from_regions(
+        [Region("chr1", 100, 200, strand="-"), Region("chr1", 300, 400, strand="+"),
+         Region("chr2", 500, 600)], ref="hg19",
+    )
+
+
+def _make_stranded_srdf():
+    srdf = _make_srdf()
+    srdf["strand"] = ["-", "+"]
+    return srdf
+
+
+BED6_COLUMNS = ["contig", "start", "stop", "name", "score", "strand"]
+
+
 class TestBedDf:
-    """bed_df selects _critical_bed_columns; SRDF drops sample_id and frag_h5."""
+    """bed_df writes BED6: contig, start, stop, name, score, strand (B18).
+    name/score default to "." and 0; SRDF drops sample_id and frag_h5.
+    Fixtures are stranded so a strand column that is always "." cannot pass."""
 
     def test_rdf_bed_df_columns(self):
-        rdf = _make_rdf()
+        bed = _make_stranded_rdf().bed_df
+        assert list(bed.columns) == BED6_COLUMNS
+        assert list(bed["name"]) == [".", ".", "."]
+        assert list(bed["score"]) == [0, 0, 0]
+        assert list(bed["strand"]) == ["-", "+", "."]
+
+    def test_rdf_bed_df_own_name_and_score(self):
+        rdf = _make_stranded_rdf()
+        rdf["name"] = ["a", "b", "c"]
+        rdf["score"] = [10, 20, 30]
+        rdf["extra"] = [1, 2, 3]
         bed = rdf.bed_df
-        assert list(bed.columns) == ["contig", "start", "stop", "strand"]
+        assert list(bed.columns) == BED6_COLUMNS
+        assert list(bed["name"]) == ["a", "b", "c"]
+        assert list(bed["score"]) == [10, 20, 30]
+        assert list(bed["strand"]) == ["-", "+", "."]
+
+    def test_srdf_bed_df_own_name_and_score(self):
+        srdf = _make_stranded_srdf()
+        srdf["name"] = ["p", "q"]
+        srdf["score"] = [5, 6]
+        bed = srdf.bed_df
+        assert list(bed.columns) == BED6_COLUMNS
+        assert bed.values.tolist() == [
+            ["chr1", 100, 200, "p", 5, "-"],
+            ["chr2", 300, 400, "q", 6, "+"],
+        ]
 
     def test_rdf_bed_df_values(self):
         rdf = _make_rdf()
@@ -291,18 +359,191 @@ class TestBedDf:
         assert list(bed["start"]) == [100, 300, 500]
 
     def test_srdf_bed_df_columns(self):
-        srdf = _make_srdf()
-        bed = srdf.bed_df
-        assert list(bed.columns) == ["contig", "start", "stop", "strand"]
-        assert "sample_id" not in bed.columns
-        assert "frag_h5" not in bed.columns
+        bed = _make_stranded_srdf().bed_df
+        assert list(bed.columns) == BED6_COLUMNS
+        assert bed.values.tolist() == [
+            ["chr1", 100, 200, ".", 0, "-"],
+            ["chr2", 300, 400, ".", 0, "+"],
+        ]
 
-    def test_srdf_save_as_bed_roundtrip(self):
-        srdf = _make_srdf()
+    def test_srdf_save_as_bed_text(self):
+        srdf = _make_stranded_srdf()
         with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
             srdf.save_as_bed(f.name)
-            lines = Path(f.name).read_text().strip().split("\n")
-        assert len(lines) == 2
-        fields = lines[0].split("\t")
-        assert len(fields) == 4
-        assert fields[0] == "chr1"
+            text = Path(f.name).read_text()
+        assert text == "chr1\t100\t200\t.\t0\t-\nchr2\t300\t400\t.\t0\t+\n"
+
+    def test_rdf_save_as_bed_from_bed_roundtrip(self, tmp_path):
+        rdf = _make_stranded_rdf()
+        path = str(tmp_path / "out.bed")
+        rdf.save_as_bed(path)
+        back = RegionDataFrame.from_bed(path, ref="hg19")
+        assert list(back["contig"]) == ["chr1", "chr1", "chr2"]
+        assert list(back["start"]) == [100, 300, 500]
+        assert list(back["stop"]) == [200, 400, 600]
+        assert list(back["strand"]) == ["-", "+", "."]
+
+    def test_srdf_save_as_bed_from_bed_roundtrip_name_score(self, tmp_path):
+        srdf = _make_stranded_srdf()
+        srdf["name"] = ["p", "q"]
+        srdf["score"] = [5, 6]
+        path = str(tmp_path / "out.bed")
+        srdf.save_as_bed(path)
+        back = RegionDataFrame.from_bed(path, ref="hg19")
+        assert list(back["contig"]) == ["chr1", "chr2"]
+        assert list(back["start"]) == [100, 300]
+        assert list(back["stop"]) == [200, 400]
+        assert list(back["name"]) == ["p", "q"]
+        assert list(back["score"]) == [5, 6]
+        assert list(back["strand"]) == ["-", "+"]
+
+    def test_bedtools_reads_strand(self, tmp_path):
+        bedtools = shutil.which("bedtools") or str(
+            Path(sys.executable).parent / "bedtools")
+        if not Path(bedtools).exists():
+            pytest.skip("bedtools binary not available")
+        rdf = _make_stranded_rdf()
+        a = tmp_path / "a.bed"
+        rdf.save_as_bed(str(a))
+        b = tmp_path / "b.bed"
+        # One minus-strand query covering both chr1 regions.
+        b.write_text("chr1\t0\t1000\tq\t0\t-\n")
+        out = subprocess.run(
+            [bedtools, "intersect", "-s", "-u", "-a", str(a), "-b", str(b)],
+            check=True, capture_output=True, text=True,
+        ).stdout
+        # -s keeps only the same-strand hit: the "-" region, not the "+" one.
+        assert out == "chr1\t100\t200\t.\t0\t-\n"
+
+    def test_rdf_bed_df_no_strand_column_is_dot(self):
+        rdf = RegionDataFrame(
+            pd.DataFrame({
+                "contig": ["chr1", "chr1", "chr2"],
+                "start": [100, 300, 500],
+                "stop": [200, 400, 600],
+            }),
+            ref="hg19",
+        )
+        bed = rdf.bed_df
+        assert list(bed["strand"]) == [".", ".", "."]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
+            rdf.save_as_bed(f.name)
+            text = Path(f.name).read_text()
+        assert text == (
+            "chr1\t100\t200\t.\t0\t.\n"
+            "chr1\t300\t400\t.\t0\t.\n"
+            "chr2\t500\t600\t.\t0\t.\n"
+        )
+
+    def test_rdf_bed_df_nan_strand_is_dot(self):
+        rdf = RegionDataFrame(
+            pd.DataFrame({
+                "contig": ["chr1", "chr1", "chr2"],
+                "start": [100, 300, 500],
+                "stop": [200, 400, 600],
+                "strand": ["-", float("nan"), pd.NA],
+            }),
+            ref="hg19",
+        )
+        bed = rdf.bed_df
+        assert list(bed["strand"]) == ["-", ".", "."]
+
+    def test_rdf_bed_df_deleted_strand_column_is_dot(self):
+        rdf = _make_stranded_rdf()
+        del rdf["strand"]
+        bed = rdf.bed_df
+        assert list(bed["strand"]) == [".", ".", "."]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
+            rdf.save_as_bed(f.name)
+            text = Path(f.name).read_text()
+        assert text == (
+            "chr1\t100\t200\t.\t0\t.\n"
+            "chr1\t300\t400\t.\t0\t.\n"
+            "chr2\t500\t600\t.\t0\t.\n"
+        )
+
+    def test_rdf_bed_df_nan_name_is_dot(self):
+        rdf = _make_stranded_rdf()
+        rdf["name"] = ["a", float("nan"), "c"]
+        bed = rdf.bed_df
+        assert list(bed["name"]) == ["a", ".", "c"]
+
+    def test_rdf_bed_df_nan_score_is_zero_others_stay_integers(self):
+        rdf = _make_stranded_rdf()
+        rdf["score"] = [10, float("nan"), 30]
+        bed = rdf.bed_df
+        assert list(bed["score"]) == [10, 0, 30]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
+            rdf.save_as_bed(f.name)
+            text = Path(f.name).read_text()
+        assert text == (
+            "chr1\t100\t200\t.\t10\t-\n"
+            "chr1\t300\t400\t.\t0\t+\n"
+            "chr2\t500\t600\t.\t30\t.\n"
+        )
+
+    def test_rdf_bed_df_fractional_score_written_unchanged(self):
+        rdf = _make_stranded_rdf()
+        rdf["score"] = [1.5, 2.0, 3.0]
+        bed = rdf.bed_df
+        assert list(bed["score"]) == [1.5, 2.0, 3.0]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
+            rdf.save_as_bed(f.name)
+            text = Path(f.name).read_text()
+        assert text == (
+            "chr1\t100\t200\t.\t1.5\t-\n"
+            "chr1\t300\t400\t.\t2.0\t+\n"
+            "chr2\t500\t600\t.\t3.0\t.\n"
+        )
+
+    def test_bedtobigbed_accepts_nan_name_and_score(self, tmp_path):
+        bedtobigbed = shutil.which("bedToBigBed") or str(
+            Path(sys.executable).parent / "bedToBigBed")
+        if not Path(bedtobigbed).exists():
+            pytest.skip("bedToBigBed binary not available")
+        rdf = _make_stranded_rdf()
+        rdf["name"] = ["a", float("nan"), "c"]
+        rdf["score"] = [10, float("nan"), 30]
+        bed_path = tmp_path / "a.bed"
+        rdf.save_as_bed(str(bed_path))
+        sizes_path = tmp_path / "chrom.sizes"
+        sizes_path.write_text("chr1\t1000\nchr2\t1000\n")
+        bb_path = tmp_path / "a.bb"
+        subprocess.run(
+            [bedtobigbed, "-type=bed6", str(bed_path), str(sizes_path), str(bb_path)],
+            check=True, capture_output=True, text=True,
+        )
+        assert bb_path.exists() and bb_path.stat().st_size > 0
+
+    def test_rdf_bed_df_repeated_index(self):
+        df = pd.DataFrame({
+            "contig": ["chr1", "chr1", "chr2"],
+            "start": [100, 300, 500],
+            "stop": [200, 400, 600],
+            "strand": ["-", "+", None],
+        })
+        df.index = [0, 0, 1]
+        df["name"] = ["a", "b", "c"]
+        df["score"] = [1, 2, 3]
+        bed = RegionDataFrame(df, ref="hg19").bed_df
+        assert bed.values.tolist() == [
+            ["chr1", 100, 200, "a", 1, "-"],
+            ["chr1", 300, 400, "b", 2, "+"],
+            ["chr2", 500, 600, "c", 3, "."],
+        ]
+
+    def test_rdf_bed_df_shuffled_index(self):
+        df = pd.DataFrame({
+            "contig": ["chr1", "chr1", "chr2"],
+            "start": [100, 300, 500],
+            "stop": [200, 400, 600],
+            "strand": ["-", "+", None],
+        })
+        df.index = [5, 3, 9]
+        df["name"] = ["a", "b", "c"]
+        bed = RegionDataFrame(df, ref="hg19").bed_df
+        assert bed.values.tolist() == [
+            ["chr1", 100, 200, "a", 0, "-"],
+            ["chr1", 300, 400, "b", 0, "+"],
+            ["chr2", 500, 600, "c", 0, "."],
+        ]

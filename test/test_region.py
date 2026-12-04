@@ -20,7 +20,8 @@ from fragmentomics_tools.contig import get_reference_path
             [None, 2, 5, None],
             [True, False, False, True],
         ),  # flip resize resize flip
-        # (1, 6, "+", [None, 2, None, 5], [True, False, True, False]),  # flip resize flip resize
+        # A parity-changing resize on each strand is not an identity under
+        # D14; pinned in test_region_resize_flip_round_trip_is_not_identity.
         # Even length, even resize go smaller first
         (
             1,
@@ -44,7 +45,8 @@ from fragmentomics_tools.contig import get_reference_path
             [None, 3, 6, None],
             [True, False, False, True],
         ),  # flip resize resize flip
-        # (1, 7, "+", [None, 3, None, 6], [True, False, True, False]),  # flip resize flip resize
+        # A parity-changing resize on each strand is not an identity under
+        # D14; pinned in test_region_resize_flip_round_trip_is_not_identity.
         # Odd length, odd resize go smaller first
         (
             1,
@@ -68,7 +70,8 @@ from fragmentomics_tools.contig import get_reference_path
             [None, 8, 5, None],
             [True, False, False, True],
         ),  # flip resize resize flip
-        # (5, 10, "+", [None, 8, None, 5], [True, False, True, False]),  # flip resize flip resize
+        # A parity-changing resize on each strand is not an identity under
+        # D14; pinned in test_region_resize_flip_round_trip_is_not_identity.
         # Even length, even resize go bigger first
         (
             5,
@@ -92,7 +95,8 @@ from fragmentomics_tools.contig import get_reference_path
             [None, 9, 6, None],
             [True, False, False, True],
         ),  # flip resize resize flip
-        # (5, 11, "+", [None, 9, None, 6], [True, False, True, False]),  # flip resize flip resize
+        # A parity-changing resize on each strand is not an identity under
+        # D14; pinned in test_region_resize_flip_round_trip_is_not_identity.
         # Odd length, odd resize go bigger first
         (
             5,
@@ -116,7 +120,8 @@ from fragmentomics_tools.contig import get_reference_path
             [None, 2, 5, None],
             [True, False, False, True],
         ),  # flip resize resize flip
-        # (2, 7, "+", [None, 2, None, 5], [True, False, True, False]),  # flip resize flip resize
+        # A parity-changing resize on each strand is not an identity under
+        # D14; pinned in test_region_resize_flip_round_trip_is_not_identity.
         # Even length, even resize go smaller first
         (
             2,
@@ -140,7 +145,8 @@ from fragmentomics_tools.contig import get_reference_path
             [None, 3, 6, None],
             [True, False, False, True],
         ),  # flip resize resize flip
-        # (2, 8, "+", [None, 3, None, 6], [True, False, True, False]),  # flip resize flip resize
+        # A parity-changing resize on each strand is not an identity under
+        # D14; pinned in test_region_resize_flip_round_trip_is_not_identity.
         # Odd length, odd resize go smaller first
         (
             2,
@@ -164,7 +170,8 @@ from fragmentomics_tools.contig import get_reference_path
             [None, 8, 5, None],
             [True, False, False, True],
         ),  # flip resize resize flip
-        # (6, 11, "+", [None, 8, None, 5], [True, False, True, False]),  # flip resize flip resize
+        # A parity-changing resize on each strand is not an identity under
+        # D14; pinned in test_region_resize_flip_round_trip_is_not_identity.
         # Even length, even resize go bigger first
         (
             6,
@@ -188,7 +195,8 @@ from fragmentomics_tools.contig import get_reference_path
             [None, 9, 6, None],
             [True, False, False, True],
         ),  # flip resize resize flip
-        # (6, 12, "+", [None, 9, None, 6], [True, False, True, False]),  # flip resize flip resize
+        # A parity-changing resize on each strand is not an identity under
+        # D14; pinned in test_region_resize_flip_round_trip_is_not_identity.
         # Odd length, odd resize go bigger first
         (
             6,
@@ -204,6 +212,15 @@ from fragmentomics_tools.contig import get_reference_path
             [None, 9, None, 5],
             [True, False, True, False],
         ),  # flip resize flip resize
+        # "-" starts. Both resizes happen on one strand, so the
+        # parity round trip is an identity. Hand check of the first row:
+        # flip to "+"; resize 2 (odd->even): mid 1+2=3, start 3-1=2 -> 2-4;
+        # resize 5 (even->odd, "+"): mid 2+1=3, start 3-2=1 -> 1-6; flip.
+        (1, 6, "-", [None, 2, 5, None], [True, False, False, True]),
+        (1, 7, "-", [None, 3, 6, None], [True, False, False, True]),
+        # No flip, on "-": resize 2 (odd->even): mid 3, start 3-1+1=3 -> 3-5;
+        # resize 5 (even->odd): mid 3+1=4, start 4-2-1=1 -> 1-6.
+        (1, 6, "-", [2, 5], [False, False]),
     ],
 )
 def test_region_resize_identity(
@@ -229,6 +246,31 @@ def test_region_resize_identity(
                 r_mu != region
             )  # at least one change needs to happen which breaks equality
     assert r_mu == region  # make sure we have indeed perturbed the region
+
+
+@pytest.mark.parametrize(
+    "start, stop, first_size, expected",
+    [
+        # flip to "-", resize to first_size, flip to "+", resize back.
+        # D14 puts a parity-changing extra base on the 3' side, and 3' is
+        # opposite on the two strands, so the round trip moves the region
+        # one base: right for an odd length, left for an even one.
+        # Hand computation (mid = start + L // 2):
+        (1, 6, 2, (2, 7)),    # "-" 5->2: mid 3, 3-1+1=3 -> 3-5;  "+" 2->5: mid 4, 4-2=2
+        (1, 7, 3, (0, 6)),    # "-" 6->3: mid 4, 4-1-1=2 -> 2-5;  "+" 3->6: mid 3, 3-3=0
+        (5, 10, 8, (6, 11)),  # "-" 5->8: mid 7, 7-4+1=4 -> 4-12; "+" 8->5: mid 8, 8-2=6
+        (5, 11, 9, (4, 10)),  # "-" 6->9: mid 8, 8-4-1=3 -> 3-12; "+" 9->6: mid 7, 7-3=4
+        (2, 7, 2, (3, 8)),    # "-" 5->2: mid 4, 4-1+1=4 -> 4-6;  "+" 2->5: mid 5, 5-2=3
+        (2, 8, 3, (1, 7)),    # "-" 6->3: mid 5, 5-1-1=3 -> 3-6;  "+" 3->6: mid 4, 4-3=1
+        (6, 11, 8, (7, 12)),  # "-" 5->8: mid 8, 8-4+1=5 -> 5-13; "+" 8->5: mid 9, 9-2=7
+        (6, 12, 9, (5, 11)),  # "-" 6->9: mid 9, 9-4-1=4 -> 4-13; "+" 9->6: mid 8, 8-3=5
+    ],
+)
+def test_region_resize_flip_round_trip_is_not_identity(start, stop, first_size, expected):
+    region = Region("NA", start, stop, "+")
+    r = region.flip_strand().resize(first_size).flip_strand().resize(stop - start)
+    assert (r.start, r.stop, r.strand) == (*expected, "+")
+    assert r != region
 
 
 def test_region_resize():
@@ -309,7 +351,11 @@ def test_convert_region_returns_none():
 def test_convert_region_succeeds():
     lo = RegionLiftOver("hg19", "hg38")
     r = Region("chr1", 100000, 100100, ref="hg19")
-    assert str(r.convert_region(lo)) == str(r)
+    converted = r.convert_region(lo)
+    assert str(converted) == str(r)
+    # str() omits the ref; only liftover changes it.
+    assert converted.ref == "hg38"
+    assert (converted.chrom, converted.start, converted.stop) == ("chr1", 100000, 100100)
 
 
 def test_convert_region_fails_ref_mismatch():
@@ -375,3 +421,16 @@ def test_get_subregion_from_jitter_and_strand():
                     center + jitter + (output_size // 2),
                     strand,
                 )
+
+    # Odd output_size from an even-length region: the extra base
+    # goes on the 3' side (D14), which is the left for "-". L = 20000,
+    # midpoint 110000, 1001 // 2 = 500.
+    #   "+" / None: start 110000 - 500     = 109500, stop 110501
+    #   "-":        start 110000 - 500 - 1 = 109499, stop 110500
+    for jitter in [0, 50, -50]:
+        for strand, (lo, hi) in {
+            None: (109500, 110501), "+": (109500, 110501), "-": (109499, 110500),
+        }.items():
+            assert region.get_subregion_from_jitter_and_strand(
+                1001, jitter, strand
+            ) == Region(contig, lo + jitter, hi + jitter, strand, ref="hg38")
