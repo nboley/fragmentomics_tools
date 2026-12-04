@@ -322,7 +322,82 @@ the clean break over a shim on 2.0.0 day (2026-12-04); the known callers in
 `biomarker-projects` (3 scripts, 16 notebooks) are migrated in a companion
 branch there.
 
-**Count: 30 breaking or result-changing entries (B1–B30).**
+### Sequence methods (`55a2f04`)
+
+**B31. `RegionDataFrame.get_one_hot_encoded_sequence` and
+`attach_one_hot_encoded_sequence` folded into `get_sequence` /
+`attach_sequence`.**
+- Old: `rdf.get_one_hot_encoded_sequence(fasta_path, ...)`,
+  `rdf.attach_one_hot_encoded_sequence(fasta_path, ...)`
+- New: `rdf.get_sequence(fasta_path, one_hot=True, ...)`,
+  `rdf.attach_sequence(fasta_path, one_hot=True, ...)`. The Series names and
+  attached column names are unchanged: `sequence` for bytes,
+  `one_hot_encoded_sequence` for one-hot.
+- `reverse_complement_sequence_if_minus_strand=True` without `one_hot=True`
+  still raises `NotImplementedError`.
+- `Region.get_one_hot_encoded_sequence` is unchanged.
+- [Verified: `TestSequence` in `test/test_dataframe.py`]
+
+**B32. `RegionDataFrame.get_pfm` takes `fasta_path`; `get_pwm` removed.**
+- Old: `rdf.get_pfm()` and `rdf.get_pwm()` always raised `TypeError` (the
+  FASTA was never passed on).
+- New: `rdf.get_pfm(fasta_path)`. Minus-strand regions are still
+  reverse-complemented by default. For the PWM use
+  `rdf.get_pfm(fasta_path).pwm`.
+- [Verified: hand-counted PFMs on a 10-base FASTA,
+  `TestSequence.test_get_pfm_*`]
+
+### Removed: no callers, or always raised (`d6041e5`)
+
+None of these had a caller in this repo or in `biomarker-projects` `.py`
+files. [Verified: `git grep` of both repos]
+
+**B33. `RegionDataFrame` constructors and helpers removed.**
+- `from_fname_s3_or_local` (also on `DataFrameBase`; it emitted
+  `DeprecationWarning`): use `RegionDataFrame.from_bed(path, ref=...)` for a
+  BED, or `RegionDataFrame(pd.read_table(path), ref=...)`.
+  `GeneExpression.from_fname_s3_or_local` is a separate method and stays.
+- `rdf_from_bed3(fname, ref, nrows, label)`: use
+  `RegionDataFrame.from_bed(fname, ref=ref)` and add columns.
+- `from_random_regions(size, region_lengths, ref, chroms=None)`: use
+  `RegionDataFrame.from_regions([Region.random(region_lengths, ref, chroms) for _ in range(size)], ref=ref)`.
+- `split_on_query(query)`: use `rdf.query(q)` and `rdf.query(f"not ({q})")`.
+
+**B34. `dataframe.NUM_CORES` and `dataframe.DEFAULT_MIN_MAPQ` removed.**
+Define your own. `fragmentomics_tools.constants.DEFAULT_MIN_MAPQ` (value 0)
+is unchanged; the removed `dataframe` one was 10.
+
+**B35. `FragmentArray` methods removed.**
+- `pct_meth_cpgs` and `filter_by_methyl`: both always raised
+  `AssertionError`. No replacement.
+- `to_fragment_matrix()`: use the `fragment_matrix` property.
+- `split_into_2_nonoverlapping_fas(sample_size, seed)`: use
+  `split_into_nonoverlapping_fas([sample_size, fa.n_fragments - sample_size], seed=seed)`.
+
+**B36. `RegionFragmentArray.from_fname` removed, with
+`fragment_array.DEFAULT_MIN_SCALING_FACTOR` and `DEFAULT_MAX_SCALING_FACTOR`.**
+It always raised `TypeError`. Use `RegionFragmentArray.from_fragments_h5`.
+
+**B37. `fragment_array.get_start_end_densities` and
+`unpack_starts_and_stop_vals` removed.** No replacement.
+`frag_len_midpoint_dense_array_to_start_stops` stays.
+
+**B38. fbio annotation helpers removed from `Region`.**
+`intersect_annotation`, `get_annotation_coverage_array`,
+`get_overlaps_repeat_or_blacklist_mask_array`, `plot_annotations`, and the
+module cache `region.CACHED_READERS`. They needed `fbio`. Migration: load
+the annotation with `RegionDataFrame.from_bed(path, ref=...)`, then use
+`intervals.overlaps(a, annotation)` for a mask or
+`intervals.overlap_indices(a, annotation)` for the pairs.
+
+**B39. BED-line and intersection helpers removed from `region`.**
+- `regions_intersect(x_chrom, x_start, x_stop, y_chrom, y_start, y_stop)`:
+  use `Region(...).intersects(other)`.
+- `Region.to_bed3_line`, `to_bed6_line`, `bed_strand`: use
+  `RegionDataFrame.from_regions(regions, ref=...).save_as_bed(path)`.
+- `region.GLOBAL_FASTA_FILE_CACHE`: unused; no replacement.
+
+**Count: 39 breaking or result-changing entries (B1–B39).**
 
 ---
 
@@ -355,8 +430,6 @@ branch there.
   but leave the arrays stale, with no error. [Inferred: no SRDF override
   exists at HEAD; handoff records a measured case]
 - `iter_region_row` does not pass strand to the `Region` it yields. [Verified]
-- `RegionFragmentArray.from_fname` raises `TypeError`; use
-  `from_fragments_h5`. (Unchanged from 1.5.0.)
 - Deferred to after 2.0.0: Phase 4b annotation helpers, the `joblib` →
   `parallel_apply` consolidation, a `combine_first` cross-ref fix, profiling
   `subset_by_region`.
