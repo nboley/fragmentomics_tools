@@ -219,6 +219,16 @@ class VLine:
     linestyle: str = "-"
     linewidth: float = 1
 
+    def draw(self, ax):
+        """Draw this line on ``ax``, honouring every field."""
+        return ax.axvline(
+            self.x,
+            color=self.color,
+            alpha=self.alpha,
+            linestyle=self.linestyle,
+            linewidth=self.linewidth,
+        )
+
 
 @dataclass
 class Line:
@@ -276,12 +286,6 @@ class GenomeTrack:
     def label(self):
         warnings.warn("deprecated, use .name")
         return self.name
-
-    def _plot_extras(self, ax):
-        for vline in self.vlines:
-            ax.axvline(
-                vline.x, color=vline.color, alpha=vline.alpha, linestyle=vline.linestyle
-            )
 
     def replace(self, **kwargs):
         return replace(self, **kwargs)
@@ -351,7 +355,6 @@ class GenomeTrack:
             plot_region = self.region
 
         self._plot(ax_main)
-        self._plot_extras(ax_main)
 
         xticks = numpy.linspace(plot_region.start, plot_region.stop, 9)
         if plot_region.chrom == 'NA':
@@ -368,11 +371,8 @@ class GenomeTrack:
         if self.ylim is not None:
             ax_main.set_ylim(self.ylim)
 
-        # plot vertical line elements
         for vline in self.vlines:
-            ax_main.axvline(
-                vline.x, color=vline.color, alpha=vline.alpha, linestyle=vline.linestyle
-            )
+            vline.draw(ax_main)
 
         # plot Line elements
         for line in self.lines:
@@ -500,13 +500,7 @@ class Tracks(List):
             row += track.height
 
             for vline in vlines:
-                ax_main.axvline(
-                    vline.x,
-                    color=vline.color,
-                    alpha=vline.alpha,
-                    linestyle=vline.linestyle,
-                    linewidth=vline.linewidth,
-                )
+                vline.draw(ax_main)
 
             if all_regions_same:
                 # if plot_region_coords = [-1], then we want to plot when i == len(self)-1, hence 2nd statement
@@ -544,8 +538,10 @@ class OverlaidTracks(GenomeTrack):
                 for track_to_overlay in tracks_to_overlay
             ]
         ), "All tracks must have the same region"
-        self.vlines = list(itertools.chain(*[tr.vlines for tr in tracks_to_overlay if hasattr(tr, 'vlines')]))
-        self.lines = list(itertools.chain(*[tr.lines for tr in tracks_to_overlay if hasattr(tr, 'lines')]))
+        # Each overlaid track draws its own vlines and lines; these hold only
+        # extras attached to the overlay itself.
+        self.vlines = []
+        self.lines = []
         self.legend = legend
 
     def _plot(self, ax):
