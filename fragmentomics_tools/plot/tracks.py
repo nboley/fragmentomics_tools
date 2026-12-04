@@ -182,16 +182,17 @@ def smooth1d(arr, window_len, filter_shape="uniform", num_std=3, mode="mirror"):
     ``window_len // 2`` positions at each end average the real values with
     reflected copies of the values just inside the edge. Slice those positions
     off if they must reflect only real data. An even ``window_len`` covers
-    ``[i - window_len // 2, i + window_len // 2)``, one more position to the
-    left than to the right.
+    ``[i - window_len // 2 + 1, i + window_len // 2]``, one more position to
+    the right than to the left.
 
     >>> smooth1d([1,2,3,4,5,6,7,8,9,10], 4)
     array([2. , 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9. , 9. ])
 
-    The first output averages positions -2..1, which mirror to 3, 2, 1, 2:
+    An impulse at position 5 reaches outputs 3..6, so output ``i`` averages
+    inputs ``i - 1 .. i + 2``:
 
-    >>> float(smooth1d([1, 2, 3, 4], 4)[0])
-    2.0
+    >>> smooth1d([0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 4)
+    array([0.  , 0.  , 0.  , 0.25, 0.25, 0.25, 0.25, 0.  , 0.  , 0.  ])
 
     >>> smooth1d([1, 2, 3], None)
     [1, 2, 3]
