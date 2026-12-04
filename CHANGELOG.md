@@ -392,6 +392,7 @@ files. [Verified: `git grep` of both repos]
 **B34. `dataframe.NUM_CORES` and `dataframe.DEFAULT_MIN_MAPQ` removed.**
 Define your own. `fragmentomics_tools.constants.DEFAULT_MIN_MAPQ` (value 0)
 is unchanged; the removed `dataframe` one was 10.
+[Verified: `changelog_snippets.py`]
 
 **B35. `FragmentArray` methods removed.**
 - `pct_meth_cpgs` and `filter_by_methyl`: both always raised
@@ -399,6 +400,9 @@ is unchanged; the removed `dataframe` one was 10.
 - `to_fragment_matrix()`: use the `fragment_matrix` property.
 - `split_into_2_nonoverlapping_fas(sample_size, seed)`: use
   `split_into_nonoverlapping_fas([sample_size, fa.n_fragments - sample_size], seed=seed)`.
+  The old default, when `sample_size` was omitted, was
+  `fa.n_fragments // 2`; pass it explicitly now.
+[Verified: `changelog_snippets.py`]
 
 **B36. `RegionFragmentArray.from_fname` removed, with
 `fragment_array.DEFAULT_MIN_SCALING_FACTOR` and `DEFAULT_MAX_SCALING_FACTOR`.**
@@ -415,13 +419,21 @@ module cache `region.CACHED_READERS`. They needed `fbio`. Migration: load
 the annotation with `RegionDataFrame.from_bed(path, ref=...)`, then use
 `intervals.overlaps(a, annotation)` for a mask or
 `intervals.overlap_indices(a, annotation)` for the pairs.
+[Verified: `changelog_snippets.py`]
 
 **B39. BED-line and intersection helpers removed from `region`.**
 - `regions_intersect(x_chrom, x_start, x_stop, y_chrom, y_start, y_stop)`:
   use `Region(...).intersects(other)`.
-- `Region.to_bed3_line`, `to_bed6_line`, `bed_strand`: use
-  `RegionDataFrame.from_regions(regions, ref=...).save_as_bed(path)`.
+- `Region.to_bed3_line`, `to_bed6_line`, `bed_strand` are gone.
+  `RegionDataFrame.from_regions(regions, ref=...).save_as_bed(path)` is NOT
+  equivalent: it writes 4 columns and strand `.` for every row. For the old
+  3- and 6-column line text, build it with pandas instead:
+  - BED3: `rdf[["contig", "start", "stop"]].to_csv(path, sep="\t", header=False, index=False)`
+  - BED6: `rdf.assign(name=".", score=1000, strand=rdf.strand.fillna(".")) [["contig", "start", "stop", "name", "score", "strand"]].to_csv(path, sep="\t", header=False, index=False)`
 - `region.GLOBAL_FASTA_FILE_CACHE`: unused; no replacement.
+- [Verified: `bed_line_migration.py` — old `to_bed3_line`/`to_bed6_line`
+  (strand `+`, `-`, `.`, `None`) and the pandas one-liners above give
+  identical line text]
 
 ### Removed: callers only in tests (`7fd847c`)
 
@@ -451,6 +463,7 @@ the rows from `sdf` and returns `None`. [Verified:
 raised. No replacement. For `frac < 1`, `sampled_to_frac(frac, random_state)`
 equals `fa.downsampled(n=round(frac * fa.n_frags), random_state=random_state)`.
 For sampling with replacement use `fa.sample_with_replacement(n)`.
+[Verified: `changelog_snippets.py`]
 
 **B43. `RegionFragmentArray.save` and `load` removed.** No replacement.
 Rebuild arrays with `RegionFragmentArray.from_fragments_h5`.
@@ -461,6 +474,7 @@ removed.**
 - `region.get_subregion_from_jitter_and_strand(size, jitter, strand)`: use
   `Region(region.chrom, s, s + size, strand, region.ref)` with
   `s = Region.get_resize_start(region.start, region.length, size, strand) + jitter`.
+[Verified: `changelog_snippets.py`]
 
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
