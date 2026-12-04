@@ -324,6 +324,24 @@ def test_x_origin_and_xticks():
     assert [t.get_text() for t in ax.get_xticklabels()] == ["-50", "0", "50"]
 
 
+def test_xticks_outside_region_are_dropped():
+    fig, axes = _render(
+        VectorTrack(np.ones(REGION_LEN)), x_origin=REGION_LEN // 2, xticks=[-1000, -50, 0, 50, 1000]
+    )
+    ax = axes[0]
+    np.testing.assert_array_equal(ax.get_xticks(), [50, 100, 150])
+    lo, hi = ax.get_xlim()
+    assert lo >= -0.1 * REGION_LEN and hi <= 1.1 * REGION_LEN
+
+
+def test_vline_at_x_origin_sits_on_tick_zero(fa):
+    fig, axes = _render(CoverageTrack(fa), x_origin=1123, vlines=[VLine(1123)])
+    ax = axes[0]
+    (line,) = _vlines_at(ax, 1123)
+    labels = [t.get_text() for t in ax.get_xticklabels()]
+    assert ax.get_xticks()[labels.index("0")] == line.get_xdata()[0]
+
+
 def test_x_origin_without_xticks_puts_a_tick_at_origin(fa):
     fig, axes = _render(CoverageTrack(fa), x_origin=1100)
     ax = axes[0]

@@ -699,7 +699,8 @@ coordinates). Fields: `x`, `color`, `alpha`, `linestyle`, `linewidth`.
     `L // 2` to label distance from the centre of a length-`L` window.
     Defaults to the centre of an `"NA"` pseudo-region and to 0 otherwise.
     Data, `VLine`s and `plot_region` stay in data coordinates.
-  - `xticks`: tick positions relative to `x_origin`. Without them the ticks
+  - `xticks`: tick positions relative to `x_origin`; ticks outside the
+    plotted region are dropped. Without them the ticks
     are 9 evenly spaced positions, or round values around an explicit
     `x_origin`. Tick labels are integers.
   - `xlabel`: x label on the tracks that show coordinates (default: the

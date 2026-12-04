@@ -220,7 +220,8 @@ def _set_position_ticks(ax, region, x_origin=None, xticks=None):
     ``x_origin`` is a data coordinate; each label reads ``position -
     x_origin``. It defaults to the region centre (``length // 2``) for the
     ``"NA"`` pseudo-region and to 0 otherwise. ``xticks`` are positions
-    relative to ``x_origin``. Without them the ticks are 9 evenly spaced
+    relative to ``x_origin``; those outside the region are dropped, so they
+    do not widen the view. Without them the ticks are 9 evenly spaced
     positions across the region, or, when ``x_origin`` is given, round values
     around it.
     """
@@ -233,6 +234,7 @@ def _set_position_ticks(ax, region, x_origin=None, xticks=None):
 
     if xticks is not None:
         positions = x_origin + numpy.asarray(xticks)
+        positions = positions[(positions >= region.start) & (positions <= region.stop)]
     elif explicit_origin:
         lo, hi = region.start - x_origin, region.stop - x_origin
         rel = MaxNLocator(nbins=8, integer=True).tick_values(lo, hi)
