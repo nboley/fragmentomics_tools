@@ -1494,15 +1494,31 @@ class TestNearestParameters:
         coords = {"contig": ["chr1"], "start": [500], "stop": [600]}
         b_coords = {"contig": ["chr1", "chr1"], "start": [100, 800],
                     "stop": [200, 900]}
+        # A RegionDataFrame always carries a strand column, so the
+        # no-column case needs plain frames.
         for a, b in [
             (_rdf(dict(coords, strand=["."])),
              _rdf(dict(b_coords, strand=[".", "."]))),
-            (_rdf(coords), _rdf(b_coords)),
+            (pd.DataFrame(coords), pd.DataFrame(b_coords)),
         ]:
             r_up = nearest(a, b, direction="upstream")
             r_down = nearest(a, b, direction="downstream")
             assert list(zip(r_up.b_pos, r_up.distance)) == [(0, 301)]
             assert list(zip(r_down.b_pos, r_down.distance)) == [(1, 201)]
+
+    def test_direction_minus_a_against_b_without_strand_column(self):
+        """Orientation comes from A alone: a '-' A against a B frame with no
+        strand column still has upstream at higher coordinates.
+        A 500-600 -; B0 100-200 (gap 300 -> 301); B1 800-900 (gap 200 -> 201).
+        """
+        a = _rdf({"contig": ["chr1"], "start": [500], "stop": [600],
+                  "strand": ["-"]})
+        b = pd.DataFrame({"contig": ["chr1", "chr1"], "start": [100, 800],
+                          "stop": [200, 900]})
+        r_up = nearest(a, b, direction="upstream")
+        r_down = nearest(a, b, direction="downstream")
+        assert list(zip(r_up.b_pos, r_up.distance)) == [(1, 201)]
+        assert list(zip(r_down.b_pos, r_down.distance)) == [(0, 301)]
 
     def test_tie_returns_lowest_b_position(self):
         """Equidistant B rows: k=1 returns one row, the lowest B position.
