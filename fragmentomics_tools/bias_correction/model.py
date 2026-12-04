@@ -296,7 +296,7 @@ class BackgroundModelModule(L.LightningModule):
 
     def predict_from_rdf(self, rdf):
         rdf = rdf.resize_regions(self.calc_input_region_size(rdf.region_lengths))
-        seq = rdf.get_one_hot_encoded_sequence(FASTA_PATH, verbose=True)
+        seq = rdf.get_sequence(FASTA_PATH, one_hot=True, verbose=True)
 
         self.eval()
         tqdm.tqdm.pandas(desc="predict bias")

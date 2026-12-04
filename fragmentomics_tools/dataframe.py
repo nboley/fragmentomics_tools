@@ -1136,22 +1136,28 @@ class RegionDataFrame(DataFrameBase):
             index_label=None,
         )
 
-    def _get_seq(
+    def get_sequence(
         self,
         fasta_path,
-        seq_type,
-        reverse_complement_sequence_if_minus_strand,
+        one_hot=False,
+        reverse_complement_sequence_if_minus_strand=False,
         left_pad=0,
         right_pad=0,
         verbose=False,
     ):
-        """Fetch one sequence per region.
+        """One sequence per region, optionally with flanking context.
 
-        ``fasta_path`` is REQUIRED. It used to default to
-        ``self.get_fasta_path()``, which for ``ref='hg38'`` returns a
-        hardcoded ``/scratch`` path to a DIFFERENT assembly patch
-        (GRCh38.p12) -- so the default either failed on a machine without
-        ``/scratch`` or silently answered from another reference.
+        :param fasta_path: the reference FASTA; required, there is no default
+        :param one_hot: return a 4 x length int8 one-hot array per region
+            (Series name ``one_hot_encoded_sequence``) instead of bytes
+            (Series name ``sequence``)
+        :param reverse_complement_sequence_if_minus_strand: reverse-complement
+            minus-strand regions; supported only with ``one_hot=True``
+        :param left_pad: extra bases before each region's ``start``
+        :param right_pad: extra bases after each region's ``stop``
+
+        Padding is applied at the fetch, so regions are NOT resized and
+        positions stay expressible relative to the original ``start``.
         """
         if fasta_path is None:
             raise ValueError(
@@ -1160,34 +1166,19 @@ class RegionDataFrame(DataFrameBase):
                 "GRCh38.p12, a different assembly patch from the hg38 FASTA "
                 "callers normally use."
             )
-
-        assert seq_type in ["one_hot_encoded", "bytearray"]
-        if seq_type == "one_hot_encoded":
-            name = "one_hot_encoded_sequence"
-        elif seq_type == "bytearray":
-            name = "sequence"
-            # Region.get_sequence returns raw bytes and has no strand
-            # handling, and this package has no reverse-complement helper to
-            # give it one. Forwarding this flag is what made
-            # get_sequence/attach_sequence raise TypeError from the callee --
-            # they had never worked. Refuse explicitly rather than ignore.
-            if reverse_complement_sequence_if_minus_strand:
-                raise NotImplementedError(
-                    "reverse_complement_sequence_if_minus_strand is not "
-                    "supported for raw sequence; it is implemented only for "
-                    "the one-hot path, which can flip the encoded array. Use "
-                    "get_one_hot_encoded_sequence, or reverse-complement the "
-                    "bytes yourself."
-                )
-        else:
-            assert False, "UNREACHABLE"
+        if reverse_complement_sequence_if_minus_strand and not one_hot:
+            raise NotImplementedError(
+                "reverse_complement_sequence_if_minus_strand is supported "
+                "only with one_hot=True, which can flip the encoded array. "
+                "Reverse-complement the bytes yourself."
+            )
 
         seqs = []
         with pysam.FastaFile(fasta_path) as fasta:
             for region in tqdm(
                 self.iter_regions(), total=len(self), disable=(not verbose), desc="get sequences"
             ):
-                if seq_type == "one_hot_encoded":
+                if one_hot:
                     seqs.append(
                         region.get_one_hot_encoded_sequence(
                             fasta,
@@ -1198,103 +1189,48 @@ class RegionDataFrame(DataFrameBase):
                     )
                 else:
                     seqs.append(region.get_sequence(fasta, left_pad, right_pad))
+        name = "one_hot_encoded_sequence" if one_hot else "sequence"
         return pd.Series(seqs, index=self.index, name=name)
 
-    def get_sequence(
-        self,
-        fasta_path,
-        reverse_complement_sequence_if_minus_strand=False,
-        left_pad=0,
-        right_pad=0,
-        verbose=False,
-    ):
-        """One bytes sequence per region, optionally with flanking context.
-
-        :param left_pad: extra bases before each region's ``start``
-        :param right_pad: extra bases after each region's ``stop``
-
-        Padding is applied at the fetch, so regions are NOT resized and
-        positions stay expressible relative to the original ``start``. The
-        alternative -- ``expand_regions`` then fetch -- moves the bounds that
-        a caller doing its own coordinate arithmetic then has to undo, and
-        ``SampleAndRegionDataFrame.expand_regions`` additionally refuses once
-        fragment arrays are attached.
-        """
-        return self._get_seq(
-            fasta_path,
-            "bytearray",
-            reverse_complement_sequence_if_minus_strand=reverse_complement_sequence_if_minus_strand,
-            left_pad=left_pad,
-            right_pad=right_pad,
-            verbose=verbose,
-        )
-
-    def attach_sequence(self, *args, rebuild=False, **kwargs):
-        if "sequence" in self.columns and not rebuild:
+    def attach_sequence(self, *args, one_hot=False, rebuild=False, **kwargs):
+        name = "one_hot_encoded_sequence" if one_hot else "sequence"
+        if name in self.columns and not rebuild:
             return self
-        return self.join(self.get_sequence(*args, **kwargs))
-
-    def get_one_hot_encoded_sequence(
-        self,
-        fasta_path,
-        reverse_complement_sequence_if_minus_strand=False,
-        left_pad=0,
-        right_pad=0,
-        verbose=False,
-    ):
-        return self._get_seq(
-            fasta_path,
-            "one_hot_encoded",
-            reverse_complement_sequence_if_minus_strand=reverse_complement_sequence_if_minus_strand,
-            left_pad=left_pad,
-            right_pad=right_pad,
-            verbose=verbose,
-        )
-
-    def attach_one_hot_encoded_sequence(self, *args, rebuild=False, **kwargs):
-        if "one_hot_encoded_sequence" in self.columns and not rebuild:
-            return self
-        return self.join(self.get_one_hot_encoded_sequence(*args, **kwargs))
+        return self.join(self.get_sequence(*args, one_hot=one_hot, **kwargs))
 
     def get_pfm(
         self,
+        fasta_path,
         reverse_complement_sequence_if_minus_strand=True,
         verbose=True,
     ):
-        """Get the pfm by stacking up the sequence over all regions.
+        """Stack the one-hot sequences of all regions into a `motif.Pfm`.
 
-        :param reverse_complement_sequence_if_minus_strand: If the region is on the minus strand,
-            and this is true, sequences will be reverse complemented
-        :param verbose: ignored
-        :param return_series: if True the result is returned as a
-        :return:
+        All regions must have the same length. Minus-strand regions are
+        reverse-complemented by default. Use ``.pwm`` on the result for the
+        position weight matrix.
         """
-
         region_lengths = self.region_lengths.unique().tolist()
         if len(region_lengths) > 1:
-            raise ValueError(
-                "window_size must be set if all regions don't have the same length"
-            )
+            raise ValueError("all regions must have the same length")
 
         if not set(self.strand) == {"-", "+"}:
             warnings.warn(
                 "RegionDataFrame does not seem to have strand information. Finding PFM may be problematic"
             )
-        # (window_size, 4)
-        sequences = numpy.array(
-            self.get_one_hot_encoded_sequence(
+        # (n_regions, 4, length) -> (n_regions, length, 4)
+        sequences = np.stack(
+            self.get_sequence(
+                fasta_path,
+                one_hot=True,
                 reverse_complement_sequence_if_minus_strand=reverse_complement_sequence_if_minus_strand,
                 verbose=verbose,
-            )
+            ).tolist(),
+            axis=0,
         )
-        sequences = np.stack(sequences, axis=0)
         sequences = numpy.swapaxes(sequences, 1, 2)
         from fragmentomics_tools.motif import Pfm
-        pfm = Pfm(freqs=sequences)
-        return pfm
-
-    def get_pwm(self, *args, **kwargs):
-        return self.get_pfm(*args, **kwargs).pwm
+        return Pfm(freqs=sequences)
 
     def split(self, num_sections):
         num_each_section, extras = divmod(self.nrow, num_sections)

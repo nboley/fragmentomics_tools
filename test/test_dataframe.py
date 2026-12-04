@@ -26,6 +26,9 @@ overlap every later frame, once each, with the first frame's columns only
 """
 import tempfile
 
+import numpy as np
+import pysam
+
 import pandas as pd
 import pytest
 from pathlib import Path
@@ -306,3 +309,112 @@ class TestBedDf:
         fields = lines[0].split("\t")
         assert len(fields) == 4
         assert fields[0] == "chr1"
+
+
+class TestSequence:
+    """``get_sequence`` / ``attach_sequence`` / ``get_pfm`` on a 10-base FASTA.
+
+    chr1 = ACGTACGTAA. Regions (all length 3):
+      0-3  +  ACG
+      4-7  -  ACG, reverse complement CGT
+      7-10 +  TAA
+    """
+
+    @pytest.fixture
+    def fasta(self, tmp_path):
+        path = tmp_path / "toy.fa"
+        path.write_text(">chr1\nACGTACGTAA\n")
+        pysam.faidx(str(path))
+        return str(path)
+
+    @pytest.fixture
+    def rdf(self):
+        return RegionDataFrame(
+            pd.DataFrame({
+                "contig": ["chr1", "chr1", "chr1"],
+                "start": [0, 4, 7],
+                "stop": [3, 7, 10],
+                "strand": ["+", "-", "+"],
+            }),
+            ref="hg38",
+        )
+
+    def test_get_sequence_bytes(self, rdf, fasta):
+        seqs = rdf.get_sequence(fasta, verbose=False)
+        assert seqs.name == "sequence"
+        assert seqs.tolist() == [b"ACG", b"ACG", b"TAA"]
+
+    def test_get_sequence_padded(self, rdf, fasta):
+        seqs = rdf.iloc[1:2].get_sequence(fasta, left_pad=1, right_pad=2)
+        assert seqs.tolist() == [b"TACGTA"]
+
+    def test_get_sequence_one_hot(self, rdf, fasta):
+        seqs = rdf.get_sequence(fasta, one_hot=True)
+        assert seqs.name == "one_hot_encoded_sequence"
+        # rows A, C, G, T; columns are positions
+        expected_acg = np.array([[1, 0, 0], [0, 1, 0], [0, 0, 1], [0, 0, 0]])
+        np.testing.assert_array_equal(seqs.iloc[0], expected_acg)
+        np.testing.assert_array_equal(seqs.iloc[1], expected_acg)
+
+    def test_get_sequence_one_hot_reverse_complement(self, rdf, fasta):
+        seqs = rdf.get_sequence(
+            fasta, one_hot=True, reverse_complement_sequence_if_minus_strand=True
+        )
+        # minus-strand ACG -> CGT; plus-strand rows are unchanged
+        expected_cgt = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]])
+        np.testing.assert_array_equal(seqs.iloc[1], expected_cgt)
+        expected_taa = np.array([[0, 1, 1], [0, 0, 0], [0, 0, 0], [1, 0, 0]])
+        np.testing.assert_array_equal(seqs.iloc[2], expected_taa)
+
+    def test_reverse_complement_bytes_refused(self, rdf, fasta):
+        with pytest.raises(NotImplementedError):
+            rdf.get_sequence(fasta, reverse_complement_sequence_if_minus_strand=True)
+
+    def test_fasta_path_required(self, rdf):
+        with pytest.raises(ValueError, match="fasta_path is required"):
+            rdf.get_sequence(None)
+
+    def test_attach_sequence_column_names(self, rdf, fasta):
+        out = rdf.attach_sequence(fasta).attach_sequence(fasta, one_hot=True)
+        assert out["sequence"].tolist() == [b"ACG", b"ACG", b"TAA"]
+        assert out["one_hot_encoded_sequence"].iloc[2].shape == (4, 3)
+
+    def test_attach_sequence_skips_existing_column_unless_rebuild(self, rdf, fasta):
+        rdf = rdf.assign(sequence=["x", "y", "z"])
+        assert rdf.attach_sequence(fasta)["sequence"].tolist() == ["x", "y", "z"]
+        rebuilt = rdf.drop(columns="sequence").attach_sequence(fasta, rebuild=True)
+        assert rebuilt["sequence"].tolist() == [b"ACG", b"ACG", b"TAA"]
+
+    def test_get_pfm_reverse_complements_minus_strand(self, rdf, fasta):
+        pfm = rdf.get_pfm(fasta, verbose=False)
+        # Columns A, C, G, T. Sequences ACG, CGT, TAA by position:
+        #   pos 0: A, C, T    pos 1: C, G, A    pos 2: G, T, A
+        expected_counts = np.array([
+            [1, 1, 0, 1],
+            [1, 1, 1, 0],
+            [1, 0, 1, 1],
+        ])
+        np.testing.assert_array_equal(pfm.freqs.sum(axis=0), expected_counts)
+        np.testing.assert_allclose(pfm.pwm, expected_counts / 3)
+
+    def test_get_pfm_without_reverse_complement(self, rdf, fasta):
+        pfm = rdf.get_pfm(
+            fasta, reverse_complement_sequence_if_minus_strand=False, verbose=False
+        )
+        # Sequences ACG, ACG, TAA by position:
+        #   pos 0: A, A, T    pos 1: C, C, A    pos 2: G, G, A
+        expected_counts = np.array([
+            [2, 0, 0, 1],
+            [1, 2, 0, 0],
+            [1, 0, 2, 0],
+        ])
+        np.testing.assert_array_equal(pfm.freqs.sum(axis=0), expected_counts)
+
+    def test_get_pfm_unequal_lengths_raise(self, rdf, fasta):
+        rdf = RegionDataFrame(
+            pd.DataFrame({"contig": ["chr1", "chr1"], "start": [0, 4],
+                          "stop": [3, 8], "strand": ["+", "-"]}),
+            ref="hg38",
+        )
+        with pytest.raises(ValueError, match="same length"):
+            rdf.get_pfm(fasta)

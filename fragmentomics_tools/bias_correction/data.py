@@ -64,7 +64,7 @@ class FragmentEndpointsDataset(torch.utils.data.Dataset):
         output_region_size = sizes[0]
         one_hot_encoded_sequences = rdf.resize_regions(
             input_region_size
-        ).get_one_hot_encoded_sequence(FASTA_PATH)
+        ).get_sequence(FASTA_PATH, one_hot=True)
         return one_hot_encoded_sequences
 
     def __init__(self, rdf, sdf, model, num_workers=24):
