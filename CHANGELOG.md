@@ -283,6 +283,16 @@ columns, not 6.**
 
 ### Fixes that change results
 
+**B71. `FragmentArray ==` and `RegionFragmentArray ==` ignore fragment
+order.** [Verified]
+- Two arrays holding the same fragments in a different order now compare
+  equal. On `main` the comparison was order-sensitive: it meant to sort both
+  operands first but discarded the sorted copies.
+- Neither operand is modified.
+- `sort_in_place` is renamed `sorted_copy`. It always returned a sorted copy
+  and never sorted in place. Ties now also break on fragment strand.
+- Migration: replace `fa.sort_in_place()` with `fa.sorted_copy()`.
+
 **B24. `Region.intersect` keeps `ref`.** It built its `Region` without
 `ref`, so it defaulted to hg38. On an hg19 frame, any SRDF fragment-array
 subset (resize, truncate, bin) past an hg38 contig end raised.

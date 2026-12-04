@@ -157,15 +157,15 @@ def test_sum(frag_arr):
         length=frag_arr.length,
         max_frag_len=frag_arr.max_frag_len,
     )
-    summed = sum([frag_arr, frag_arr]).sort_in_place()
-    merged = merge_fragment_arrays([frag_arr, frag_arr]).sort_in_place()
+    summed = sum([frag_arr, frag_arr]).sorted_copy()
+    merged = merge_fragment_arrays([frag_arr, frag_arr]).sorted_copy()
     summed_downcast = sum(
         [frag_arr, additive_identity_downcast, frag_arr]
-    ).sort_in_place()
+    ).sorted_copy()
     merged_downcast = merge_fragment_arrays(
         [frag_arr, additive_identity_downcast, frag_arr]
-    ).sort_in_place()
-    added = (frag_arr + frag_arr).sort_in_place()
+    ).sorted_copy()
+    added = (frag_arr + frag_arr).sorted_copy()
     assert summed == added
     assert merged == summed
     assert type(added) == type(summed)

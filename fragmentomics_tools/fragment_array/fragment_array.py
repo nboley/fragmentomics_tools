@@ -146,6 +146,22 @@ def _fragment_strands_are_equal(fs1, fs2):
     return numpy.all(fs1 == fs2)
 
 
+def _sorted_fragments_are_equal(fa1, fa2):
+    """Compare the per-fragment fields of two arrays already in the same order."""
+    return (
+        numpy.all(fa1.starts_0 == fa2.starts_0)
+        and numpy.all(fa1.stops_0 == fa2.stops_0)
+        and numpy.allclose(fa1.weights, fa2.weights)
+        and _fragment_strands_are_equal(
+            fa1.fragment_strands, fa2.fragment_strands
+        )
+        and numpy.all(fa1.num_cpgs == fa2.num_cpgs)
+        and numpy.all(fa1.num_converted_cpgs == fa2.num_converted_cpgs)
+        and numpy.all(fa1.num_cytosines == fa2.num_cytosines)
+        and numpy.all(fa1.num_converted_cytosines == fa2.num_converted_cytosines)
+    )
+
+
 logger = logging.getLogger(__name__)
 
 already_warned_diff_region_add = False
@@ -485,30 +501,22 @@ class FragmentArray:
             validate_data=False,
         )
 
-    def sort_in_place(self):
-        starts_ends = numpy.array(
-            list(
-                zip(
-                    self.starts_0,
-                    self.stops_0,
-                    self.weights,
-                    self.num_cpgs,
-                    self.num_converted_cpgs,
-                    self.num_cytosines,
-                    self.num_converted_cytosines,
-                )
-            ),
-            dtype=[
-                ("s", numpy.int32),
-                ("e", numpy.int32),
-                ("w", numpy.float32),
-                ("m1", numpy.uint32),
-                ("m2", numpy.uint32),
-                ("m3", numpy.uint32),
-                ("m4", numpy.uint32),
-            ],
-        )
-        srt_idx = numpy.argsort(starts_ends, order=("s", "e", "w", "m1", "m2", "m3", "m4"))
+    def sorted_copy(self):
+        """Return a copy with fragments sorted by start, stop, weight, the
+        methylation counts and fragment strand. ``self`` is not modified."""
+        keys = [
+            self.starts_0,
+            self.stops_0,
+            self.weights,
+            self.num_cpgs,
+            self.num_converted_cpgs,
+            self.num_cytosines,
+            self.num_converted_cytosines,
+        ]
+        if self.fragment_strands is not None and len(self.fragment_strands) > 0:
+            keys.append(self.fragment_strands)
+        # lexsort treats its last key as the primary one.
+        srt_idx = numpy.lexsort(keys[::-1])
         return self.mask(srt_idx)
 
     def __eq__(self, other: "FragmentArray"):
@@ -533,21 +541,7 @@ class FragmentArray:
             or self.n_frags != other.n_frags
         ):
             return False
-        self.sort_in_place()
-        other.sort_in_place()
-
-        return (
-            numpy.all(self.starts_0 == other.starts_0)
-            and numpy.all(self.stops_0 == other.stops_0)
-            and numpy.allclose(self.weights, other.weights)
-            and _fragment_strands_are_equal(
-                self.fragment_strands, other.fragment_strands
-            )
-            and numpy.all(self.num_cpgs == other.num_cpgs)
-            and numpy.all(self.num_converted_cpgs == other.num_converted_cpgs)
-            and numpy.all(self.num_cytosines == other.num_cytosines)
-            and numpy.all(self.num_converted_cytosines == other.num_converted_cytosines)
-        )
+        return _sorted_fragments_are_equal(self.sorted_copy(), other.sorted_copy())
 
     @staticmethod
     def valid_idxs(
@@ -1627,20 +1621,7 @@ class RegionFragmentArray(FragmentArray):
             or self.n_frags != other.n_frags
         ):
             return False
-        self.sort_in_place()
-        other.sort_in_place()
-        return (
-            numpy.all(self.starts_0 == other.starts_0)
-            and numpy.all(self.stops_0 == other.stops_0)
-            and numpy.allclose(self.weights, other.weights)
-            and _fragment_strands_are_equal(
-                self.fragment_strands, other.fragment_strands
-            )
-            and numpy.all(self.num_cpgs == other.num_cpgs)
-            and numpy.all(self.num_converted_cpgs == other.num_converted_cpgs)
-            and numpy.all(self.num_cytosines == other.num_cytosines)
-            and numpy.all(self.num_converted_cytosines == other.num_converted_cytosines)
-        )
+        return _sorted_fragments_are_equal(self.sorted_copy(), other.sorted_copy())
 
     @classmethod
     def from_fragments_h5(
