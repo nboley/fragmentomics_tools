@@ -1090,6 +1090,11 @@ class CoverageTrack(GenomeTrack):
     ``n_boot_coverage`` multinomial resamples of the coverage are drawn
     behind it when it is greater than 0; ``seed`` seeds them, so two plots
     with the same seed are identical.
+
+    The legend label is ``name``. ``legend_suffix=True`` appends the coverage
+    type and the smoothing window, e.g. ``"name | midpoint coverage | (200 sm
+    win)"``. An unnamed track, or one that plots several coverage types,
+    always labels each line with its coverage type.
     """
 
     smooth_window: int = 10
@@ -1113,6 +1118,7 @@ class CoverageTrack(GenomeTrack):
     linestyle: str = "solid"
     legend: bool = True
     center: bool = False
+    legend_suffix: bool = False
 
     def _materialize_data(self):
         return self.input
@@ -1196,18 +1202,19 @@ class CoverageTrack(GenomeTrack):
             )
             n = cov.sum()
 
-            if self.name != None and len(coverage_types) == 1:
-                label = self.name
-            else:
-                label = ""
+            label_parts = []
+            if self.name is not None and len(coverage_types) == 1:
+                label_parts.append(self.name)
+            if self.legend_suffix or not label_parts:
+                label_parts.append(f"{coverage_type} coverage")
+            if (
+                self.legend_suffix
+                and self.smooth_window is not None
+                and self.smooth_window > 1
+            ):
+                label_parts.append(f"({self.smooth_window} sm win)")
+            label = " | ".join(label_parts)
 
-            label += f" | {coverage_type} coverage"
-            if self.smooth_window is not None and self.smooth_window > 1:
-                label += f" | ({self.smooth_window} sm win)"
-
-            # label = f"{self.name + ' ' if self.name is not None else ''}{coverage_type}"
-            # if self.smooth_window is not None:
-            #    label += f"\nsm_win {self.smooth_window}"
             cov = self._smooth(cov)
             ax.plot(
                 numpy.arange(self.region.start, self.region.stop),

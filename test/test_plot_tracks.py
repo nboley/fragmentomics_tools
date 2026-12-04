@@ -147,3 +147,28 @@ def test_tracks_plot_vline_drawn_once_per_axis():
     fig, axes = _render(VectorTrack(np.ones(REGION_LEN)), vlines=[vl])
     (line,) = _vlines_at(axes[0], 50)
     assert line.get_linewidth() == 2
+
+
+# --- legend ------------------------------------------------------------------
+
+
+def test_legend_label_is_name_by_default(fa):
+    fig, axes = _render(CoverageTrack(fa, name="coding", smooth_window=20))
+    assert [t.get_text() for t in axes[0].get_legend().get_texts()] == ["coding"]
+
+
+def test_legend_suffix_optional(fa):
+    fig, axes = _render(
+        CoverageTrack(fa, name="coding", smooth_window=20, legend_suffix=True)
+    )
+    assert [t.get_text() for t in axes[0].get_legend().get_texts()] == [
+        "coding | midpoint coverage | (20 sm win)"
+    ]
+
+
+def test_unnamed_track_legend_names_coverage_type(fa):
+    fig, axes = _render(CoverageTrack(fa, coverage_type=("midpoint", "fragment")))
+    assert [t.get_text() for t in axes[0].get_legend().get_texts()] == [
+        "midpoint coverage",
+        "fragment coverage",
+    ]
