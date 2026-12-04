@@ -20,14 +20,13 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   and `tests/` is `background_model`. **The default `make test` collects
   both** (`PYTEST_ARGS` is `test/ tests/ fragmentomics_tools/`), plus the
   `fragmentomics_tools/` doctests.
-  Baselines measured by the EM on `version_2` at `734b267` (2026-12-04), by
-  running them:
+  Baselines, each measured by running it at the stated commit:
 
-  | target | result |
-  |---|---|
-  | `make test` | **2 failed / 1713 passed**, total **1715** (833 s) |
-  | `make test-realdata` | **62 passed** (228 s) |
-  | `make test-equivalence` | not re-measured since **42 passed** at `b7ed13b` (2026-11-12) |
+  | target | commit, date | result |
+  |---|---|---|
+  | `make test` | `1a2f353` (`version_2-api`), 2026-12-04 | **2 failed / 1764 passed**, total **1766** (642 s) |
+  | `make test-realdata` | `734b267` (`version_2`), 2026-12-04 | **62 passed** (228 s) |
+  | `make test-equivalence` | `b7ed13b`, 2026-11-12 | **42 passed** |
 
   `make test` exits nonzero at baseline because of the two missing-data
   failures below; that is expected, not a regression. No test is marked
