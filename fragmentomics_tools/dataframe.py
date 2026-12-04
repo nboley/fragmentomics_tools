@@ -409,6 +409,20 @@ class DataFrameBase(pandas.DataFrame):
 
 
 class RegionDataFrame(DataFrameBase):
+    """A DataFrame of genomic regions on one reference, ``ref``.
+
+    Operations between objects with different refs are not allowed, and only
+    ``lift_over`` changes the ref (owner rule, 2026-12-04). A plain DataFrame
+    carries no ref and so never conflicts. Known limits, deferred: the
+    cross-ref check lives in ``__finalize__`` for ``method="concat"``, so it
+    runs only where pandas builds a result through concat. On pandas 2.3,
+    ``merge``, ``join`` and ``pd.merge`` do, and raise -- but with a message
+    about concat, not merge. ``combine_first`` does not: on two frames with
+    different refs it silently takes the LEFT frame's ref. And a
+    ``pd.concat`` whose FIRST object is a plain DataFrame builds a plain
+    DataFrame, never reaches the check, and does not raise.
+    """
+
     _metadata = ["ref"]
     _required_metadata = ["ref"]
     _critical_bed_columns = ["contig", "start", "stop"]
