@@ -426,6 +426,59 @@ class TestBedDf:
             "chr2\t500\t600\t.\t0\t.\n"
         )
 
+    def test_rdf_bed_df_nan_name_is_dot(self):
+        rdf = _make_stranded_rdf()
+        rdf["name"] = ["a", float("nan"), "c"]
+        bed = rdf.bed_df
+        assert list(bed["name"]) == ["a", ".", "c"]
+
+    def test_rdf_bed_df_nan_score_is_zero_others_stay_integers(self):
+        rdf = _make_stranded_rdf()
+        rdf["score"] = [10, float("nan"), 30]
+        bed = rdf.bed_df
+        assert list(bed["score"]) == [10, 0, 30]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
+            rdf.save_as_bed(f.name)
+            text = Path(f.name).read_text()
+        assert text == (
+            "chr1\t100\t200\t.\t10\t-\n"
+            "chr1\t300\t400\t.\t0\t+\n"
+            "chr2\t500\t600\t.\t30\t.\n"
+        )
+
+    def test_rdf_bed_df_fractional_score_written_unchanged(self):
+        rdf = _make_stranded_rdf()
+        rdf["score"] = [1.5, 2.0, 3.0]
+        bed = rdf.bed_df
+        assert list(bed["score"]) == [1.5, 2.0, 3.0]
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".bed", delete=False) as f:
+            rdf.save_as_bed(f.name)
+            text = Path(f.name).read_text()
+        assert text == (
+            "chr1\t100\t200\t.\t1.5\t-\n"
+            "chr1\t300\t400\t.\t2.0\t+\n"
+            "chr2\t500\t600\t.\t3.0\t.\n"
+        )
+
+    def test_bedtobigbed_accepts_nan_name_and_score(self, tmp_path):
+        bedtobigbed = shutil.which("bedToBigBed") or str(
+            Path(sys.executable).parent / "bedToBigBed")
+        if not Path(bedtobigbed).exists():
+            pytest.skip("bedToBigBed binary not available")
+        rdf = _make_stranded_rdf()
+        rdf["name"] = ["a", float("nan"), "c"]
+        rdf["score"] = [10, float("nan"), 30]
+        bed_path = tmp_path / "a.bed"
+        rdf.save_as_bed(str(bed_path))
+        sizes_path = tmp_path / "chrom.sizes"
+        sizes_path.write_text("chr1\t1000\nchr2\t1000\n")
+        bb_path = tmp_path / "a.bb"
+        subprocess.run(
+            [bedtobigbed, "-type=bed6", str(bed_path), str(sizes_path), str(bb_path)],
+            check=True, capture_output=True, text=True,
+        )
+        assert bb_path.exists() and bb_path.stat().st_size > 0
+
     def test_rdf_bed_df_repeated_index(self):
         df = pd.DataFrame({
             "contig": ["chr1", "chr1", "chr2"],

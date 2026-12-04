@@ -942,14 +942,27 @@ class RegionDataFrame(DataFrameBase):
     def bed_df(self):
         # BED6: contig, start, stop, name, score, strand. Strand is column 6,
         # so every BED reader sees it; in a 4-column file it reads as `name`.
-        # Absent name/score columns are filled with BED's "." and 0. A
-        # missing strand (from_regions stores None for a strandless Region)
-        # is written as ".", not as an empty field.
+        # Absent name/score columns are filled with BED's "." and 0, and a
+        # NaN/None/pd.NA in a present name or score column is filled the
+        # same way, matching a missing strand. A present score is written
+        # unchanged; a score column that is only float because of a NaN is
+        # written without a trailing ".0" if every present value is
+        # integral, since UCSC tools reject a fractional score.
         bed = self.copy(deep=True)[self._critical_bed_columns]
         # Assign positionally: an index with repeated labels (e.g. from
         # bin_regions_into_windows) must not realign the columns.
-        bed["name"] = self["name"].to_numpy() if "name" in self.columns else "."
-        bed["score"] = self["score"].to_numpy() if "score" in self.columns else 0
+        if "name" in self.columns:
+            name = self["name"]
+            bed["name"] = name.where(name.notna(), ".").to_numpy()
+        else:
+            bed["name"] = "."
+        if "score" in self.columns:
+            score = self["score"].where(self["score"].notna(), 0)
+            if pd.api.types.is_float_dtype(score) and (score == score.round()).all():
+                score = score.astype("Int64")
+            bed["score"] = score.to_numpy()
+        else:
+            bed["score"] = 0
         strand = (
             self["strand"]
             if "strand" in self.columns

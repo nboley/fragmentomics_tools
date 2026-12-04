@@ -224,6 +224,13 @@ order.**
   `score` come from the frame's own columns when present, else `.` and `0`.
   `strand` is each row's strand; a missing strand is `.`. `save_as_bed`
   writes no header. (`14aecb9`) [Verified]
+- A NaN/None/`pd.NA` in a present `name` column is written as `.`; in a
+  present `score` column it is written as `0`, the same as a missing
+  strand. A present score is written unchanged. A `score` column that is
+  only float because of a NaN writes without a trailing `.0` when every
+  present value is integral; a genuinely fractional score stays as
+  written, and `bedToBigBed` needs an integer score, not a fractional
+  one. [Verified: `test/test_dataframe.py::TestBedDf`]
 - A `SampleAndRegionDataFrame` does not write `sample_id`, `frag_h5` or any
   other non-BED column. (`12a76db`, `14aecb9`) [Verified]
 - The file is BED6, so `RegionDataFrame.from_bed` and `bedtools` read the
