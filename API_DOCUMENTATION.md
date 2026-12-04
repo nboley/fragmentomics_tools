@@ -60,7 +60,6 @@
 - `get_resize_starts(start, current_size, new_size, strand)`
 - `get_sequence(self, reference_fasta)`
   - get the sequence of a region from a fasta file
-- `get_subregion_from_jitter_and_strand(self, output_size: int, jitter: int, strand)`
 - `intersect(self, other: Region)`
   - Return the overlapping Region, or None if they do not overlap.
   - Raises `ValueError` if the refs differ; the result keeps the operands' `ref`.
@@ -73,8 +72,6 @@
 - `left_resize(self, new_length)`
 - `left_shift(self, offset: int)`
 - `length(self)`
-- `liftover(self)`
-  - Alias for convert_region.
 - `midpoint(self)`
   - The genomic base at oriented 5'->3' index `length // 2`. Strand-aware: on the minus strand it is `stop - 1 - length // 2`, one base lower than `start + length // 2` for even lengths.
 - `name(self)`
@@ -215,8 +212,6 @@
   - Get the pfm by stacking up the sequence over all regions.
 - `get_sequence(self, fasta_path, one_hot, reverse_complement_sequence_if_minus_strand, left_pad, right_pad, verbose)`
   - One bytes sequence per region, optionally with flanking context.
-- `iter_region_row(self)`
-  - iterates over dataframe rows with the region, each item yielded will be: (region, row). The Region carries the frame's `ref`; it does not carry strand.
 - `iter_regions(self)`
 - `lift_over(self, new_ref, transfer_columns, remove_non_liftoverable_regions)`
   - Lifts over RegionDataFrame to a new reference. The only operation that changes `ref`.
@@ -229,11 +224,8 @@
 - `save_as_bed(self, path)`
 - `sort(self, inplace)`
   - Sorts dataframe by contig, start, and stop
-- `split(self, num_sections)`
 - `split_on_column(self, column_name, value_groups)`
 - `split_on_contig(self, contig_groups)`
-- `to_tsv(self, path_or_buf, columns)`
-  - Using this function to write regions dataframes to disk facilitates writing and also
 - `truncate_regions(left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
   - Raises `ValueError` on a negative amount, or when a truncation would consume a whole region.
 - `unique_regions(self, by, best_by, ascending_best: bool)`
@@ -294,7 +286,6 @@
   - Close all live HDF5 handles and replace them with file paths.
 - `detach_h5(self)`
   - Replace live FragmentsH5 handles with their file paths.
-- `dropna(self)`
 
 #### Module functions
 
@@ -488,8 +479,6 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `n_fragments(self)`
 - `n_frags(self)`
 - `new_starts_stops_mask_for_resize(self, new_size: int)`
-- `oversampled(self, n)`
-  - Takes fragments, returns all of them, plus some oversampled
 - `plot(self)`
 - `plot_region(self)`
   - The Region instance to use for plotting
@@ -503,7 +492,6 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `right_resize(self, new_length)`
   - Resize self to new_length by modifying self.stop
 - `sample_with_replacement(self, n)`
-- `sampled_to_frac(self, frac, random_state)`
 - `shape(self)`
 - `shift_and_zero_pad(self, shift_amt)`
   - Shift all fragments by shift_amt and then remove all fragments that don't overlap self.
@@ -555,7 +543,6 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `init_from_fragment_array(cls, fa: FragmentArray, region: Region)`
   - Convenience function to add a region toa  base fragmnet array
 - `is_minus_strand(self)`
-- `load(cls, fname)`
 - `make_data_direction_match_strand(self)`
 - `mask_overlapping_fragments(self, mask_regions, expansion)`
 - `midpoint(self)`
@@ -571,7 +558,6 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
   - Return the offset for fragment starts/ends when asking for a resize of this region
 - `reverse_strand(self)`
   - Create a copy of self with the strand and fragment matrix reversed
-- `save(self, fname)`
 - `shift_and_zero_pad(self, shift_amt)`
 - `start(self)`
 - `starts(self)`

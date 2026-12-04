@@ -274,11 +274,11 @@ columns, not 6.**
 
 ### Fixes that change results
 
-**B24. `Region.intersect` and `RegionDataFrame.iter_region_row` keep `ref`.**
-Both built their `Region` without `ref`, so it defaulted to hg38. On an hg19
-frame, any SRDF fragment-array subset (resize, truncate, bin) past an hg38
-contig end raised. `Region.intersects` and `is_subregion` inherit the fix.
-`iter_region_row` still does not pass strand. (`6ee4f68`) [Verified]
+**B24. `Region.intersect` keeps `ref`.** It built its `Region` without
+`ref`, so it defaulted to hg38. On an hg19 frame, any SRDF fragment-array
+subset (resize, truncate, bin) past an hg38 contig end raised.
+`Region.intersects` and `is_subregion` inherit the fix. (`6ee4f68`)
+[Verified]
 
 ### Structural and import changes
 
@@ -397,7 +397,46 @@ the annotation with `RegionDataFrame.from_bed(path, ref=...)`, then use
   `RegionDataFrame.from_regions(regions, ref=...).save_as_bed(path)`.
 - `region.GLOBAL_FASTA_FILE_CACHE`: unused; no replacement.
 
-**Count: 39 breaking or result-changing entries (B1–B39).**
+### Removed: callers only in tests (`7fd847c`)
+
+None of these had a caller in this repo or in `biomarker-projects` `.py`
+files outside their own tests. [Verified: `git grep` of both repos]
+
+**B40. `RegionDataFrame.to_tsv`, `split` and `iter_region_row` removed.**
+- `rdf.to_tsv(path, columns=cols)`: use
+  `rdf.to_csv(path, sep="\t", columns=cols, index=False)`. The header is
+  written by default, as before.
+- `rdf.split(n)`: use
+  `[rdf.iloc[pos] for pos in np.array_split(np.arange(len(rdf)), n)]`.
+  The section sizes match: the first `len(rdf) % n` sections get one extra row.
+- `for region, row in rdf.iter_region_row()`: use
+  `for region, row in zip(rdf.iter_regions(), rdf.itertuples())`. The rows
+  are namedtuples, not Series. `iter_regions` sets `strand` from the `strand`
+  column, so the frame needs one; `iter_region_row` ignored strand.
+
+**B41. `SampleDataFrame.dropna` override removed.** The inherited pandas
+`dropna` returns a `SampleDataFrame`. The override ignored `inplace=True`:
+it returned a new frame and left `sdf` unchanged. Now `inplace=True` drops
+the rows from `sdf` and returns `None`. [Verified:
+`TestSampleDataFrameDropna` in `test/test_sdf_findings.py`]
+
+**B42. `FragmentArray.oversampled` and `sampled_to_frac` removed.**
+`oversampled(n)` passed a negative `size` for every `n > n_frags`, so it
+raised. No replacement. For `frac < 1`, `sampled_to_frac(frac, random_state)`
+equals `fa.downsampled(n=round(frac * fa.n_frags), random_state=random_state)`.
+For sampling with replacement use `fa.sample_with_replacement(n)`.
+
+**B43. `RegionFragmentArray.save` and `load` removed.** No replacement.
+Rebuild arrays with `RegionFragmentArray.from_fragments_h5`.
+
+**B44. `Region.liftover` and `get_subregion_from_jitter_and_strand`
+removed.**
+- `region.liftover(lo)`: use `region.convert_region(lo)`.
+- `region.get_subregion_from_jitter_and_strand(size, jitter, strand)`: use
+  `Region(region.chrom, s, s + size, strand, region.ref)` with
+  `s = Region.get_resize_start(region.start, region.length, size, strand) + jitter`.
+
+**Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---
 
@@ -429,7 +468,6 @@ the annotation with `RegionDataFrame.from_bed(path, ref=...)`, then use
   `SampleAndRegionDataFrame` with fragment arrays attached move the regions
   but leave the arrays stale, with no error. [Inferred: no SRDF override
   exists at HEAD; handoff records a measured case]
-- `iter_region_row` does not pass strand to the `Region` it yields. [Verified]
 - Deferred to after 2.0.0: Phase 4b annotation helpers, the `joblib` →
   `parallel_apply` consolidation, a `combine_first` cross-ref fix, profiling
   `subset_by_region`.
