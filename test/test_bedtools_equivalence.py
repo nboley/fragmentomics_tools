@@ -162,10 +162,15 @@ def _require_real_data(request):
 
 
 @pytest.fixture(scope="module")
-def real_data():
-    """Load the real CTCF and blacklist data (module-scoped for performance)."""
-    if not _real_data_available():
-        pytest.skip("real data not available")
+def real_data(request):
+    """Load the real CTCF and blacklist data (module-scoped for performance).
+
+    Pytest builds fixtures before the test body runs, so this must call
+    ``_require_real_data`` itself -- a bare ``pytest.skip`` here would skip
+    before any test body's own ``_require_real_data(request)`` call can turn
+    missing data into a failure under --bedtools.
+    """
+    _require_real_data(request)
     ctcf = RegionDataFrame.from_bed(str(CTCF_BED), ref="hg38")
     bl = RegionDataFrame.from_bed(str(BLACKLIST_BED), ref="hg38")
     return ctcf, bl
