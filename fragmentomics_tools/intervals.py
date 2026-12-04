@@ -104,13 +104,13 @@ def _positional(*frames):
 
 
 def _unmatched_pairs(a_pos, b_pos, extra_col, extra_fill):
-    """Pair rows with no partner, for an empty input.
+    """Pair rows with no partner: the one builder of unmatched rows.
 
-    An empty frame is an ordinary input -- the result of a filter -- but
-    ``bioframe`` cannot take one: a zero-row slice fails inside
+    Used for rows that no pair survived, and for an empty input. An empty
+    frame is an ordinary input -- the result of a filter -- but ``bioframe``
+    cannot take one: a zero-row slice fails inside
     ``closest``/``overlap(how="left")``, and ``from_bed`` on an empty file
     gives object-dtype columns that bioframe rejects as an invalid bedFrame.
-    No pair can exist, so the answer is built here without the backend:
     *a_pos* rows get a null partner, then *b_pos* rows get a null partner.
     *a_pos* rows carry *extra_fill* in *extra_col*; *b_pos* rows carry
     ``pd.NA``, as unmatched B rows do on the non-empty path.
@@ -244,15 +244,9 @@ def overlap_indices(
         b["start"] = b["start"] - pad
         b["stop"] = b["stop"] + pad
 
-    bf_how = how
-    if how == "anti":
-        bf_how = "left"
-    elif how == "outer":
-        bf_how = "outer"
-
     result = bioframe.overlap(
         a, b,
-        how=bf_how,
+        how="inner",
         return_index=True,
         return_overlap=True,
         return_input=False,
@@ -260,54 +254,32 @@ def overlap_indices(
         cols2=_COLS,
     )
 
+    # Every row is a pair. The filters below remove pairs; the unmatched rows
+    # are added only after them, from the pairs that survive.
+    a_pos = result["index"].to_numpy(dtype=int)
+    b_pos = result["index_"].to_numpy(dtype=int)
+    if pad > 0:
+        # Actual overlap against the original (un-expanded) B intervals.
+        o_start = np.maximum(a["start"].values[a_pos], b_orig_start[b_pos])
+        o_stop = np.minimum(a["stop"].values[a_pos], b_orig_stop[b_pos])
+        overlap_bases = np.maximum(o_stop - o_start, 0)
+    else:
+        overlap_bases = (result["overlap_stop"] - result["overlap_start"]).to_numpy()
     idx = pd.DataFrame({
-        "a_pos": result["index"],
-        "b_pos": result["index_"],
+        "a_pos": pd.array(a_pos, dtype="Int64"),
+        "b_pos": pd.array(b_pos, dtype="Int64"),
+        "overlap_bases": pd.array(overlap_bases, dtype="Int64"),
     })
 
-    # Compute overlap_bases from the overlap coordinates bioframe returns.
-    has_overlap = idx["b_pos"].notna()
-    overlap_bases = pd.array([0] * len(result), dtype="Int64")
-    if has_overlap.any():
-        if pad > 0:
-            # Compute actual overlap against original (un-expanded) B intervals.
-            a_pos = idx.loc[has_overlap, "a_pos"].values.astype(int)
-            b_pos = idx.loc[has_overlap, "b_pos"].values.astype(int)
-            a_starts = a["start"].values[a_pos]
-            a_stops = a["stop"].values[a_pos]
-            b_starts = b_orig_start[b_pos]
-            b_stops = b_orig_stop[b_pos]
-            o_start = np.maximum(a_starts, b_starts)
-            o_stop = np.minimum(a_stops, b_stops)
-            raw = np.maximum(o_stop - o_start, 0)
-            overlap_bases[has_overlap.values] = raw
-        else:
-            o_start = result.loc[has_overlap, "overlap_start"]
-            o_stop = result.loc[has_overlap, "overlap_stop"]
-            overlap_bases[has_overlap.values] = (o_stop - o_start).values
+    if same_strand:
+        idx = idx[_strand_mask(a, b, idx, same_strand=True)]
 
-    idx["overlap_bases"] = overlap_bases
-
-    # Strand filter — applied before fraction filters and before anti.
-    if same_strand and has_overlap.any():
-        matched_rows = idx[has_overlap].copy()
-        strand_ok = _strand_mask(a, b, matched_rows, same_strand=True)
-        fail_mask = has_overlap & ~strand_ok.reindex(idx.index, fill_value=True)
-        if how in ("inner", "right"):
-            idx = idx[~fail_mask]
-        else:
-            idx.loc[fail_mask, "b_pos"] = pd.NA
-            idx.loc[fail_mask, "overlap_bases"] = 0
-        has_overlap = idx["b_pos"].notna()
-
-    # Fraction filters (applied on matched rows only).
-    if (min_frac_a > 0 or min_frac_b > 0) and has_overlap.any():
-        matched = idx[has_overlap]
+    if min_frac_a > 0 or min_frac_b > 0:
         a_lens = (a["stop"].values - a["start"].values)[
-            matched["a_pos"].values.astype(int)
+            idx["a_pos"].to_numpy(dtype=int)
         ]
-        b_lens = (b_orig_stop - b_orig_start)[matched["b_pos"].values.astype(int)]
-        ob = matched["overlap_bases"].values
+        b_lens = (b_orig_stop - b_orig_start)[idx["b_pos"].to_numpy(dtype=int)]
+        ob = idx["overlap_bases"].to_numpy(dtype=int)
 
         # bedtools `-r`: the fraction requirement applies reciprocally, i.e.
         # `min_frac_a` must be met against BOTH A and B. Without it the two
@@ -318,22 +290,17 @@ def overlap_indices(
             frac_a_ok = ob >= (min_frac_a * a_lens) if min_frac_a > 0 else True
             frac_b_ok = ob >= (min_frac_b * b_lens) if min_frac_b > 0 else True
             keep = frac_a_ok & frac_b_ok
+        idx = idx[keep]
 
-        fail = has_overlap.copy()
-        fail[has_overlap] = ~keep
-        if how in ("inner", "right"):
-            idx = idx[~fail]
-        else:
-            idx.loc[fail, "b_pos"] = pd.NA
-            idx.loc[fail, "overlap_bases"] = 0
-        has_overlap = idx["b_pos"].notna()
-
-    # Anti: keep only A rows with no match in B.
-    if how == "anti":
-        no_match = ~has_overlap
-        idx = idx[no_match].copy()
-        idx["b_pos"] = pd.array([pd.NA] * len(idx), dtype="Int64")
-        idx["overlap_bases"] = pd.array([0] * len(idx), dtype="Int64")
+    # An A (or B) row whose every pair failed is unmatched, and appears once.
+    lone = _unmatched_pairs(
+        np.setdiff1d(np.arange(len(a)), idx["a_pos"].to_numpy(dtype=int))
+        if how in ("left", "outer", "anti") else [],
+        np.setdiff1d(np.arange(len(b)), idx["b_pos"].to_numpy(dtype=int))
+        if how in ("right", "outer") else [],
+        "overlap_bases", 0,
+    )
+    idx = lone if how == "anti" else pd.concat([idx, lone], ignore_index=True)
 
     return _deterministic_order(idx)
 

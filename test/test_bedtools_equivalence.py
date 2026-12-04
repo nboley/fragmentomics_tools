@@ -834,6 +834,86 @@ class TestClosestStrandDifferentials:
         assert ours == bt
 
 
+# A0 overlaps a same-strand B (B0, 10 bp) and an opposite-strand B (B1, 60 bp);
+# A3 likewise (B4 same, 40 bp; B5 opposite, 60 bp). A1's only overlap is
+# opposite-strand and 10 bp. A2 is "." and overlaps B3 by exactly half.
+# B6 overlaps nothing. So -s and -f 0.5 each fail some pairs of an A row
+# that has another pair that passes.
+_FILT_A = {
+    "contig": ["chr1"] * 4,
+    "start": [100, 300, 600, 900],
+    "stop": [200, 400, 700, 1000],
+    "strand": ["+", "+", ".", "-"],
+}
+_FILT_B = {
+    "contig": ["chr1"] * 7,
+    "start": [150, 120, 350, 650, 950, 905, 5000],
+    "stop": [160, 180, 360, 700, 990, 965, 5100],
+    "strand": ["+", "-", "-", ".", "-", "+", "+"],
+}
+
+
+def _bt_intersect_pairs(tmp_path, a, b, opts, swap=False):
+    """bedtools intersect ``-v``/``-loj`` as ``(a_pos, b_pos)`` pairs, null as
+    ``None``. With *swap*, *b* is passed as ``-a`` and the pairs are flipped
+    back, which gives a right join from ``-loj``."""
+    _write_bed6(a, tmp_path / "a.bed", "a")
+    _write_bed6(b, tmp_path / "b.bed", "b")
+    first, second = ("b.bed", "a.bed") if swap else ("a.bed", "b.bed")
+    out = []
+    for line in _run_bedtools(["intersect", "-a", str(tmp_path / first),
+                               "-b", str(tmp_path / second)] + opts):
+        p = line.split("\t")
+        left = int(p[3][1:])
+        right = None if len(p) == 6 or p[9] == "." else int(p[9][1:])
+        out.append((right, left) if swap else (left, right))
+    return out
+
+
+def _pairs(idx):
+    return [(None if pd.isna(a) else int(a), None if pd.isna(b) else int(b))
+            for a, b in zip(idx.a_pos, idx.b_pos)]
+
+
+@pytest.mark.requires_bedtools
+class TestIntersectFilteredJoins:
+    """Strand and fraction filters combined with a non-inner join.
+
+    A filter removes pairs; an A row (or B row) is unmatched only when every
+    one of its pairs fails, and it then appears exactly once.
+    """
+
+    @pytest.mark.parametrize("opts,kwargs", [
+        (["-s"], dict(same_strand=True)),
+        (["-f", "0.5"], dict(min_frac_a=0.5)),
+    ])
+    @pytest.mark.parametrize("how", ["anti", "left", "right", "outer"])
+    def test_row_set(self, request, tmp_path, how, opts, kwargs):
+        _require_bedtools(request)
+        a, b = _rdf(_FILT_A), _rdf(_FILT_B)
+        left = _bt_intersect_pairs(tmp_path, a, b, ["-loj"] + opts)
+        # The swapped run's -f must still apply to our A, now the -b file.
+        swapped_opts = ["-F", "0.5"] if "-f" in opts else opts
+        right = _bt_intersect_pairs(tmp_path, a, b, ["-loj"] + swapped_opts,
+                                    swap=True)
+        if how == "anti":
+            bt = _bt_intersect_pairs(tmp_path, a, b, ["-v"] + opts)
+            assert bt == [p for p in left if p[1] is None]
+        elif how == "left":
+            bt = left
+        elif how == "right":
+            bt = right
+        else:
+            bt = left + [p for p in right if p[0] is None]
+        assert len(bt) == len(set(bt))
+        ours = _pairs(overlap_indices(a, b, how=how, **kwargs))
+        assert len(ours) == len(set(ours)), f"duplicate rows: {ours}"
+        assert set(ours) == set(bt), (
+            f"bedtools-only {sorted(set(bt) - set(ours), key=str)}, "
+            f"ours-only {sorted(set(ours) - set(bt), key=str)}"
+        )
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # Real-data differential tests — the main regression net
 # ═══════════════════════════════════════════════════════════════════════

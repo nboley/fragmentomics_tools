@@ -1338,6 +1338,60 @@ class TestJoinTypes:
         assert r["b_pos"].isna().all()
 
 
+def _rows(r):
+    return [tuple(None if pd.isna(v) else int(v) for v in row)
+            for row in r[["a_pos", "b_pos", "overlap_bases"]].itertuples(index=False)]
+
+
+# A0 has one pair that passes the filter (with B0) and one that fails (B1).
+# A1's only pair (with B2) fails. So A1, B1 and B2 are unmatched and A0 is not.
+_FILTERED_EXPECTED = {
+    "inner": [(0, 0, 10)],
+    "left": [(0, 0, 10), (1, None, 0)],
+    "anti": [(1, None, 0)],
+    "right": [(0, 0, 10), (None, 1, None), (None, 2, None)],
+    "outer": [(0, 0, 10), (1, None, 0), (None, 1, None), (None, 2, None)],
+}
+
+
+class TestFilteredJoinTypes:
+    """A strand or fraction filter removes pairs before unmatched rows are
+    added: a row is unmatched only when every one of its pairs fails."""
+
+    @pytest.mark.parametrize("how", sorted(_FILTERED_EXPECTED))
+    def test_same_strand(self, how):
+        """A0 100-200 +, A1 300-400 +. B0 150-160 + (A0, 10 bp);
+        B1 170-180 - (A0, opposite); B2 350-360 - (A1, opposite)."""
+        a = _rdf({"contig": ["chr1"] * 2, "start": [100, 300],
+                  "stop": [200, 400], "strand": ["+", "+"]})
+        b = _rdf({"contig": ["chr1"] * 3, "start": [150, 170, 350],
+                  "stop": [160, 180, 360], "strand": ["+", "-", "-"]})
+        r = overlap_indices(a, b, how=how, same_strand=True)
+        assert _rows(r) == _FILTERED_EXPECTED[how]
+
+    @pytest.mark.parametrize("how", sorted(_FILTERED_EXPECTED))
+    def test_min_frac_a(self, how):
+        """min_frac_a=0.05 of a 100 bp A is 5 bp. A0 100-200, A1 300-400.
+        B0 100-110 (A0, 10 bp, passes); B1 198-205 (A0, 2 bp, fails);
+        B2 398-450 (A1, 2 bp, fails)."""
+        a = _rdf({"contig": ["chr1"] * 2, "start": [100, 300],
+                  "stop": [200, 400]})
+        b = _rdf({"contig": ["chr1"] * 3, "start": [100, 198, 398],
+                  "stop": [110, 205, 450]})
+        r = overlap_indices(a, b, how=how, min_frac_a=0.05)
+        assert _rows(r) == _FILTERED_EXPECTED[how]
+
+    @pytest.mark.parametrize("how", sorted(_FILTERED_EXPECTED))
+    def test_dtypes(self, how):
+        a = _rdf({"contig": ["chr1"] * 2, "start": [100, 300],
+                  "stop": [200, 400], "strand": ["+", "+"]})
+        b = _rdf({"contig": ["chr1"] * 3, "start": [150, 170, 350],
+                  "stop": [160, 180, 360], "strand": ["+", "-", "-"]})
+        r = overlap_indices(a, b, how=how, same_strand=True)
+        assert list(r.columns) == ["a_pos", "b_pos", "overlap_bases"]
+        assert all(str(t) == "Int64" for t in r.dtypes)
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # Audit fix 4: nearest secondary parameters — k>1, ignore_overlaps,
 #              direction (including strandless/dot-strand case)
