@@ -30,6 +30,8 @@ Delete each one when it is applied or rejected.
   `/efs/analytics/nathanboley/em_evidence/version_2/mutants_all/`. R1, R3b and
   R7 survive at `b3ece21` as expected: the tests that kill them landed later
   (`7707da5`, `fa5b450`).
+- `test_audit_4a_ii/` — test audit of the six 4a-ii test files (A-), with its
+  monkeypatch mutants.
 - `test_audit/` — test audit of the release test files 4a-ii does not touch
   (grade B-), with its probe scripts. Run a probe with `PYTHONPATH` set to the
   repo root.
