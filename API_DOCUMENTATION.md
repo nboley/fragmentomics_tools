@@ -1008,7 +1008,9 @@ Resolution can be either the same as the region or coarser, in which case the ma
 **Location**: tracks.py
 
 **Description**: Minus-strand minus plus-strand coverage of a fragment
-array, with a grey zero line. Takes the `CoverageTrack` fields.
+array, with a grey zero line. Takes the `CoverageTrack` fields, except that
+`n_boot_coverage > 0` raises `ValueError` (a signed difference cannot be
+resampled) and a 1-D coverage array input raises `ValueError` when plotted.
 
 **Methods**:
 
@@ -1022,8 +1024,8 @@ array, with a grey zero line. Takes the `CoverageTrack` fields.
 **Description**: An `OverlaidTracks` of plus-strand coverage (`"fwd
 strand"`), minus-strand coverage (`"rev strand"`) and their difference
 (`"rev - fwd"`, a `CoverageDifferenceTrack`), titled `name`. `**kwargs`
-(e.g. `fraction`, `smooth_window`, `coverage_type`, `n_boot_coverage`) go
-to all three. `colors` is `(fwd, rev, difference)`; the default
+(e.g. `fraction`, `smooth_window`, `coverage_type`) go to all three;
+`n_boot_coverage` and `seed` go to the two strand tracks only. `colors` is `(fwd, rev, difference)`; the default
 `STRAND_SPLIT_COLORS` reads on a dark background. On an array oriented
 with `make_data_direction_match_strand`, minus is the template strand, so
 the difference is template minus coding.

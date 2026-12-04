@@ -2070,9 +2070,25 @@ class GeneTrack(GenomeTrack):
 
 @dataclass
 class CoverageDifferenceTrack(CoverageTrack):
-    """Minus-strand minus plus-strand coverage of a fragment array."""
+    """Minus-strand minus plus-strand coverage of a fragment array.
+
+    ``n_boot_coverage`` must be 0: the difference is signed, so it cannot be
+    resampled as a multinomial, and a value above 0 raises ``ValueError``.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.n_boot_coverage is not None and self.n_boot_coverage > 0:
+            raise ValueError(
+                "CoverageDifferenceTrack cannot resample a signed difference; "
+                "n_boot_coverage must be 0"
+            )
 
     def _build_coverage(self, *args, **kwargs):
+        if isinstance(self.data, numpy.ndarray):
+            raise ValueError(
+                "CoverageDifferenceTrack needs a fragment array with fragment strands, not a coverage array"
+            )
         if "strand" in kwargs:
             del kwargs["strand"]
         c1 = super()._build_coverage(*args, strand="+", **kwargs)
@@ -2099,16 +2115,18 @@ def StrandSplitCoverageTrack(fa, *, name, colors=STRAND_SPLIT_COLORS, **kwargs):
     :param name: title of the overlaid track
     :param colors: ``(fwd, rev, difference)`` line colours
     :param kwargs: passed to all three sub-tracks, e.g. ``fraction``,
-        ``smooth_window``, ``coverage_type``, ``n_boot_coverage``
+        ``smooth_window``, ``coverage_type``; ``n_boot_coverage`` and
+        ``seed`` go to the two strand tracks only
     :return: an ``OverlaidTracks`` of two ``CoverageTrack`` and one
         ``CoverageDifferenceTrack``
     """
     fwd_color, rev_color, diff_color = colors
+    diff_kwargs = {k: v for k, v in kwargs.items() if k not in ("n_boot_coverage", "seed")}
     track = OverlaidTracks(
         [
             CoverageTrack(fa, strand="+", color=fwd_color, name="fwd strand", **kwargs),
             CoverageTrack(fa, strand="-", color=rev_color, name="rev strand", **kwargs),
-            CoverageDifferenceTrack(fa, color=diff_color, name="rev - fwd", **kwargs),
+            CoverageDifferenceTrack(fa, color=diff_color, name="rev - fwd", **diff_kwargs),
         ]
     )
     track.name = name

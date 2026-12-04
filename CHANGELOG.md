@@ -452,7 +452,10 @@ hardcoded black and green. Sub-track names are `"fwd strand"`,
 or required arguments; extra positional arguments raise `TypeError`. On an
 array oriented with `make_data_direction_match_strand`, minus is the
 template strand, so the third series is template minus coding.
-`CoverageDifferenceTrack` draws its zero line in mid-grey.
+`n_boot_coverage` and `seed` go to the two strand tracks only.
+`CoverageDifferenceTrack` draws its zero line in mid-grey, raises
+`ValueError` for `n_boot_coverage > 0` because a signed difference cannot be
+resampled, and raises its own `ValueError` for a 1-D coverage array input.
 
 **B61. `CoverageTrack(n_boot_coverage=0)` is the default, and `seed=`
 seeds the resamples.** The old default drew 25 multinomial resamples per

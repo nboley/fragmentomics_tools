@@ -85,6 +85,49 @@ def test_strand_split_has_fwd_rev_and_difference(fa):
     np.testing.assert_allclose(diff, rev - fwd)
 
 
+@pytest.fixture
+def fa_rev_heavy():
+    """Three minus-strand fragments per plus-strand one, so rev - fwd sums positive."""
+    from fragmentomics_tools.region import Region
+
+    rng = np.random.default_rng(1)
+    n = 400
+    starts = rng.integers(0, REGION_LEN, n)
+    lengths = rng.integers(30, 150, n)
+    strands = np.where(np.arange(n) % 4 == 0, "+", "-")
+    return RegionFragmentArray(
+        starts_0=starts,
+        stops_0=starts + lengths,
+        region=Region("chr1", 1000, 1000 + REGION_LEN),
+        max_frag_len=511,
+        fragment_strands=strands,
+    )
+
+
+def test_coverage_difference_refuses_bootstrap(fa_rev_heavy):
+    with pytest.raises(ValueError, match="n_boot_coverage must be 0"):
+        CoverageDifferenceTrack(fa_rev_heavy, n_boot_coverage=5)
+
+
+def test_coverage_difference_refuses_array_with_its_own_message():
+    with pytest.raises(ValueError, match="CoverageDifferenceTrack needs a fragment array"):
+        _render(CoverageDifferenceTrack(np.ones(REGION_LEN)))
+
+
+def test_strand_split_bootstraps_strand_tracks_only(fa_rev_heavy):
+    track = StrandSplitCoverageTrack(fa_rev_heavy, name="s", n_boot_coverage=3, seed=0)
+    fwd, rev, diff = track.tracks_to_overlay
+    assert diff._build_coverage(coverage_type="midpoint").sum() > 0
+    assert (fwd.n_boot_coverage, rev.n_boot_coverage, diff.n_boot_coverage) == (3, 3, 0)
+
+    fig, axes = _render(track)
+    # each strand: 1 line + 3 resamples; difference: 1 line
+    lines = _data_lines(axes[0])
+    assert len(lines) == 9
+    diff_hex = mcolors.to_hex(tracks_module.STRAND_SPLIT_COLORS[2])
+    assert sum(mcolors.to_hex(l.get_color()) == diff_hex for l in lines) == 1
+
+
 def test_strand_split_colors_argument(fa):
     cols = ("#00ff00", "#ff00ff", "#00ffff")
     track = StrandSplitCoverageTrack(fa, name="s", colors=cols)
