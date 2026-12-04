@@ -176,6 +176,7 @@ def _worker_inner(library, h5_path, tiles, config, shard_dir, ref):
             start=clamped_start,
             stop=clamped_stop,
             strand=".",
+            ref=ref,
         )
 
         rfa = RegionFragmentArray.from_fragments_h5(
