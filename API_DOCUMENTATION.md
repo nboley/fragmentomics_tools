@@ -869,7 +869,9 @@ Fields beyond `GenomeTrack`:
 - `legend_suffix=False`: the legend label is `name`. `True` appends
   `" | <type> coverage | (<n> sm win)"`.
 - `color`, `scaling_factor`, `linestyle`, `bootstrap_alpha`, `center`,
-  `legend`.
+  `legend`. `color=None` draws the per-type `coverage_type_to_color` colour:
+  `midpoint` white, `summed_endpoints` `#ffd43b`, `left_endpoint` `#ff6b6b`,
+  `right_endpoint` `#4dabf7`, `fragment` `#51cf66`.
 
 **Methods**:
 

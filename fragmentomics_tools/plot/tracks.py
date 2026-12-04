@@ -305,7 +305,9 @@ class GenomeTrack:
         # This can be used with track1 + track2 + ...
         if hasattr(self, "region") and hasattr(other, "region"):
             assert self.region == other.region
-        return OverlaidTracks([self, other])
+        self_tracks = self.tracks_to_overlay if isinstance(self, OverlaidTracks) else [self]
+        other_tracks = other.tracks_to_overlay if isinstance(other, OverlaidTracks) else [other]
+        return OverlaidTracks(self_tracks + other_tracks)
 
     def __radd__(self, other):
         # This can be used with sum([track1, track2, ...])
@@ -630,6 +632,14 @@ class OverlaidTracks(GenomeTrack):
         taken = {
             mcolors.to_hex(t.color) for t in self.tracks_to_overlay if t.color is not None
         }
+        for t in self.tracks_to_overlay:
+            if (
+                isinstance(t, CoverageTrack)
+                and not isinstance(t.coverage_type, str)
+                and t.color is None
+            ):
+                type_to_color = dict(t.coverage_type_to_color)
+                taken |= {mcolors.to_hex(type_to_color[ct]) for ct in t.coverage_type}
         free = [c for c in OVERLAY_COLORS if mcolors.to_hex(c) not in taken] or list(OVERLAY_COLORS)
         n_assigned = 0
         for track in self.tracks_to_overlay:

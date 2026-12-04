@@ -522,6 +522,21 @@ smoothing, checked first.
 parameter, so calling `_build_coverage` with a `fraction` that differed from
 `self.fraction` raised `ValueError` or silently used the wrong one.
 
+**B68. `GenomeTrack.__add__` flattens an existing `OverlaidTracks` instead of
+nesting it.** `a + b + c` built `OverlaidTracks([OverlaidTracks([a, b]), c])`;
+each overlay level assigned `OVERLAY_COLORS` from index 0, so `b` and `c` drew
+the same colour. `__add__` now appends to the flat `tracks_to_overlay` list of
+either side that is already an `OverlaidTracks`, so `a + b + c` and
+`sum([a, b, c])` give as many distinct colours as a flat
+`OverlaidTracks([a, b, c])`.
+
+**B69. `OverlaidTracks`'s free-colour list now excludes a multi-type
+sub-track's per-type colours.** The `taken` set only read each sub-track's
+single `color`, so an uncoloured multi-type `CoverageTrack` (e.g.
+`EndpointCoverageTrack`) could collide with another sub-track assigned the
+same colour from `OVERLAY_COLORS` as one of its own `coverage_type_to_color`
+entries.
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---

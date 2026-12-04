@@ -194,6 +194,46 @@ def test_overlay_uncoloured_subtrack_avoids_explicit_colors(fa):
     assert first == white and second != white
 
 
+def test_chained_overlay_add_gives_distinct_colors(fa):
+    a = CoverageTrack(fa, name="a")
+    b = CoverageTrack(fa, name="b")
+    c = CoverageTrack(fa, name="c")
+    fig, axes = _render(a + b + c)
+    colors = _line_colors(axes[0])
+    assert len(set(colors)) == 3
+
+
+def test_sum_overlay_gives_distinct_colors(fa):
+    a = CoverageTrack(fa, name="a")
+    b = CoverageTrack(fa, name="b")
+    c = CoverageTrack(fa, name="c")
+    fig, axes = _render(sum([a, b, c]))
+    colors = _line_colors(axes[0])
+    assert len(set(colors)) == 3
+
+
+def test_flat_overlay_of_three_unchanged(fa):
+    a = CoverageTrack(fa, name="a")
+    b = CoverageTrack(fa, name="b")
+    c = CoverageTrack(fa, name="c")
+    overlay = OverlaidTracks([a, b, c])
+    fig, axes = _render(overlay)
+    colors = _line_colors(axes[0])
+    assert len(set(colors)) == 3
+
+
+def test_overlay_avoids_multitype_tracks_per_type_colors(fa):
+    from fragmentomics_tools.plot.tracks import EndpointCoverageTrack
+
+    endpoint = EndpointCoverageTrack(fa, name="ends")
+    m1 = CoverageTrack(fa, name="m1")
+    m2 = CoverageTrack(fa, name="m2")
+    overlay = OverlaidTracks([endpoint, m1, m2])
+    fig, axes = _render(overlay)
+    colors = _line_colors(axes[0])
+    assert len(colors) == len(set(colors))
+
+
 def test_coverage_track_rendered_line_colors_are_not_black(fa):
     fig, axes = _render(CoverageTrack(fa, coverage_type=("midpoint", "summed_endpoints", "fragment")))
     lines = _data_lines(axes[0])
