@@ -403,3 +403,87 @@ class TestSameStrandNoStrandColumn:
         m = merge(pd.DataFrame({"contig": ["chr1", "chr1"], "start": [0, 5],
                                 "stop": [10, 20]}), same_strand=True)
         assert len(m) == 0
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# Missing strand values: every kind reads as "." in every operation
+# ═══════════════════════════════════════════════════════════════════════
+
+_MISSING_STRANDS = {
+    "None": lambda: pd.Series([None, "+"], dtype=object),
+    "NaN": lambda: pd.Series([float("nan"), "+"], dtype=object),
+    "pd.NA": lambda: pd.Series([pd.NA, "+"], dtype=object),
+    "StringDtype": lambda: pd.Series([pd.NA, "+"], dtype="string"),
+    "categorical": lambda: pd.Series(pd.Categorical([None, "+"])),
+}
+
+_FRAME_KINDS = {
+    "plain": lambda rows: pd.DataFrame(rows),
+    "rdf": lambda rows: _rdf(rows),
+}
+
+
+@pytest.fixture(params=sorted(_MISSING_STRANDS))
+def missing(request):
+    return _MISSING_STRANDS[request.param]
+
+
+@pytest.fixture(params=sorted(_FRAME_KINDS))
+def frame(request):
+    return _FRAME_KINDS[request.param]
+
+
+def _pair(frame, missing):
+    """A0 100-200 and B0 150-250 carry the missing strand; A1 300-400 and
+    B1 350-450 are '+'. Only A1-B1 is a same-strand pair."""
+    a = frame({"contig": ["chr1"] * 2, "start": [100, 300], "stop": [200, 400],
+               "strand": missing()})
+    b = frame({"contig": ["chr1"] * 2, "start": [150, 350], "stop": [250, 450],
+               "strand": missing()})
+    return a, b
+
+
+class TestMissingStrandValues:
+    """None, NaN, pd.NA (object or StringDtype) and a categorical null are
+    no strand: under same_strand they match nothing, and under direction
+    they orient as '+'."""
+
+    def test_overlap_indices(self, frame, missing):
+        a, b = _pair(frame, missing)
+        r = overlap_indices(a, b, how="left", same_strand=True)
+        assert [(int(x), None if pd.isna(y) else int(y))
+                for x, y in zip(r.a_pos, r.b_pos)] == [(0, None), (1, 1)]
+
+    def test_overlaps(self, frame, missing):
+        a, b = _pair(frame, missing)
+        assert list(overlaps(a, b, same_strand=True)) == [False, True]
+
+    def test_nearest_same_strand(self, frame, missing):
+        a, b = _pair(frame, missing)
+        r = nearest(a, b, same_strand=True)
+        assert [(int(x), None if pd.isna(y) else int(y))
+                for x, y in zip(r.a_pos, r.b_pos)] == [(0, None), (1, 1)]
+
+    def test_cluster(self, frame, missing):
+        a, _ = _pair(frame, missing)
+        labels = cluster(a, same_strand=True)
+        assert pd.isna(labels.iloc[0])
+        assert pd.notna(labels.iloc[1])
+
+    def test_merge(self, frame, missing):
+        a, _ = _pair(frame, missing)
+        merged = merge(a, same_strand=True)
+        assert [(r.contig, int(r.start), int(r.stop), str(r.strand))
+                for r in merged.itertuples()] == [("chr1", 300, 400, "+")]
+
+    def test_nearest_direction(self, frame, missing):
+        """A 500-600 with no strand orients as '+': upstream is lower.
+        B0 100-200 (gap 300 -> 301), B1 800-900 (gap 200 -> 201)."""
+        a = frame({"contig": ["chr1"], "start": [500], "stop": [600],
+                   "strand": missing().iloc[:1]})
+        b = frame({"contig": ["chr1"] * 2, "start": [100, 800],
+                   "stop": [200, 900], "strand": ["+", "-"]})
+        up = nearest(a, b, direction="upstream")
+        down = nearest(a, b, direction="downstream")
+        assert list(zip(up.b_pos, up.distance)) == [(0, 301)]
+        assert list(zip(down.b_pos, down.distance)) == [(1, 201)]

@@ -54,13 +54,15 @@ def _assert_same_ref(a: "RegionDataFrame", b: "RegionDataFrame") -> None:
 def _strand_values(df) -> np.ndarray:
     """Each row's strand, as an object array: the one strand rule for every op.
 
-    A frame without a ``strand`` column is strandless, so every row is
-    ``"."``. Under ``same_strand`` only ``"+"``/``"-"`` count as a strand;
-    ``"."``, ``None`` and a missing value match nothing (bedtools ``-s``).
+    Every value is ``"+"``, ``"-"`` or ``"."``. A frame without a ``strand``
+    column is strandless, so every row is ``"."``; so is any value other
+    than ``"+"``/``"-"``, including ``None``, ``NaN`` and ``pd.NA``. Under
+    ``same_strand`` a ``"."`` row matches nothing (bedtools ``-s``).
     """
     if "strand" not in df.columns:
         return np.full(len(df), ".", dtype=object)
-    return df["strand"].to_numpy(dtype=object)
+    s = df["strand"]
+    return np.where(s.isin(["+", "-"]).to_numpy(), s.to_numpy(dtype=object), ".")
 
 
 def _strand_mask(a, b, idx, same_strand: bool) -> pd.Series:
@@ -444,13 +446,14 @@ def nearest(
     # Direction is relative to A's strand (bedtools `closest -D a`): on a
     # "-" A, upstream is HIGHER coordinates. bioframe's `direction_col`
     # orients every A row whose strand is not "-" as "+", which is how
-    # bedtools -D a treats "."; the bedtools differentials pin this. A frame
-    # without a strand column is all "." and so uses genomic orientation.
+    # bedtools -D a treats "."; the bedtools differentials pin this. It reads
+    # the strand from _strand_values, so a frame without a strand column is
+    # all "." and uses genomic orientation.
     if direction is not None:
         upstream = direction == "upstream"
-        bf_kwargs.update(ignore_downstream=upstream, ignore_upstream=not upstream)
-        if "strand" in a.columns:
-            bf_kwargs["direction_col"] = "strand"
+        bf_kwargs.update(ignore_downstream=upstream, ignore_upstream=not upstream,
+                         direction_col="strand")
+        a = a.assign(strand=_strand_values(a))
 
     idx = pd.concat(
         [_closest_subset(a, b, a_rows, b_rows, bf_kwargs)
