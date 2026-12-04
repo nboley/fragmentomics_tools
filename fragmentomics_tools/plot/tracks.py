@@ -33,7 +33,8 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.collections import PatchCollection
 from matplotlib.patches import Rectangle, Polygon
 from matplotlib.pyplot import axis
-from matplotlib.ticker import FuncFormatter
+from matplotlib.ticker import FuncFormatter, MaxNLocator
+from matplotlib.transforms import offset_copy
 
 from scipy.ndimage import gaussian_filter
 
@@ -208,6 +209,35 @@ def smooth1d(arr, window_len, filter_shape="uniform", num_std=3, mode="mirror"):
     return scipy.ndimage.convolve(numpy.array(arr, dtype=float), win, mode=mode)
 
 
+def _set_position_ticks(ax, region, x_origin=None, xticks=None):
+    """Put integer x tick labels on ``ax``, relative to ``x_origin``.
+
+    ``x_origin`` is a data coordinate; each label reads ``position -
+    x_origin``. It defaults to the region centre (``length // 2``) for the
+    ``"NA"`` pseudo-region and to 0 otherwise. ``xticks`` are positions
+    relative to ``x_origin``. Without them the ticks are 9 evenly spaced
+    positions across the region, or, when ``x_origin`` is given, round values
+    around it.
+    """
+    pseudo_region = region.chrom == "NA"
+    if pseudo_region:
+        assert region.start == 0, "the NA pseudo-region must start at 0"
+    explicit_origin = x_origin is not None
+    if x_origin is None:
+        x_origin = region.length // 2 if pseudo_region else 0
+
+    if xticks is not None:
+        positions = x_origin + numpy.asarray(xticks)
+    elif explicit_origin:
+        lo, hi = region.start - x_origin, region.stop - x_origin
+        rel = MaxNLocator(nbins=8, integer=True).tick_values(lo, hi)
+        positions = x_origin + rel[(rel >= lo) & (rel <= hi)]
+    else:
+        positions = numpy.round(numpy.linspace(region.start, region.stop, 9))
+
+    ax.set_xticks(positions, [f"{int(round(p - x_origin))}" for p in positions])
+
+
 @dataclass
 class VLine:
     """Vertical Line plot object (at an x coordinate)"""
@@ -338,13 +368,14 @@ class GenomeTrack:
     def _materialize_data(self):
         return self.input
 
-    def plot(self, ax_main=None, plot_region=None, ax_right=None):
+    def plot(self, ax_main=None, plot_region=None, ax_right=None, x_origin=None, xticks=None):
         """
         Create a plot of all tracks
 
-        :param figsize: figure size
         :param ax_main: axis to plot on
         :param plot_region: the region to plot accross all tracks (the default is to use each Track.region).
+        :param x_origin: data coordinate that x tick labels are measured from (see ``Tracks.plot``)
+        :param xticks: tick positions relative to ``x_origin``
         :return: matplotlib.axis
         """
         if ax_main is None:
@@ -355,17 +386,7 @@ class GenomeTrack:
 
         self._plot(ax_main)
 
-        xticks = numpy.linspace(plot_region.start, plot_region.stop, 9)
-        if plot_region.chrom == 'NA':
-            # assume that this is a pseudo region
-            assert plot_region.start == 0
-            xtick_labels = [str(x) for x in numpy.linspace(-plot_region.length//2, plot_region.length - plot_region.length//2, 9)]
-        else:
-            xtick_labels = [str(x) for x in xticks]
-
-        # ax_main.set_xlim(xticks[0], xticks[-1])
-        # ax_main.xaxis.set_major_formatter(FuncFormatter(lambda x, y: f"{int(x):,}"))
-        ax_main.set_xticks(xticks, xtick_labels)
+        _set_position_ticks(ax_main, plot_region, x_origin=x_origin, xticks=xticks)
 
         if self.ylim is not None:
             ax_main.set_ylim(self.ylim)
@@ -438,14 +459,28 @@ class Tracks(List):
         title=None,
         plot_region_coords=(-1,),
         sharey=False,
+        x_origin=None,
+        xticks=None,
+        xlabel=None,
+        ylabel=None,
     ):
         """
 
         :param plot_region: Override the regions being plotted
         :param height_multiplier: Controls figure height.  Multiplier to use for individual and thus total track height.
         :param width: figure width
+        :param vlines: VLines drawn on every track, in data coordinates
+        :param title: figure title, placed just above the top track
         :param plot_region_coords: List or tuple of indexes where to display region coordinates and chromosome.
          For example, [0] means to display on the top plot only, [0, -1] for top and bottom plots
+        :param x_origin: data coordinate that x tick labels are measured from, e.g. ``L // 2`` to label
+         distance from the centre of a length-``L`` window. Defaults to the centre of an ``"NA"``
+         pseudo-region and to 0 for a genomic region. Data, VLines and ``plot_region`` stay in data
+         coordinates.
+        :param xticks: tick positions relative to ``x_origin``, e.g. ``[-5000, -1000, 0, 1000, 5000]``.
+         Tick labels are integers.
+        :param xlabel: x label on the tracks that show coordinates (default: the contig name)
+        :param ylabel: y label on every track
         :return: figure, axes
         """
 
@@ -455,8 +490,6 @@ class Tracks(List):
 
         height_sum = sum(t.height for t in self)
         fig = pyplot.figure(figsize=(width, height_multiplier * height_sum))
-        if title is not None:
-            pyplot.suptitle(title, fontsize=16, x=0.50, y=1.0)
 
         gs = pyplot.GridSpec(height_sum, 20, figure=fig, hspace=0.8, wspace=0.75)
 
@@ -493,8 +526,9 @@ class Tracks(List):
             axes.append(ax_main)
             axes_right.append(ax_right)
 
-            track.plot(ax_main=ax_main, plot_region=plot_region)
-            # ax.set_title(track.data)
+            track.plot(
+                ax_main=ax_main, plot_region=plot_region, x_origin=x_origin, xticks=xticks
+            )
 
             row += track.height
 
@@ -504,15 +538,40 @@ class Tracks(List):
             if all_regions_same:
                 # if plot_region_coords = [-1], then we want to plot when i == len(self)-1, hence 2nd statement
                 if (i in plot_region_coords) or (i - len(self) in plot_region_coords):
-                    ax_main.set_xlabel(track.chrom)
+                    ax_main.set_xlabel(track.chrom if xlabel is None else xlabel)
                 else:
                     ax_main.set_xticks([])
+            elif xlabel is not None and i == len(self) - 1:
+                ax_main.set_xlabel(xlabel)
+            if ylabel is not None:
+                ax_main.set_ylabel(ylabel)
 
             track._plot_right(ax_main, ax_right)
             track._plot_left(ax_main, ax_left)
             ax_left.yaxis.set_ticks_position("left")
 
             prev_ax_main = ax_main
+
+        if title is not None and axes:
+            # Sit the title a few points above the top track's own title (or
+            # the top axis when it has none), not at the figure edge. The axes
+            # title is positioned only at draw time, so add its pad and height
+            # to the axis top rather than reading its current extent.
+            top_ax = axes[0]
+            top_px = top_ax.bbox.y1
+            if top_ax.get_title():
+                renderer = fig.canvas.get_renderer()
+                top_px += pyplot.rcParams["axes.titlepad"] * fig.dpi / 72
+                top_px += top_ax.title.get_window_extent(renderer).height
+            top = top_px / fig.bbox.height
+            fig.suptitle(
+                title,
+                fontsize=16,
+                x=0.5,
+                y=top,
+                va="bottom",
+                transform=offset_copy(fig.transFigure, fig=fig, y=4, units="points"),
+            )
 
         if out_fname:
             fig.savefig(out_fname)

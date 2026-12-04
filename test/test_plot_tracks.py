@@ -114,6 +114,63 @@ def test_bootstrap_reproducible_with_seed(fa):
     assert any(not np.array_equal(x, y) for x, y in zip(a[1:], c[1:]))
 
 
+# --- Tracks.plot axes options --------------------------------------------------
+
+
+def test_default_tick_labels_are_integers(fa):
+    fig, axes = _render(CoverageTrack(fa))
+    labels = [t.get_text() for t in axes[0].get_xticklabels()]
+    assert labels and all(lab.lstrip("-").replace(",", "").isdigit() for lab in labels)
+
+
+def test_pseudo_region_tick_labels_are_integers():
+    fig, axes = _render(VectorTrack(np.ones(REGION_LEN)))
+    labels = [t.get_text() for t in axes[0].get_xticklabels()]
+    assert labels[0] == "-100" and labels[-1] == "100"
+
+
+def test_x_origin_and_xticks():
+    fig, axes = _render(
+        VectorTrack(np.ones(REGION_LEN)), x_origin=REGION_LEN // 2, xticks=[-50, 0, 50]
+    )
+    ax = axes[0]
+    np.testing.assert_array_equal(ax.get_xticks(), [50, 100, 150])
+    assert [t.get_text() for t in ax.get_xticklabels()] == ["-50", "0", "50"]
+
+
+def test_x_origin_without_xticks_puts_a_tick_at_origin(fa):
+    fig, axes = _render(CoverageTrack(fa), x_origin=1100)
+    ax = axes[0]
+    labels = [t.get_text() for t in ax.get_xticklabels()]
+    assert "0" in labels
+    assert ax.get_xticks()[labels.index("0")] == 1100
+    assert all(lab.lstrip("-").replace(",", "").isdigit() for lab in labels)
+
+
+def test_xlabel_and_ylabel(fa):
+    tracks = Tracks([CoverageTrack(fa), CoverageTrack(fa)])
+    fig, axes = tracks.plot(xlabel="Distance (bp)", ylabel="midpoints")
+    assert axes[-1].get_xlabel() == "Distance (bp)"
+    assert axes[0].get_xlabel() == ""
+    assert [ax.get_ylabel() for ax in axes] == ["midpoints", "midpoints"]
+
+
+def test_default_xlabel_is_contig(fa):
+    fig, axes = _render(CoverageTrack(fa))
+    assert axes[-1].get_xlabel() == "chr1"
+
+
+def test_suptitle_sits_just_above_top_axis(fa):
+    tracks = Tracks([CoverageTrack(fa, name="cov")] * 4)
+    fig, axes = tracks.plot(title="T")
+    fig.canvas.draw()
+    sup = fig._suptitle
+    sup_bottom = sup.get_window_extent().y0 / fig.bbox.height
+    title_top = axes[0].title.get_window_extent().y1 / fig.bbox.height
+    assert sup_bottom >= title_top
+    assert sup_bottom - title_top < 0.05
+
+
 # --- VLine -------------------------------------------------------------------
 
 
