@@ -109,7 +109,7 @@ class HematopoieticGeneExpression(RegionDataFrame):
         )
 
     @classmethod
-    def load_all(cls, counts_path=None, weights_preset="blood_2024"):
+    def load_all(cls, counts_path=None, weights_preset="blood_2024", gencode_path=None):
         """Load all per-cluster TPM values joined to gencode gene coordinates.
 
         Returns a DataFrame with one column per cluster (not yet weighted/summed),
@@ -120,6 +120,9 @@ class HematopoieticGeneExpression(RegionDataFrame):
                 Defaults to the bundled copy in fragmentomics_tools.
             weights_preset: Which weight preset to use for cluster column naming.
                 Defaults to "blood_2024".
+            gencode_path: GENCODE GFF3 supplying gene coordinates, passed to
+                ``load_gencode_genes_rdf(path=...)``. Defaults to
+                ``DEFAULT_GENCODE_V49_GFF3``.
         """
         if counts_path is None:
             counts_path = os.path.join(
@@ -136,7 +139,7 @@ class HematopoieticGeneExpression(RegionDataFrame):
         # taking advantage of dict keys remaining sorted
         tpms.columns = list(cluster_names_and_weights.keys())
 
-        gencode_rdf = load_gencode_genes_rdf()
+        gencode_rdf = load_gencode_genes_rdf(path=gencode_path)
 
         # join the tpms to gencode genes
         tpms = (
@@ -152,15 +155,21 @@ class HematopoieticGeneExpression(RegionDataFrame):
         return tpms
 
     @classmethod
-    def load(cls, counts_path=None, weights_preset="blood_2024"):
+    def load(cls, counts_path=None, weights_preset="blood_2024", gencode_path=None):
         """Load weighted gene expression as a HematopoieticGeneExpression RDF.
 
         Args:
             counts_path: Path to the sc_rnaseq.counts.hematopoetic.tsv(.gz) file.
                 Defaults to the bundled copy in fragmentomics_tools.
             weights_preset: Which weight preset to use. Defaults to "blood_2024".
+            gencode_path: GENCODE GFF3 supplying gene coordinates. Defaults to
+                ``DEFAULT_GENCODE_V49_GFF3``.
         """
-        tpms = cls.load_all(counts_path=counts_path, weights_preset=weights_preset)
+        tpms = cls.load_all(
+            counts_path=counts_path,
+            weights_preset=weights_preset,
+            gencode_path=gencode_path,
+        )
         cluster_names_and_weights = cls.cluster_names_and_weights(
             weights_preset=weights_preset
         )

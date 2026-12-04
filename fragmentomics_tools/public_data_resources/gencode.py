@@ -2,22 +2,47 @@ import pandas as pd
 
 from fragmentomics_tools.dataframe import RegionDataFrame
 
-DEFAULT_GENCODE_V39_GFF3 = "/scratch/nboley/gencode/gencode.v39.basic.annotation.gff3.gz"
 DEFAULT_GENCODE_V49_GFF3 = "/efs/analytics/nathanboley/data_resources/gencode/gencode.v49.basic.annotation.gff3.gz"
 
 
+def read_gff3(path):
+    """Read a GENCODE GFF3 into 0-based half-open coordinates.
+
+    GFF3 is 1-based and closed, so a feature at ``1001 2000`` becomes
+    ``start=1000, stop=2000``. Every loader here reads through this function
+    so that no GFF3 coordinate reaches a RegionDataFrame unconverted.
+
+    Returns a DataFrame with columns contig, element, start, stop, strand
+    and meta (the raw attribute string).
+    """
+    df = pd.read_table(
+        path,
+        usecols=[0, 2, 3, 4, 6, 8],
+        names=["contig", "element", "start", "stop", "strand", "meta"],
+        comment="#",
+    )
+    df["start"] -= 1
+    return df
+
+
 def load_gencode_genes_rdf(ref="hg38", path=None):
+    """One region per gene, from its modal 5' UTR start to modal 3' UTR end.
+
+    Coordinates are 0-based half-open. ``tss`` and ``tes`` are the region
+    boundaries at the gene's 5' and 3' ends: on + ``tss == start`` and
+    ``tes == stop``; on - ``tss == stop`` and ``tes == start``. Use
+    ``five_prime_ends()`` / ``three_prime_ends()`` for the end bases.
+
+    Args:
+        ref: must be "hg38".
+        path: a GENCODE GFF3. Defaults to ``DEFAULT_GENCODE_V49_GFF3``.
+    """
     assert ref == "hg38"
     if path is None:
         path = DEFAULT_GENCODE_V49_GFF3
 
     # load the 5' and 3' UTR elements
-    rdf = pd.read_table(
-        path,
-        usecols=[0, 2, 3, 4, 6, 8],
-        names=["contig", "element", "start", "stop", "strand", "meta"],
-        comment="#",
-    ).query(
+    rdf = read_gff3(path).query(
         "contig not in ['chrM', 'chrY'] and element in ['three_prime_UTR', 'five_prime_UTR']"
     )  # 'gene', 'transcript', 'exon',
     rdf["gene_id"] = rdf.meta.str.extract(";gene_id=(ENSG?\d+)\.\d+;")
@@ -137,8 +162,8 @@ def load_tss_rdf(gencode_path=None):
     and names.
 
     Args:
-        gencode_path: Path to a GENCODE GFF3 file. Defaults to the GENCODE v39
-            basic annotation at DEFAULT_GENCODE_V39_GFF3.
+        gencode_path: Path to a GENCODE GFF3 file. Defaults to
+            DEFAULT_GENCODE_V49_GFF3.
 
     Returns:
         A RegionDataFrame with columns: contig, start, stop, strand, gene_id,
@@ -146,13 +171,8 @@ def load_tss_rdf(gencode_path=None):
         transcript_name (comma-separated), n_transcripts.
     """
     if gencode_path is None:
-        gencode_path = DEFAULT_GENCODE_V39_GFF3
-    rdf = pd.read_table(
-            gencode_path,
-            usecols=[0, 2, 3, 4, 6, 8],
-            comment="#",
-            names=["contig", "element", "start", "stop", "strand", "meta"],
-    ).query("element == 'transcript'")
+        gencode_path = DEFAULT_GENCODE_V49_GFF3
+    rdf = read_gff3(gencode_path).query("element == 'transcript'")
     rdf["transcript_id"] = rdf.meta.str.extract(r";transcript_id=(ENST?\d+)\.\d+;")
     rdf["transcript_name"] = rdf.meta.str.extract(r";transcript_name=(.+?);")
     rdf["gene_id"] = rdf.meta.str.extract(r";gene_id=(ENSG?\d+)\.\d+;")
@@ -175,21 +195,16 @@ def load_exons_rdf(gencode_path=None):
     Parses exon records and filters to protein_coding gene_type only.
 
     Args:
-        gencode_path: Path to a GENCODE GFF3 file. Defaults to the GENCODE v39
-            basic annotation at DEFAULT_GENCODE_V39_GFF3.
+        gencode_path: Path to a GENCODE GFF3 file. Defaults to
+            DEFAULT_GENCODE_V49_GFF3.
 
     Returns:
         A RegionDataFrame with columns: contig, start, stop, strand, element,
         gene_id, gene_name, gene_type.
     """
     if gencode_path is None:
-        gencode_path = DEFAULT_GENCODE_V39_GFF3
-    rdf = pd.read_table(
-            gencode_path,
-            usecols=[0, 2, 3, 4, 6, 8],
-            comment="#",
-            names=["contig", "element", "start", "stop", "strand", "meta"],
-    ).query("element == 'exon'")
+        gencode_path = DEFAULT_GENCODE_V49_GFF3
+    rdf = read_gff3(gencode_path).query("element == 'exon'")
     rdf["gene_id"] = rdf.meta.str.extract(r";gene_id=(ENSG?\d+)\.\d+;")
     rdf["gene_name"] = rdf.meta.str.extract(r";gene_name=(.+?);")
     rdf["gene_type"] = rdf.meta.str.extract(r";gene_type=(.+?);")

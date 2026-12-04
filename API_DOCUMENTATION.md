@@ -7,6 +7,7 @@
 - [Interval Algebra & Geometry](#interval-algebra-&-geometry)
 - [Fragment Arrays](#fragment-arrays)
 - [Plotting](#plotting)
+- [Public Data Resources](#public-data-resources)
 
 ---
 
@@ -959,3 +960,30 @@ Resolution can be either the same as the region or coarser, in which case the ma
 - `_build_coverage(self)`
 - `_plot(self, ax)`
 
+## Public Data Resources
+
+### public_data_resources/gencode.py
+
+All loaders return 0-based half-open coordinates.
+
+- `DEFAULT_GENCODE_V49_GFF3`
+  - The default GENCODE v49 basic GFF3 on `/efs/analytics`.
+- `read_gff3(path)`
+  - Read a GFF3 into columns `contig`, `element`, `start`, `stop`, `strand`, `meta`, converting the 1-based closed start to 0-based (`start - 1`; `stop` unchanged).
+- `load_gencode_genes_rdf(ref, path)`
+  - One region per gene, from its modal 5' UTR start to its modal 3' UTR end. `tss`/`tes` are the region boundaries at the 5'/3' end. `ref` must be `"hg38"`.
+- `load_tss_rdf(gencode_path)`
+  - 16 bp windows with each transcript's 5' base at oriented index 8, grouped by position.
+- `load_exons_rdf(gencode_path)`
+  - Protein-coding exons.
+
+### public_data_resources/expression.py
+
+#### `HematopoieticGeneExpression`
+
+**Methods**:
+
+- `load(cls, counts_path, weights_preset, gencode_path)`
+  - Weighted gene expression on gene coordinates from `load_gencode_genes_rdf(path=gencode_path)`.
+- `load_all(cls, counts_path, weights_preset, gencode_path)`
+  - Per-cluster TPMs joined to the same gene coordinates.

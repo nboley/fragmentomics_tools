@@ -436,6 +436,30 @@ removed.**
   `Region(region.chrom, s, s + size, strand, region.ref)` with
   `s = Region.get_resize_start(region.start, region.length, size, strand) + jitter`.
 
+### GENCODE loaders and frame helpers
+
+**B50. GENCODE GFF3 loaders return 0-based half-open coordinates.**
+`load_gencode_genes_rdf`, `load_tss_rdf` and `load_exons_rdf` read GFF3
+(1-based, closed) starts unconverted. All three now read through
+`gencode.read_gff3`, which subtracts 1 from `start`; `stop` is unchanged.
+Results move by 1 bp:
+- `load_gencode_genes_rdf`: `start` drops by 1 on every gene. That is the TSS
+  of + genes and the TES of − genes; `tss` and `tes` move with it.
+  `HematopoieticGeneExpression.load` / `load_all` inherit the change.
+- `load_tss_rdf`: + windows move 1 bp left; − windows are unchanged.
+- `load_exons_rdf`: every exon `start` drops by 1.
+[Verified: `test/test_gencode_coordinates.py`, 3 failed at `26d42e5`, pass
+now]
+
+**B51. `HematopoieticGeneExpression.load(gencode_path=...)`; the v39
+default is gone.** `load` and `load_all` take `gencode_path`, passed to
+`load_gencode_genes_rdf(path=...)`. `DEFAULT_GENCODE_V39_GFF3` is removed: it
+named a `/scratch/nboley/...` file that does not exist, and no v39 GFF3 was
+found on `/efs/analytics` or in this repo. `load_tss_rdf` and
+`load_exons_rdf` now default to `DEFAULT_GENCODE_V49_GFF3`; before, a call
+without `gencode_path` raised `FileNotFoundError`.
+[Verified: `test_gene_expression_load_uses_gencode_path`]
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---
