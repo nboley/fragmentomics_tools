@@ -6,6 +6,7 @@ runs them on a RegionDataFrame, and compares the written lines with
 had them. Exits nonzero on any difference.
 
 Run from the repo root: ``python scripts/check_bed_line_migration.py``.
+Needs a clone that has the ``v1.5.0`` tag.
 """
 
 import ast
@@ -23,8 +24,8 @@ import pandas as pd  # noqa: E402
 from fragmentomics_tools.dataframe import RegionDataFrame  # noqa: E402
 from fragmentomics_tools.region import Region  # noqa: E402
 
-# Parent of the commit that removed to_bed3_line / to_bed6_line / bed_strand.
-OLD_REV = "d6041e5^"
+# Last release with to_bed3_line / to_bed6_line / bed_strand.
+OLD_REV = "v1.5.0"
 OLD_METHODS = ("to_bed3_line", "bed_strand", "to_bed6_line")
 
 
