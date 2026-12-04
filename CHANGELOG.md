@@ -293,6 +293,13 @@ order.** [Verified]
   and never sorted in place. Ties now also break on fragment strand.
 - Migration: replace `fa.sort_in_place()` with `fa.sorted_copy()`.
 
+**B72. `bin_regions_into_windows` works on a frame with a named index.**
+[Verified]
+- On `main` it raised `KeyError: "None of ['index'] are in the columns"`.
+  The output keeps the input index name and repeats each label once per
+  window.
+- A `MultiIndex` raises `ValueError`. Call `reset_index()` first.
+
 **B24. `Region.intersect` keeps `ref`.** It built its `Region` without
 `ref`, so it defaulted to hg38. On an hg19 frame, any SRDF fragment-array
 subset (resize, truncate, bin) past an hg38 contig end raised.

@@ -570,8 +570,13 @@ def bin_regions_into_windows(
                 f"(row {i}, length {lengths[i]}) {what}; {migration}"
             )
 
+    if isinstance(rdf.index, pd.MultiIndex):
+        raise ValueError(
+            "bin_regions_into_windows does not support a MultiIndex; "
+            "reset_index() first"
+        )
     index_name = rdf.index.name
-    rdf_copy = rdf.reset_index()
+    rdf_copy = rdf.reset_index(names="index")
     all_windows = []
     for _, row in tqdm(
         rdf_copy.iterrows(), total=rdf_copy.shape[0], disable=False
