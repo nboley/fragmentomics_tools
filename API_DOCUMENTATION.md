@@ -488,7 +488,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `resize_offset(self, new_size: int, region)`
   - Return the integer offset for fragment starts/ends when asking for
 - `reverse_strand(self)`
-  - Create a copy of self with the strand and fragment matrix reversed
+  - Copy with the data order reversed, fragment coordinates reflected and every fragment strand label swapped ("+" <-> "-"). `is_flipped` toggles.
 - `right_resize(self, new_length)`
   - Resize self to new_length by modifying self.stop
 - `sample_with_replacement(self, n)`
@@ -544,6 +544,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
   - Convenience function to add a region toa  base fragmnet array
 - `is_minus_strand(self)`
 - `make_data_direction_match_strand(self)`
+  - Orient 5' -> 3' along the region's strand: a "-" array goes through `reverse_strand()`, which also swaps every fragment strand label and relabels the region "+". After orientation, fragment strand "+" means sense to the region. Idempotent. Raises `TypeError` on a strandless region.
 - `mask_overlapping_fragments(self, mask_regions, expansion)`
 - `midpoint(self)`
 - `midpoint_0(self)`
@@ -557,7 +558,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `resize_offset(self, new_size: int)`
   - Return the offset for fragment starts/ends when asking for a resize of this region
 - `reverse_strand(self)`
-  - Create a copy of self with the strand and fragment matrix reversed
+  - Copy read off the opposite strand: data order reversed, fragment coordinates reflected, every fragment strand label swapped ("+" <-> "-"), region strand flipped. `is_flipped` toggles.
 - `shift_and_zero_pad(self, shift_amt)`
 - `start(self)`
 - `starts(self)`
@@ -571,6 +572,8 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 
 #### Module functions
 
+- `merge_fragment_arrays(ars, make_data_direction_match_strand, force_fragment_array)`
+  - Concatenate the fragments of equal-length arrays. With `make_data_direction_match_strand=True` (default), every "+"/"-" member is oriented first, whatever the region count; already-oriented members are not flipped again. Returns a `RegionFragmentArray` when all members share one region and one `is_flipped` state.
 - `check_fragments_h5_ref(fragments_h5, ref, contigs)`
   - Raise `ValueError` if `fragments_h5` was aligned to another ref. Compares the h5's recorded contig lengths with `CONTIG_LENGTHS[ref]`; `ref="NA"` is not checked.
 

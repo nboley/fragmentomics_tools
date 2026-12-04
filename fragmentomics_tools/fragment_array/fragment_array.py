@@ -723,7 +723,12 @@ class FragmentArray:
         return self.shift_and_zero_pad(jitter_value).resize(output_length)
 
     def reverse_strand(self):
-        """Create a copy of self with the strand and fragment matrix reversed"""
+        """Create a copy of self with the data order reversed.
+
+        Fragment coordinates are reflected across the region and every
+        fragment strand label is swapped ("+" <-> "-"), so the labels stay
+        relative to the new reading direction. ``is_flipped`` toggles.
+        """
         starts_0 = self.length - self.stops_0
         stops_0 = self.length - self.starts_0
         fragment_strands = (
@@ -1302,9 +1307,13 @@ class RegionFragmentArray(FragmentArray):
             init_kwargs[k] = getattr(self, k)
         self.init_kwargs = init_kwargs
 
-    @wraps(FragmentArray.reverse_strand)
     def reverse_strand(self):
-        """Create a copy of self with the strand and fragment matrix reversed"""
+        """Create a copy of self read off the opposite strand.
+
+        The data order is reversed, fragment coordinates are reflected across
+        the region, every fragment strand label is swapped ("+" <-> "-"), and
+        the region's strand is flipped. ``is_flipped`` toggles.
+        """
         return (
             super()
             .reverse_strand()
@@ -1312,16 +1321,25 @@ class RegionFragmentArray(FragmentArray):
         )
 
     def make_data_direction_match_strand(self):
+        """Return self oriented 5' -> 3' along the region's strand.
+
+        A minus-strand array is passed through ``reverse_strand()``, which
+        reverses the data, swaps every fragment strand label and relabels the
+        region "+". After orientation, fragment strand "+" means sense to the
+        region and "-" means antisense. A plus-strand array is returned as is.
+
+        Idempotent: an oriented minus-strand array carries strand "+" and
+        ``is_flipped=True``, and is returned unchanged.
+
+        Raises TypeError on a strandless region.
+        """
         if self.strand not in ["+", "-"]:
             raise TypeError(
                 f"Unrecognized strand '{self.strand}' (are you sure that you want to use this function?)"
             )
-        if self.strand == "+" and self.is_flipped:
+        if self.strand == "-":
             return self.reverse_strand()
-        elif self.strand == "-" and not self.is_flipped:
-            return self.reverse_strand()
-        else:
-            return self
+        return self
 
     @wraps(FragmentArray.resize)
     def resize(self, new_size: int):
@@ -1861,18 +1879,32 @@ def frag_len_midpoint_dense_array_to_start_stops(dense_array):
 
 
 def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_fragment_array=False):
+    """Concatenate the fragments of several arrays of equal length.
+
+    With ``make_data_direction_match_strand`` set, every member on a "+" or
+    "-" region is oriented first (see
+    ``RegionFragmentArray.make_data_direction_match_strand``), whatever the
+    number of regions. Members already oriented are left as they are.
+    Strandless members and plain ``FragmentArray`` members are not touched.
+
+    Returns a ``RegionFragmentArray`` when all members share one region and
+    one ``is_flipped`` state (unless ``force_fragment_array``), else a
+    ``FragmentArray``.
+    """
     assert len(ars) > 0
     ars = list(ars)
-    regions = list(set(getattr(ar, "region", None) for ar in ars))
 
-    # only flip data if we're merging arrays across multiple regions
-    if make_data_direction_match_strand and (
-        len(regions) > 1 and regions[0] is not None
-    ):
+    if make_data_direction_match_strand:
         ars = [
-            (ar.make_data_direction_match_strand() if hasattr(ar, "strand") else ar)
+            (
+                ar.make_data_direction_match_strand()
+                if getattr(ar, "strand", None) in ("+", "-")
+                else ar
+            )
             for ar in ars
         ]
+    regions = list(set(getattr(ar, "region", None) for ar in ars))
+    flip_states = set(ar.is_flipped for ar in ars)
 
     region_length = ars[0].length
     if not all(ar.length == region_length for ar in ars):
@@ -1911,7 +1943,12 @@ def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_frag
     else:
         gc = None
 
-    if len(regions) == 1 and regions[0] is not None and not force_fragment_array:
+    if (
+        len(regions) == 1
+        and regions[0] is not None
+        and len(flip_states) == 1
+        and not force_fragment_array
+    ):
         region = regions.pop()
         return RegionFragmentArray(
             starts,
@@ -1920,6 +1957,7 @@ def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_frag
             weights=weights,
             max_frag_len=ars[0].max_frag_len,
             region=region,
+            is_flipped=flip_states.pop(),
             num_cpgs=num_cpgs,
             num_converted_cpgs=num_converted_cpgs,
             num_cytosines=num_cytosines,

@@ -436,6 +436,29 @@ removed.**
   `Region(region.chrom, s, s + size, strand, region.ref)` with
   `s = Region.get_resize_start(region.start, region.length, size, strand) + jitter`.
 
+### Strand handling
+
+**B45. `merge_fragment_arrays` orients one-region groups, and
+`make_data_direction_match_strand` is idempotent.**
+- With `make_data_direction_match_strand=True` (the default), every member
+  on a "+" or "-" region is now oriented, whatever the number of distinct
+  regions. Before, orientation ran only when the members spanned more than
+  one region, so a one-gene, minus-strand group stayed in genomic order.
+  Strandless members are left as they are.
+- The one-region result now carries the members' `is_flipped`. It is a
+  `RegionFragmentArray` only when all members share one region and one
+  `is_flipped` state; otherwise it is a `FragmentArray`.
+- `make_data_direction_match_strand()` reverses only a "-" array. An
+  oriented minus-strand array (strand "+", `is_flipped=True`) is returned
+  unchanged. Before, a second call flipped it back to genomic order, so
+  merging an already-oriented member undid its orientation.
+- `apply_uniformity_filter` and `apply_uniformity_filter_simple` pass
+  `make_data_direction_match_strand=False`: their filter indices are applied
+  to each sample's genomic-order array, so the merged array must stay in
+  genomic order. Their results do not change.
+- To keep genomic order, pass `make_data_direction_match_strand=False`.
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---
