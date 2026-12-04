@@ -1583,7 +1583,13 @@ class RegionFragmentArray(FragmentArray):
 
     @property
     def midpoint_0(self) -> int:
-        return self.region.midpoint - self.region.start
+        """Index, in this array's OWN data order, of ``region.midpoint``.
+
+        ``reverse_strand`` flips the data but leaves ``self.region`` genomic,
+        so on a flipped array data index 0 is the genomic right edge.
+        """
+        offset = self.region.midpoint - self.region.start
+        return self.region.length - 1 - offset if self.is_flipped else offset
 
     @property
     def starts(self):

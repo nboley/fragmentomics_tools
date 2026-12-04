@@ -1043,6 +1043,35 @@ class TestStrandAwareMidpoint:
         """Pins unchanged behaviour: passes before and after."""
         assert Region("chr1", 1000, stop, strand).midpoint == 1000 + (stop - 1000) // 2
 
+    @staticmethod
+    def _one_base_at_midpoint(region, flip):
+        """A 1 bp fragment on the genomic base the FINAL array's region
+        calls its midpoint. reverse_strand flips the region's strand, which
+        moves `midpoint` on even lengths, so the base is taken from the
+        region the array will carry."""
+        final_region = region.flip_strand() if flip else region
+        i = final_region.midpoint - region.start
+        rfa = RegionFragmentArray(np.array([i]), np.array([i + 1]), region,
+                                  max_frag_len=511)
+        return rfa.reverse_strand() if flip else rfa
+
+    @pytest.mark.parametrize("flip", [False, True], ids=["unflipped", "flipped"])
+    def test_midpoint_0_is_data_order_index_of_midpoint_base(self, flip):
+        """midpoint_0 indexes the array's OWN data order. On a flipped array
+        data index 0 is the genomic right edge."""
+        for rfa in mixed_srdf_with_arrays().fragment_array:
+            arr = self._one_base_at_midpoint(rfa.region, flip)
+            assert arr.is_flipped is flip
+            assert arr.region.midpoint == self._expected(
+                arr.region.start, arr.region.stop, arr.region.strand)
+            # Read the position from the data, both as starts_0 and as the
+            # dense pileup, rather than from any formula.
+            assert arr.dense_array.sum(axis=0).nonzero()[0].tolist() == [arr.starts_0[0]]
+            assert arr.midpoint_0 == arr.starts_0[0], (arr.region, flip)
+            r = arr.region
+            want = r.stop - 1 - r.midpoint if flip else r.midpoint - r.start
+            assert arr.midpoint_0 == want
+
     def test_midpoint_equals_summit_after_centering(self):
         rdf = mixed_rdf()
         summits = np.array(MIXED_STARTS) + np.array(MIXED_LENGTHS) // 3
