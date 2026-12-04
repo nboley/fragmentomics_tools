@@ -468,6 +468,14 @@ built with `truncate_regions(..., strand_aware=True)`; `.` counts as +.
 `rdf.truncate_regions(right_amt=rdf.region_lengths - 1, strand_aware=True)`.
 [Verified: `test/test_strand_ends.py`, N in {1, 2, 15, 16, 32768, 32769}]
 
+**B53. `SampleAndRegionDataFrame.map_fragment_arrays(fn, n_workers=...)`.**
+New. Returns a new frame with `fn(fa) -> fa` applied to every attached
+fragment array, in worker processes, like `fragment_array_callback` at load
+time. The input frame is not modified. `load_fragment_arrays` and
+`attach_fragment_arrays` now have docstrings that describe
+`fragment_array_callback` and how `frag_h5` paths are opened.
+[Verified: `test/fragment_array/test_map_fragment_arrays.py`]
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---

@@ -247,6 +247,7 @@
 - `_check_has_fragment_array(self)`
 - `_resize_region_boundaries(self, left: int, right: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
 - `attach_fragment_arrays(self, *args, rebuild_fragment_arrays, **kwargs)`
+  - Set the `fragment_array` column from `load_fragment_arrays`, which takes the same arguments. A no-op if the column exists, unless `rebuild_fragment_arrays=True`.
 - `bin_regions_into_windows(self, window_size, stride)`
   - Subsets attached fragment arrays to follow each window.
 - `close_handles(self)`
@@ -262,7 +263,9 @@
 - `lift_over(self)`
   - Refuse to lift over an SRDF that still has fragment arrays attached.
 - `load_fragment_arrays(self, n_workers, verbose, max_frag_len: int, generate_weights_callback, fragment_array_callback, fetch_array_kwargs: dict, min_mapq: int)`
-  - Checks each fragments h5's contig lengths against the frame's `ref`, once per h5 per process, and raises `ValueError` on a mismatch.
+  - One `RegionFragmentArray` per row, read from the row's `frag_h5` (a path, opened once per worker process, or a live handle, left open). `fragment_array_callback(fa) -> fa` runs on each array in the worker after loading. Checks each fragments h5's contig lengths against the frame's `ref`, once per h5 per process, and raises `ValueError` on a mismatch.
+- `map_fragment_arrays(self, fn, n_workers, verbose)`
+  - Return a new frame with `fn(fa) -> fa` applied to every attached fragment array in worker processes. The input is not modified. Raises `ValueError` if no arrays are attached.
 - `reorder_columns(self)`
   - Return a frame with `contig`, `start`, `stop`, `sample_id`, `frag_h5` and (if present) `fragment_array` first.
 - `resize_regions(self, new_size)`

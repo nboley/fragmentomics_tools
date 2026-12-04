@@ -1251,7 +1251,35 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         fetch_array_kwargs: dict = None,
         min_mapq: int = None,
     ):
-        """ """
+        """Load one ``RegionFragmentArray`` per row from its ``frag_h5``.
+
+        Each row's region (``contig``, ``start``, ``stop``, ``strand``) is
+        read from that row's fragments h5. ``frag_h5`` may hold a path or a
+        live ``FragmentsH5``. A path is opened once per worker process and
+        closed when the load ends; a live handle is used as is and left open.
+        Every h5 is checked against the frame's ``ref`` before its first
+        read. Arrays come back in genomic order (``is_flipped=False``)
+        whatever the strand.
+
+        :param n_workers: worker processes; None uses every CPU, 1 runs
+            in-process (useful for debugging callbacks).
+        :param verbose: show a progress bar when > 0.
+        :param max_frag_len: drop fragments longer than this.
+        :param generate_weights_callback: passed to
+            ``RegionFragmentArray.from_fragments_h5``; computes per-fragment
+            weights at load time.
+        :param fragment_array_callback: ``fn(fa) -> fa`` applied to each
+            array in the worker, after loading; its return value is stored.
+            Use it to filter while loading, e.g.
+            ``lambda fa: fa.drop_duplicate_fragments()``. To transform
+            arrays that are already attached, use ``map_fragment_arrays``.
+        :param fetch_array_kwargs: extra keyword arguments for the h5 fetch.
+        :param min_mapq: drop fragments below this mapping quality.
+        :return: a Series named ``fragment_array`` on this frame's index.
+
+        ``attach_fragment_arrays(**kwargs)`` takes the same arguments and
+        stores the result in a ``fragment_array`` column.
+        """
         assert self.index.is_unique
         # reset the progress bar
         tqdm._instances.clear()
@@ -1346,13 +1374,47 @@ class SampleAndRegionDataFrame(RegionDataFrame):
 
 
     def attach_fragment_arrays(self, *args, rebuild_fragment_arrays=False, **kwargs):
-        # If we've already attached
+        """Set the ``fragment_array`` column from ``load_fragment_arrays``.
+
+        Takes every ``load_fragment_arrays`` argument, including
+        ``fragment_array_callback``. Modifies this frame and returns it. If
+        the column already exists nothing is loaded, unless
+        ``rebuild_fragment_arrays=True``.
+        """
         if not rebuild_fragment_arrays and "fragment_array" in self.columns:
             return self
 
         fas = self.load_fragment_arrays(*args, **kwargs)
         self["fragment_array"] = fas
         return self
+
+    def map_fragment_arrays(self, fn, n_workers=None, verbose=True):
+        """Return a new frame with ``fn`` applied to every fragment array.
+
+        ``fn(fa) -> fa`` runs in worker processes, as
+        ``fragment_array_callback`` does in ``load_fragment_arrays``, and
+        must return a fragment array. This frame and its arrays are not
+        modified. For example::
+
+            dedup = srdf.map_fragment_arrays(lambda fa: fa.drop_duplicate_fragments())
+
+        :param n_workers: worker processes; None uses every CPU, 1 runs
+            in-process.
+        :param verbose: show a progress bar.
+        """
+        self._check_has_fragment_array()
+
+        # Wrapped in a dict so parallel_apply keeps each array in one cell.
+        def _apply(record):
+            return {"fragment_array": fn(record.fragment_array)}
+
+        mapped = self.parallel_apply(_apply, n_workers=n_workers, verbose=verbose)
+        rv = self.copy()
+        # parallel_apply preserves input order, so assign positionally.
+        rv["fragment_array"] = pd.Series(
+            mapped["fragment_array"].to_numpy(), index=rv.index
+        )
+        return rv
 
     def get_sample_count_bounds(self, num_sd):
         res = []
