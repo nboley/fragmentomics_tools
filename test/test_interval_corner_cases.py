@@ -469,14 +469,21 @@ class TestFromBedsMergedCornerCases:
     """
 
     def test_single_bed(self):
-        """Single-file path delegates to from_bed."""
+        """A single-file path merges too (CHANGELOG B11): overlapping rows
+        collapse into one, with only contig/start/stop/strand and
+        strand="." -- it no longer delegates to from_bed, which would keep
+        both rows along with their name/score/strand columns."""
         with tempfile.TemporaryDirectory() as d:
             path = os.path.join(d, "one.bed")
             with open(path, "w") as fh:
-                fh.write("chr1\t100\t200\n")
-                fh.write("chr1\t300\t400\n")
+                fh.write("chr1\t100\t200\tname1\t0\t+\n")
+                fh.write("chr1\t150\t300\tname2\t0\t-\n")
             result = RegionDataFrame.from_beds_merged([path], ref="hg38")
-            assert len(result) == 2
+            assert len(result) == 1
+            assert list(result.columns) == ["contig", "start", "stop", "strand"]
+            assert int(result.start.iloc[0]) == 100
+            assert int(result.stop.iloc[0]) == 300
+            assert list(result.strand) == ["."]
 
     def test_two_beds_overlapping_merge(self):
         """Two BEDs with overlapping regions get merged."""
