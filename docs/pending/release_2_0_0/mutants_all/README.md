@@ -202,3 +202,6 @@ fixes — but *not* 4a-ii's F3/F4/F7 (never committed; see `4a_ii_fix` above).
   No test calls `iter_region_row`, then or now. It was killed at `1cb184f`
   only through the four SRDF geometry overrides, which called it; 4a-ii
   deleted them. It now has no caller in the library.
+
+M13 (`iter_region_row_drops_ref`) is retired: `iter_region_row` was removed in
+2.0.0, so the mutant has no target.

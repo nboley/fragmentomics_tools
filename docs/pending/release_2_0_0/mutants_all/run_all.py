@@ -211,7 +211,6 @@ _REF_PHASE_REVIEW_MUTANTS = {
  "M10_parent_opens_before_fork": (DF, "        try:\n            if n_workers == 1:\n                res = [", "        for _p in pandas.unique(self[\"frag_h5\"]):\n            resolve_h5(_p)\n        try:\n            if n_workers == 1:\n                res = ["),
  "M11_midpoint0_old": (FA, "return self.region.length - 1 - offset if self.is_flipped else offset", "return offset"),
  "M12_intersect_drops_ref": (RG, "start=start, stop=stop, strand=strand, ref=self.ref", "start=start, stop=stop, strand=strand"),
- "M13_iter_region_row_drops_ref": (DF, "Region(row.contig, row.start, row.stop, ref=self.ref), row", "Region(row.contig, row.start, row.stop), row"),
  "M14_from_h5_checks_hg38": (FA, "check_fragments_h5_ref(fragments_h5, region.ref, [region.chrom])", 'check_fragments_h5_ref(fragments_h5, "hg38", [region.chrom])'),
  "M15_load_checks_hg38": (DF, "check_fragments_h5_ref(h5, self.ref, frame_contigs)", 'check_fragments_h5_ref(h5, "hg38", frame_contigs)'),
  "M16_center_on_summit_relabels": (GE, '    return rdf.drop(columns=["summit"])', '    out = rdf.drop(columns=["summit"]); out.ref = "hg38"; return out'),
