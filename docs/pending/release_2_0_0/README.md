@@ -8,6 +8,13 @@ Delete each one when it is applied or rejected.
   `../dataframe_layering_design.md` for 4a-ii. Apply with
   `git apply docs/pending/release_2_0_0/design_reconciliation_4a_ii/reconciliation.diff`.
   Written against `b3ece21`; needs a pass against the final 4a-ii HEAD.
+- `docs_update_4a_ii/` — patches for `CLAUDE.md`, `API_DOCUMENTATION.md`,
+  `CHANGELOG.md` (new entries B31-B35), `docs/pending/HANDOFF_NEXT.md` and the
+  design doc, verified against `version_2-4a-ii` at `a73cb81`; `ROWS.md` gives
+  the disposition of every `AFTER_4A_II.md` row. Its
+  `dataframe_layering_design.md.diff` touches 3 spots and overlaps
+  `design_reconciliation_4a_ii/reconciliation.diff` at the hunk near line 844.
+  Apply the reconciliation diff first, then carry these 3 spots over by hand.
 - `test_audit/` — test audit of the release test files 4a-ii does not touch
   (grade B-), with its probe scripts. Run a probe with `PYTHONPATH` set to the
   repo root.

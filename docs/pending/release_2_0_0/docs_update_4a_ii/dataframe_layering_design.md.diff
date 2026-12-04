@@ -1,0 +1,49 @@
+--- a/docs/pending/dataframe_layering_design.md	2026-12-04 10:56:43.116440345 +0000
++++ b/docs/pending/dataframe_layering_design.md	2026-12-04 10:57:09.788658323 +0000
+@@ -517,6 +517,16 @@
+ > the mode-based check above already had. Until 4a-ii lands, `shrink_only`
+ > and the per-method dispatch are the code that runs.
+ 
++> **DONE, 2026-12-04 (`34c18cc`, `d8aa783`, `8737d19`).** `can_widen`
++> replaces `shrink_only` (sense inverted, default `False`), exactly as
++> approved. The implementation review (`4a_ii_review.md`) found two
++> divergences from this sketch, both benign: the containment check looks up
++> the parent by **position** (`__geometry_parent_pos__`, carried through
++> `compute`), not by index label — label lookup breaks under a duplicated
++> index, e.g. after binning (D1); and discovery runs **before** the
++> snapshot, not after it, so a frame with no annotation columns returns from
++> `compute` early and pays nothing extra for the rest of the path (D2).
++
+ Four rules govern how layer 2 applies it:
+ 
+ 1. **Discovery.** Layer 2 scans object-dtype columns once per operation and
+@@ -564,6 +574,20 @@
+ > unchanged — 4a-ii, which replaces the overrides with this protocol via the
+ > approved `can_widen`/containment mechanism, has not started.**
+ 
++> **Superseded, 2026-12-04 (`34c18cc`, `d8aa783`, `8737d19`): 4a-ii has
++> landed.** The four SRDF overrides (and the SRDF `lift_over` override) are
++> deleted; every geometry entry point — the four former overrides, plus
++> `truncate_regions`, `center_on_summit` and `center_regions_on_tf_motif`
++> (seven in all) — and `lift_over` now run the single discover ->
++> containment-check -> refuse -> hook path on both `RegionDataFrame` and
++> `SampleAndRegionDataFrame`. Refusal is a typed `AnnotationCannotFollowError`
++> (`ValueError` subclass, picklable) for the containment check; `on_resize`'s
++> own refusals (e.g. `is_flipped=True`, strand mismatch) stay plain
++> `ValueError`, raised inside the hook loop rather than up front — only the
++> containment check is up-front and typed (review finding D3).
++> The reconciled frame, byte-for-byte against `srdf_differential_manifest.tsv`
++> on both the method and free-function paths, is in `4a_ii_review.md` §3.
++
+ **`lift_over` is a third category.** SRDF now **refuses** to lift a frame with
+ fragment arrays attached. Before that guard, the base implementation made no
+ reference to `fragment_array`, so lifting produced new-assembly coordinates
+@@ -844,7 +868,7 @@
+ > |---|---|---|
+ > | **4b** | Annotation-source helpers: `attach_columns`, `attach_prefixed`, the `get_pfm` stack-reduce, the shared orientation implementations | **DEFERRED to after the `version_2` -> `main` merge** (owner, 2026-12-04), alongside the `joblib` consolidation, the `combine_first` ref fix, and `subset_by_region` profiling. Nothing in 4a needs it |
+ > | **4a-i** | Define `PositionalAnnotation`. `RegionFragmentArray` satisfies it. **The four SRDF overrides stay in place and stay the code that runs** | **DONE**: `91f5c32`, `83094df`, `fa1a5e3`, `8ca9232`, `ad8d6f3` |
+-> | **4a-ii** | Flip layer 2 to discovery, up-front refusal and the per-row hook. **Delete the four overrides** | **Contract APPROVED, owner, 2026-12-01** — `can_widen`, structural containment check, `inplace` dropped from the geometry family, `lift_over` generalised. **2026-12-04:** `center_on_summit` and `center_regions_on_tf_motif` go through the same check (seven entry points). **Implementation not started** as of this reconciliation (2026-12-04) |
++> | **4a-ii** | Flip layer 2 to discovery, up-front refusal and the per-row hook. **Delete the four overrides** | **DONE, 2026-12-04** (`34c18cc`, `d8aa783`, `8737d19`; review fix round `7035269`, `b3ece21`) — `can_widen`, structural containment check, `inplace` dropped from the geometry family, `lift_over` generalised, `center_on_summit`/`center_regions_on_tf_motif` go through the same check (seven entry points). Implementation review grade B+ (A- once F1/F2 landed, both now in); see `4a_ii_review.md` |
+ >
+ > **Why 4a splits there. The reason is not diff size.** 4a-i is the only
+ > window in which a *differential* test can exist. While the overrides still
