@@ -77,6 +77,27 @@ class TestMergeOrientsSingleRegion:
         assert twice.is_flipped is True
         assert twice.starts_0.tolist() == once.starts_0.tolist() == [800]
 
+    def test_mixed_flip_states_on_one_region_raises_with_flag_off(self):
+        region = Region("chr1", 0, 1000, "+")
+        unflipped = RegionFragmentArray(
+            starts_0=np.array([100], dtype=np.int32),
+            stops_0=np.array([200], dtype=np.int32),
+            region=region,
+            max_frag_len=511,
+            is_flipped=False,
+        )
+        flipped = RegionFragmentArray(
+            starts_0=np.array([800], dtype=np.int32),
+            stops_0=np.array([900], dtype=np.int32),
+            region=region,
+            max_frag_len=511,
+            is_flipped=True,
+        )
+        with pytest.raises(ValueError):
+            merge_fragment_arrays(
+                [unflipped, flipped], make_data_direction_match_strand=False
+            )
+
 
 class TestDropDuplicateFragmentsStrand:
     def _fa(self, strands):

@@ -1960,6 +1960,13 @@ def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_frag
     regions = list(set(getattr(ar, "region", None) for ar in ars))
     flip_states = set(ar.is_flipped for ar in ars)
 
+    if len(regions) == 1 and regions[0] is not None and len(flip_states) > 1:
+        raise ValueError(
+            "Can not merge members of one region with mixed is_flipped "
+            "states: flipped (oriented) and unflipped (genomic) coordinates "
+            "are not in the same frame."
+        )
+
     region_length = ars[0].length
     if not all(ar.length == region_length for ar in ars):
         raise ValueError("Can not merge regions of differing lengths")

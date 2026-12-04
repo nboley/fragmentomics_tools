@@ -471,6 +471,9 @@ removed.**
   378 notebooks call `merge_fragment_arrays` with `True` or the default.
   Pass `make_data_direction_match_strand=False` to keep the old genomic-order
   result.
+- With the flag off, merging members of one region in mixed `is_flipped`
+  states now raises `ValueError` instead of silently concatenating two
+  coordinate frames (flipped and genomic) into one `FragmentArray`.
 
 **B47. `analysis.strand_bias.calc_tss_cov_bias` is correct on minus-strand
 genes.**
