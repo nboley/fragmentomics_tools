@@ -310,6 +310,10 @@ order.** [Verified]
   The output keeps the input index name and repeats each label once per
   window.
 - A `MultiIndex` raises `ValueError`. Call `reset_index()` first.
+- A column named `index` raises `ValueError`. On `main` its values silently
+  replaced the index labels, and the real index came back as a `level_0`
+  column. [Verified: `test_refuses_column_named_index` in
+  `test/test_region_dataframe_ops.py`]
 
 **B24. `Region.intersect` keeps `ref`.** It built its `Region` without
 `ref`, so it defaulted to hg38. On an hg19 frame, any SRDF fragment-array
