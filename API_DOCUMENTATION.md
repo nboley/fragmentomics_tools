@@ -265,7 +265,7 @@
 - `load_fragment_arrays(self, n_workers, verbose, max_frag_len: int, generate_weights_callback, fragment_array_callback, fetch_array_kwargs: dict, min_mapq: int)`
   - One `RegionFragmentArray` per row, read from the row's `frag_h5` (a path, opened once per worker process, or a live handle, left open). `fragment_array_callback(fa) -> fa` runs on each array in the worker after loading. Checks each fragments h5's contig lengths against the frame's `ref`, once per h5 per process, and raises `ValueError` on a mismatch.
 - `map_fragment_arrays(self, fn, n_workers, verbose)`
-  - Return a new frame with `fn(fa) -> fa` applied to every attached fragment array in worker processes. The input is not modified. Raises `ValueError` if no arrays are attached.
+  - Return a new frame with `fn(fa) -> fa` applied to every attached fragment array in worker processes. `fn` must not modify its argument. Raises `ValueError` if no arrays are attached, or if `fn` returns anything other than a fragment array. An empty frame returns an empty copy.
 - `reorder_columns(self)`
   - Return a frame with `contig`, `start`, `stop`, `sample_id`, `frag_h5` and (if present) `fragment_array` first.
 - `resize_regions(self, new_size)`

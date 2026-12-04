@@ -1393,8 +1393,9 @@ class SampleAndRegionDataFrame(RegionDataFrame):
 
         ``fn(fa) -> fa`` runs in worker processes, as
         ``fragment_array_callback`` does in ``load_fragment_arrays``, and
-        must return a fragment array. This frame and its arrays are not
-        modified. For example::
+        must return a fragment array. ``fn`` must not modify its argument;
+        with ``n_workers=1`` it receives this frame's own arrays, so an
+        in-place ``fn`` would modify them anyway. For example::
 
             dedup = srdf.map_fragment_arrays(lambda fa: fa.drop_duplicate_fragments())
 
@@ -1404,9 +1405,22 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         """
         self._check_has_fragment_array()
 
-        # Wrapped in a dict so parallel_apply keeps each array in one cell.
+        if len(self) == 0:
+            return self.copy()
+
+        from fragmentomics_tools.fragment_array.fragment_array import FragmentArray
+
+        # Wrapped in a dict so parallel_apply keeps each array in one cell;
+        # that wrapper also hides a None return from parallel_apply's own
+        # None guard, so it is checked explicitly here instead.
         def _apply(record):
-            return {"fragment_array": fn(record.fragment_array)}
+            fa = fn(record.fragment_array)
+            if not isinstance(fa, FragmentArray):
+                raise ValueError(
+                    f"fn must return a fragment array, but returned "
+                    f"{fa!r} for row {record.name!r}"
+                )
+            return {"fragment_array": fa}
 
         mapped = self.parallel_apply(_apply, n_workers=n_workers, verbose=verbose)
         rv = self.copy()

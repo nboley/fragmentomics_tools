@@ -57,3 +57,25 @@ def test_map_leaves_the_input_unchanged(small_h5_path):
 def test_map_requires_fragment_arrays(small_h5_path):
     with pytest.raises(ValueError, match="attach_fragment_arrays"):
         make_srdf(small_h5_path).map_fragment_arrays(keep_first, n_workers=1)
+
+
+@pytest.mark.parametrize("n_workers", [1, 2])
+def test_map_none_return_raises(small_h5_path, n_workers):
+    srdf = make_srdf(small_h5_path).attach_fragment_arrays(n_workers=1, verbose=0)
+    with pytest.raises(ValueError, match="fragment array"):
+        srdf.map_fragment_arrays(lambda fa: None, n_workers=n_workers, verbose=0)
+
+
+@pytest.mark.parametrize("n_workers", [1, 2])
+def test_map_non_fragment_array_return_raises(small_h5_path, n_workers):
+    srdf = make_srdf(small_h5_path).attach_fragment_arrays(n_workers=1, verbose=0)
+    with pytest.raises(ValueError, match="fragment array"):
+        srdf.map_fragment_arrays(lambda fa: fa.n_frags, n_workers=n_workers, verbose=0)
+
+
+def test_map_empty_frame_returns_empty_copy(small_h5_path):
+    srdf = make_srdf(small_h5_path).attach_fragment_arrays(n_workers=1, verbose=0)
+    empty = srdf.iloc[:0]
+    got = empty.map_fragment_arrays(keep_first, n_workers=1, verbose=0)
+    assert isinstance(got, SampleAndRegionDataFrame)
+    assert len(got) == 0
