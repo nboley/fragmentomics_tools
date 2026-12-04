@@ -1,4 +1,3 @@
-import functools
 import logging
 from copy import deepcopy
 from functools import wraps
@@ -7,7 +6,6 @@ from typing import ClassVar, List, Union
 import numpy
 import numpy as np
 import pandas
-import scipy
 from scipy.sparse import coo_matrix
 
 import numba
@@ -20,7 +18,6 @@ from ..contig import CONTIG_LENGTHS
 from ..fragment import Fragment
 from ..region import Region
 from .fragment_matrix import RegionFragmentMatrix, FragmentMatrix
-from .fragment_matrix_math import reverse_sum_pool
 
 
 import numpy

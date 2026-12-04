@@ -1,8 +1,7 @@
-import os
 import re
 from dataclasses import dataclass, fields
 from enum import Enum
-from typing import Optional, Sequence, Union
+from typing import Optional
 
 import numpy
 
@@ -15,7 +14,6 @@ from fragmentomics_tools.contig import (
     CONTIG_LENGTHS,
     CONTIGS,
     STANDARD_CHROMS,
-    get_reference_path,
 )
 
 from sequence import one_hot_encode_sequences

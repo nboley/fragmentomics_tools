@@ -1,11 +1,8 @@
 import os
-import copy
 import logging
 import warnings
-from collections import defaultdict
-from functools import reduce
 from itertools import chain
-from typing import Dict, List, Union, Optional, Sequence, Iterable, Tuple
+from typing import List, Union, Optional, Sequence, Iterable
 from zlib import crc32
 import pandas.core.internals
 import numpy
@@ -15,17 +12,13 @@ import pandas as pd
 from smart_open import open
 from scipy.stats.mstats import trimmed_std
 
-from tqdm.contrib.concurrent import process_map
 from tqdm import tqdm
 
 tqdm.pandas()
-from joblib import delayed, Parallel
 
 import multiprocessing
 import threading
-import pickle
 from concurrent.futures import ProcessPoolExecutor
-import traceback
 
 # from tqdm.contrib.concurrent import process_map
 # from p_tqdm import p_map
@@ -36,8 +29,8 @@ import logging
 
 from fragments_h5 import FragmentsH5
 
-from fragmentomics_tools.region import Region, OutOfBoundsError
-from fragmentomics_tools.formats import BedReader, BigWigReader
+from fragmentomics_tools.region import Region
+from fragmentomics_tools.formats import BedReader
 # Pfm import deferred to avoid top-level torch dependency (see motif.py)
 # from fragmentomics_tools.motif import Pfm
 from fragmentomics_tools.util.liftover import RegionLiftOver
