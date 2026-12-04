@@ -922,7 +922,7 @@ class RegionDataFrame(DataFrameBase):
         for r in self.itertuples():
             strand = (
                 None
-                if r.strand in (".", "None", None) or pandas.isnull(r.strand)
+                if pandas.isnull(r.strand) or r.strand in (".", "None", None)
                 else r.strand
             )
             # if "name" in r.columns:

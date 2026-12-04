@@ -173,6 +173,19 @@ def test_rdfs_equal():
     assert not rdf.equals(rdf_different_2)
 
 
+def test_iter_regions_na_strand():
+    """A pd.NA strand yields strand=None instead of raising."""
+    df = pd.DataFrame({
+        "contig": ["chr1", "chr1"],
+        "start": [100, 300],
+        "stop": [200, 400],
+        "strand": pd.array([pd.NA, "+"], dtype="string"),
+    })
+    rdf = RegionDataFrame(df, ref="hg19")
+    regions = list(rdf.iter_regions())
+    assert [r.strand for r in regions] == [None, "+"]
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # Bucket 2 — required-column removal: pandas operations and bed_df
 # ═══════════════════════════════════════════════════════════════════════
