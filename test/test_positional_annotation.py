@@ -249,3 +249,54 @@ class TestFlippedInputIsRefused:
         )
         assert r.returncode == 0, r.stderr
         assert r.stdout.strip() == "REFUSED True"
+
+
+class TestRefusalCrossesProcessBoundaries:
+    """`AnnotationCannotFollowError` must survive pickling. Unpickling calls
+    ``cls(*args)``; when that failed, a refusal raised in a `parallel_apply`
+    worker surfaced as `BrokenProcessPool`, and a plain `multiprocessing.Pool`
+    hung."""
+
+    def test_pickle_round_trip_keeps_type_message_and_fields(self):
+        import pickle
+
+        from fragmentomics_tools.annotation import AnnotationCannotFollowError
+        e = AnnotationCannotFollowError("fragment_array", "resize_regions", "why")
+        back = pickle.loads(pickle.dumps(e))
+        assert type(back) is AnnotationCannotFollowError
+        assert str(back) == str(e)
+        assert (back.column, back.method, back.detail) == (
+            "fragment_array", "resize_regions", "why")
+
+    def test_refusal_in_parallel_apply_worker_reaches_the_caller(self):
+        # In a subprocess with a hard timeout: the failure mode being guarded
+        # includes a hang, which must not wedge the suite.
+        code = (
+            "import numpy as np, pandas as pd\n"
+            "from fragmentomics_tools.annotation import AnnotationCannotFollowError\n"
+            "from fragmentomics_tools.dataframe import RegionDataFrame\n"
+            "from fragmentomics_tools.fragment_array.fragment_array import RegionFragmentArray\n"
+            "from fragmentomics_tools.region import Region\n"
+            "def widen(row):\n"
+            "    f = RegionDataFrame(pd.DataFrame({'contig': ['chr1'],\n"
+            "        'start': [1000], 'stop': [1100], 'strand': ['+']}), ref='hg38')\n"
+            "    f['ann'] = [RegionFragmentArray(np.array([0]), np.array([30]),\n"
+            "        Region('chr1', 1000, 1100, '+', ref='hg38'), max_frag_len=100)]\n"
+            "    f.expand_regions(0, 1)\n"
+            "rdf = RegionDataFrame(pd.DataFrame({'contig': ['chr1'] * 4,\n"
+            "    'start': [0, 10, 20, 30], 'stop': [5, 15, 25, 35]}), ref='hg38')\n"
+            "try:\n"
+            "    rdf.parallel_apply(widen, n_workers=2, verbose=False)\n"
+            "except AnnotationCannotFollowError as e:\n"
+            "    print('TYPED', e.column, e.method)\n"
+            "except BaseException as e:\n"
+            "    print('OTHER', type(e).__name__)\n"
+            "else:\n"
+            "    print('RETURNED')\n"
+        )
+        r = subprocess.run(
+            [sys.executable, "-c", code], cwd=REPO,
+            capture_output=True, text=True, timeout=120,
+        )
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == "TYPED ann expand_regions"

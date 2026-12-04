@@ -69,8 +69,15 @@ class AnnotationCannotFollowError(ValueError):
     def __init__(self, column, method, detail):
         self.column = column
         self.method = method
+        self.detail = detail
         super().__init__(
             f"{method}: column {column!r} holds positional annotations that "
             f"cannot follow this transform; {detail}. Detach the annotation "
             f"(drop the {column!r} column), transform, then re-attach it."
         )
+
+    def __reduce__(self):
+        # Pickle rebuilds from the constructor arguments. The default calls
+        # cls(message), which raises TypeError, so a refusal raised in a
+        # worker became BrokenProcessPool (or a hang in multiprocessing.Pool).
+        return (type(self), (self.column, self.method, self.detail))
