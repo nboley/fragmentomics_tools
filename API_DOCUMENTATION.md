@@ -622,11 +622,32 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 
 ### tracks.py
 
+#### `smooth1d(arr, window_len, filter_shape="uniform", num_std=3, mode="mirror")`
+
+**Location**: tracks.py
+
+**Description**: 1-D moving-window smoothing with a uniform or gaussian
+window. The output has the length of `arr`; it is not trimmed. Near each end
+the window extends past the array and `mode` (a `scipy.ndimage.convolve`
+boundary mode) fills the missing values. With the default `"mirror"`, the
+outer `window_len // 2` positions at each end average real values with
+reflected copies of the values just inside the edge. An even `window_len`
+covers `[i - window_len // 2 + 1, i + window_len // 2]`, one more position to
+the right than to the left. `window_len=None` returns
+`arr` unchanged.
+
 #### `VLine`
 
 **Location**: tracks.py
 
-**Description**: Vertical Line plot object (at an x coordinate)
+**Description**: Vertical Line plot object (at an x coordinate, in data
+coordinates). Fields: `x`, `color`, `alpha`, `linestyle`, `linewidth`.
+
+**Methods**:
+
+- `draw(self, ax)`
+  - Draw the line on `ax`, honouring every field. Track `vlines` and
+    `Tracks.plot(vlines=...)` both draw through it, once each.
 
 #### `Line`
 
@@ -647,15 +668,14 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `__radd__(self, other)`
 - `_materialize_data(self)`
 - `_plot(self, ax)`
-- `_plot_extras(self, ax)`
 - `_plot_left(self, ax_main, ax_right)`
 - `_plot_right(self, ax_main, ax_right)`
 - `chrom(self)`
 - `data(self)`
   - The cached result of self._materialize_data()
 - `label(self)`
-- `plot(self, ax_main, plot_region, ax_right)`
-  - Create a plot of all tracks
+- `plot(self, ax_main, plot_region, ax_right, x_origin, xticks)`
+  - Create a plot of all tracks. `x_origin` and `xticks` as in `Tracks.plot`.
 - `replace(self)`
 - `start(self)`
 - `stop(self)`
@@ -669,8 +689,19 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 
 - `get_igv_link(self, local_mount, region, ipython_link)`
   - Load all tracks into IGV.  Prepends 'local_mout' to track.data
-- `plot(self, plot_region, width, height_multiplier, vlines, out_fname, title, plot_region_coords, sharey)`
+- `plot(self, plot_region, width, height_multiplier, vlines, out_fname, title, plot_region_coords, sharey, x_origin, xticks, xlabel, ylabel)`
   - :param plot_region: Override the regions being plotted
+  - `title`: figure title, placed 4 points above the top track's title.
+  - `x_origin`: data coordinate that x tick labels are measured from, e.g.
+    `L // 2` to label distance from the centre of a length-`L` window.
+    Defaults to the centre of an `"NA"` pseudo-region and to 0 otherwise.
+    Data, `VLine`s and `plot_region` stay in data coordinates.
+  - `xticks`: tick positions relative to `x_origin`; ticks outside the
+    plotted region are dropped. Without them the ticks
+    are 9 evenly spaced positions, or round values around an explicit
+    `x_origin`. Tick labels are integers.
+  - `xlabel`: x label on the tracks that show coordinates (default: the
+    contig name). `ylabel`: y label on every track.
 
 #### `EmptyTrack`
 
@@ -688,6 +719,12 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 
 - `__init__(self, tracks_to_overlay, legend)`
 - `_plot(self, ax)`
+
+Each overlaid track draws its own `vlines` and `lines`. The overlay's
+`vlines` and `lines` start empty and hold only extras added to the overlay.
+A sub-track without a `color` draws in the next `OVERLAY_COLORS` entry that no
+coloured sub-track uses; the sub-tracks are not modified, so repeated renders
+match. A `CoverageTrack` with several coverage types keeps its per-type colours.
 
 #### `VectorTrack`
 
@@ -808,6 +845,30 @@ A peak from position 105 to 109 should be [105, 106, 107, 108]
 #### `CoverageTrack`
 
 **Location**: tracks.py
+
+**Description**: Coverage of a fragment array, or a precomputed 1-D
+coverage array. A fragment array input is filtered by `strand` and
+`fraction` and turned into `coverage_type` coverage; it is not copied. A
+1-D array input is plotted as given; `strand`, `fraction` or
+`n_boot_coverage > 0` with an array raises `ValueError`, as does an array
+that is not 1-D or whose length differs from the region.
+
+Fields beyond `GenomeTrack`:
+
+- `smooth_window=10`: `smooth1d` window; `None` or 0 for none.
+- `n_boot_coverage=0`: number of multinomial resamples drawn behind each
+  line. `seed=None` seeds them; equal seeds give identical plots.
+- `coverage_type="midpoint"`: one of `"midpoint"`, `"fragment"`,
+  `"summed_endpoints"`, `"left_endpoint"`, `"right_endpoint"`, or a tuple
+  of them.
+- `strand`, `fraction`: fragment filters (`"+"`/`"-"`; a named fraction or
+  a `(lo, hi)` length range).
+- `legend_suffix=False`: the legend label is `name`. `True` appends
+  `" | <type> coverage | (<n> sm win)"`.
+- `color`, `scaling_factor`, `linestyle`, `bootstrap_alpha`, `center`,
+  `legend`. `color=None` draws the per-type `coverage_type_to_color` colour:
+  `midpoint` white, `summed_endpoints` `#ffd43b`, `left_endpoint` `#ff6b6b`,
+  `right_endpoint` `#4dabf7`, `fragment` `#51cf66`.
 
 **Methods**:
 
@@ -951,8 +1012,35 @@ Resolution can be either the same as the region or coarser, in which case the ma
 
 **Location**: tracks.py
 
+**Description**: Minus-strand minus plus-strand coverage of a fragment
+array, with a grey zero line. Takes the `CoverageTrack` fields, except that
+`n_boot_coverage > 0` raises `ValueError` (a signed difference cannot be
+resampled) and a 1-D coverage array input raises `ValueError` when plotted.
+
 **Methods**:
 
 - `_build_coverage(self)`
 - `_plot(self, ax)`
+
+#### `StrandSplitCoverageTrack(fa, *, name, colors=STRAND_SPLIT_COLORS, **kwargs)`
+
+**Location**: tracks.py
+
+**Description**: An `OverlaidTracks` of plus-strand coverage (`"fwd
+strand"`), minus-strand coverage (`"rev strand"`) and their difference
+(`"rev - fwd"`, a `CoverageDifferenceTrack`), titled `name`. `**kwargs`
+(e.g. `fraction`, `smooth_window`, `coverage_type`) go to all three;
+`n_boot_coverage` and `seed` go to the two strand tracks only. `colors` is `(fwd, rev, difference)`; the default
+`STRAND_SPLIT_COLORS` reads on a dark background. On an array oriented
+with `make_data_direction_match_strand`, minus is the template strand, so
+the difference is template minus coding.
+
+```python
+track = StrandSplitCoverageTrack(fa, name="TSS", fraction=(40, 80), smooth_window=200)
+L = fa.plot_region.length
+fig, axes = Tracks([track]).plot(
+    x_origin=L // 2, xticks=[-5000, -1000, 0, 1000, 5000],
+    xlabel="Distance from TSS (bp)", ylabel="midpoints",
+)
+```
 
