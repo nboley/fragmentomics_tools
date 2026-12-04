@@ -495,6 +495,19 @@ genes.**
   only through B46.
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
+**B47b. `analysis.strand_bias.calc_gene_cov_bias` is correct on
+minus-strand genes.**
+- A minus-strand `RegionFragmentArray` is now oriented inside the function,
+  and the hand swap of sense and antisense after the fact is removed.
+- Before, on a genomic-order minus-strand array, `[offset:]` trimmed the
+  gene's 3' end instead of its 5' end. With `offset=0` the old results were
+  already correct; with `offset > 0` they were not.
+- A plus-strand gene and its mirror-image minus-strand gene now give
+  identical results, from genomic-order or already-oriented input.
+- A strandless `RegionFragmentArray` raises `TypeError` (was
+  `AssertionError`).
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
+
 **B48. `build_coverage_counts` takes `positions=`.** It selects which of
 `"first"`, `"last"` and `"midpoint"` arrays to build; the default builds all
 three, as before. An unknown name raises `ValueError`. The method now has a

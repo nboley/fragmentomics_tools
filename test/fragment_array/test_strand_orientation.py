@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from fragmentomics_tools.analysis.strand_bias import calc_tss_cov_bias
+from fragmentomics_tools.analysis.strand_bias import calc_gene_cov_bias, calc_tss_cov_bias
 from fragmentomics_tools.fragment_array.fragment_array import (
     FragmentArray,
     RegionFragmentArray,
@@ -177,3 +177,26 @@ class TestBuildCoverageCountsPositions:
     def test_unknown_position_raises(self):
         with pytest.raises(ValueError, match="Unknown positions"):
             self._fa().build_coverage_counts(positions=["mid"])
+
+
+class TestCalcGeneCovBiasStrand:
+    # offset 5000 trims the gene's 5' half: only PLUS_FRAGS midpoints >= 5000
+    # count, which is the same hand count as EXPECTED.
+    @pytest.mark.parametrize("oriented", [False, True], ids=["genomic", "oriented"])
+    @pytest.mark.parametrize("gene_strand", ["+", "-"])
+    def test_mirror_genes_score_identically(self, gene_strand, oriented):
+        frags = PLUS_FRAGS if gene_strand == "+" else _mirror(PLUS_FRAGS)
+        fa = _rfa(0, frags, gene_strand)
+        if oriented:
+            fa = fa.make_data_direction_match_strand()
+        out = calc_gene_cov_bias(fa, (0, 500), offset=5000)
+        assert out.to_dict() == EXPECTED
+
+    def test_zero_offset_counts_whole_gene(self):
+        # Hand count over all PLUS_FRAGS: sense 3, antisense 2.
+        out = calc_gene_cov_bias(_rfa(0, _mirror(PLUS_FRAGS), "-"), (0, 500))
+        assert out.to_dict() == {"sense_cov": 3.0, "anti_sense_cov": 2.0}
+
+    def test_strandless_region_raises(self):
+        with pytest.raises(TypeError):
+            calc_gene_cov_bias(_rfa(0, PLUS_FRAGS, "."), (0, 500))

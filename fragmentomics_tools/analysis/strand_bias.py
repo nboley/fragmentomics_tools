@@ -64,18 +64,18 @@ def calc_gene_cov_bias(
     Parameters
     ----------
     fa
-        FragmentArray-like object with:
-          - .strand attribute ('+' or '-')
-          - subset_fragment_lengths(min_fl, max_fl)
-          - drop_duplicate_fragments()
-          - subset_by_fragment_strand('+ or -')
-          - get_midpoint_coverage_array()
+        A ``RegionFragmentArray`` on a "+" or "-" region is oriented first
+        with ``make_data_direction_match_strand()``, which is a no-op on an
+        array that is already oriented. Orientation swaps fragment strand
+        labels, so afterwards fragment strand "+" is sense and "-" is
+        antisense, and no further swap is needed. Any other array must
+        already be oriented.
     fl_frac : (int, int)
         Fragment length bounds (inclusive, exclusive) to keep, e.g. (40, 60).
     offset : int
-        Number of bases to trim from the start of the midpoint coverage array
-        before summarizing with `cov_score`. This is used to ignore coverage
-        near the TSS or gene boundary.
+        Number of bases to trim from the gene's 5' end of the midpoint
+        coverage array before summarizing with `cov_score`. This is used to
+        ignore coverage near the TSS or gene boundary.
 
     Returns
     -------
@@ -94,6 +94,10 @@ def calc_gene_cov_bias(
     take a 1D coverage array and return a scalar (e.g. mean coverage in the
     region of interest).
     """
+    from fragmentomics_tools.fragment_array.fragment_array import RegionFragmentArray
+    if isinstance(fa, RegionFragmentArray):
+        fa = fa.make_data_direction_match_strand()
+
     # Filter by fragment length and deduplicate
     _fa = fa.subset_fragment_lengths(*fl_frac).drop_duplicate_fragments()
 
@@ -106,16 +110,6 @@ def calc_gene_cov_bias(
     _fa_pos = _fa.subset_by_fragment_strand('+')
     pos_cov_arr = _fa_pos.get_midpoint_coverage_array()[offset:]
     post_pos_cov = cov_score(pos_cov_arr)
-
-    # Re-orient so that anti_sense_cov always refers to the template strand,
-    # independent of the gene's annotation strand.
-
-    if hasattr(fa, 'strand'):
-        if fa.strand == '-':
-            # Swap so anti_sense is still template
-            post_neg_cov, post_pos_cov = post_pos_cov, post_neg_cov
-        else:
-            assert fa.strand == '+', "Unexpected strand value on fragment array"
 
     return pd.Series(
         {
