@@ -347,7 +347,14 @@ def nearest(
     ignore_overlaps : bool
         If True, skip B intervals that overlap A.
     direction : {None, "upstream", "downstream"}
-        Restrict search direction.  None means both.
+        Restrict the search to one side of each A row.  None means both.
+        The side is relative to **A's strand**, as in bedtools
+        ``closest -D a -id`` (upstream) / ``-D a -iu`` (downstream): on a
+        ``"+"`` A, upstream is lower coordinates; on a ``"-"`` A, upstream
+        is higher coordinates.  An A row with strand ``"."`` is treated as
+        ``"+"``.  B's strand plays no part.  An overlapping B (distance 0)
+        lies on neither side and is reported in both directions unless
+        ``ignore_overlaps`` is set.
     same_strand : bool
         If True, search only B intervals on the same strand as the A row
         (bedtools ``closest -s``). A nearer opposite-strand B is skipped,
@@ -368,7 +375,11 @@ def nearest(
     ``bioframe``, which returns the raw gap (0 for both overlapping
     and book-ended).
     """
-    import bioframe
+    if direction not in (None, "upstream", "downstream"):
+        raise ValueError(
+            f"direction={direction!r} is not valid; must be None, "
+            f"'upstream' or 'downstream'"
+        )
 
     _assert_same_ref(a, b)
 
@@ -384,16 +395,6 @@ def nearest(
         cols1=_COLS,
         cols2=_COLS,
     )
-
-    if direction == "upstream":
-        bf_kwargs["ignore_downstream"] = True
-    elif direction == "downstream":
-        bf_kwargs["ignore_upstream"] = True
-    elif direction is not None:
-        raise ValueError(
-            f"direction={direction!r} is not valid; must be None, "
-            f"'upstream' or 'downstream'"
-        )
 
     # Strand is a SEARCH constraint, not a filter on the answer: bedtools
     # `closest -s` finds the nearest same-strand B. Filtering bioframe's
@@ -414,9 +415,31 @@ def nearest(
     else:
         groups = [(all_a, all_b)]
 
+    # Direction is relative to A's strand (bedtools `closest -D a`): on a
+    # "-" A, upstream is HIGHER coordinates. bioframe's ignore_upstream /
+    # ignore_downstream are genomic, so "-" A rows are searched with the two
+    # flags swapped. "." and "+" A rows use genomic orientation, which is how
+    # bedtools -D a treats ".". The bioframe `direction_col` option is not
+    # used because its "." handling is not part of our contract.
+    if direction is None:
+        searches = [(a_rows, b_rows, bf_kwargs) for a_rows, b_rows in groups]
+    else:
+        genomic_upstream = direction == "upstream"
+        is_minus = _strand_values(a) == "-"
+        searches = []
+        for a_rows, b_rows in groups:
+            for minus in (False, True):
+                ignore_down = genomic_upstream != minus
+                searches.append((
+                    a_rows[is_minus[a_rows] == minus],
+                    b_rows,
+                    dict(bf_kwargs, ignore_downstream=ignore_down,
+                         ignore_upstream=not ignore_down),
+                ))
+
     idx = pd.concat(
-        [_closest_subset(a, b, a_rows, b_rows, bf_kwargs)
-         for a_rows, b_rows in groups],
+        [_closest_subset(a, b, a_rows, b_rows, kwargs)
+         for a_rows, b_rows, kwargs in searches],
         ignore_index=True,
     )
 

@@ -109,3 +109,70 @@ class TestNearestSameStrand:
         assert _triples(nearest(a, b, k=2, same_strand=True)) == [
             (0, 1, 51), (0, 2, 201),
         ]
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# H2: direction is relative to A's strand (bedtools closest -D a)
+# ═══════════════════════════════════════════════════════════════════════
+
+# B0 sits at LOWER coordinates than A (gap 500 - 200 = 300 -> 301),
+# B1 at HIGHER coordinates (gap 800 - 600 = 200 -> 201).
+_B_LO_HI = {"contig": ["chr1", "chr1"], "start": [100, 800],
+            "stop": [200, 900], "strand": ["+", "-"]}
+
+
+def _a(strand):
+    return _rdf({"contig": ["chr1"], "start": [500], "stop": [600],
+                 "strand": [strand]})
+
+
+class TestNearestDirection:
+
+    def test_plus_upstream_is_lower(self):
+        assert _triples(nearest(_a("+"), _rdf(_B_LO_HI),
+                                direction="upstream")) == [(0, 0, 301)]
+
+    def test_plus_downstream_is_higher(self):
+        assert _triples(nearest(_a("+"), _rdf(_B_LO_HI),
+                                direction="downstream")) == [(0, 1, 201)]
+
+    def test_minus_upstream_is_higher(self):
+        """On '-', upstream means higher coordinates (bedtools -D a -id)."""
+        assert _triples(nearest(_a("-"), _rdf(_B_LO_HI),
+                                direction="upstream")) == [(0, 1, 201)]
+
+    def test_minus_downstream_is_lower(self):
+        assert _triples(nearest(_a("-"), _rdf(_B_LO_HI),
+                                direction="downstream")) == [(0, 0, 301)]
+
+    def test_unstranded_is_treated_as_plus(self):
+        """bedtools -D a treats a '.' A as '+'."""
+        b = _rdf(_B_LO_HI)
+        assert _triples(nearest(_a("."), b, direction="upstream")) == [(0, 0, 301)]
+        assert _triples(nearest(_a("."), b, direction="downstream")) == [(0, 1, 201)]
+
+    def test_mixed_strands_one_call(self):
+        """'+', '-' and '.' A rows in one frame each get their own orientation."""
+        a = _rdf({"contig": ["chr1"] * 3, "start": [500] * 3, "stop": [600] * 3,
+                  "strand": ["+", "-", "."]})
+        assert _triples(nearest(a, _rdf(_B_LO_HI), direction="upstream")) == [
+            (0, 0, 301), (1, 1, 201), (2, 0, 301),
+        ]
+
+    def test_overlap_is_neither_side(self):
+        """An overlapping B is reported in both directions, distance 0."""
+        b = _rdf({"contig": ["chr1"], "start": [550], "stop": [650],
+                  "strand": ["+"]})
+        for d in ("upstream", "downstream"):
+            assert _triples(nearest(_a("-"), b, direction=d)) == [(0, 0, 0)]
+
+    def test_with_same_strand(self):
+        """'-' A, upstream, same strand: B1 is '-' and higher -> B1.
+
+        Downstream of a '-' A is lower; the only lower B is '+' -> no match.
+        """
+        b = _rdf(_B_LO_HI)
+        assert _triples(nearest(_a("-"), b, direction="upstream",
+                                same_strand=True)) == [(0, 1, 201)]
+        assert _triples(nearest(_a("-"), b, direction="downstream",
+                                same_strand=True)) == [(0, None, None)]
