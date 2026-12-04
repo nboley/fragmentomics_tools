@@ -466,8 +466,8 @@ Every `CoverageTrack` (and `MidpointCoverageTrack`, `EndpointCoverageTrack`,
 coverage tracks of `FragmentArray.make_tracks` and `FragmentArray.plot`.
 To keep the resamples, pass `n_boot_coverage=25`; add `seed=` to make them
 reproducible. `CoverageTrack` also accepts a precomputed 1-D coverage
-array as `input`, plotted as given; `strand` or `fraction` with an array
-raises `ValueError`. It no longer deep-copies a fragment array input.
+array as `input`, plotted as given; `strand`, `fraction` or
+`n_boot_coverage > 0` with an array raises `ValueError`. It no longer deep-copies a fragment array input.
 
 **B62. A `CoverageTrack` legend label is its `name`.** The label was
 `"<name> | <type> coverage | (<n> sm win)"`, and `" | <type> coverage ..."`

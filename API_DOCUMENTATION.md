@@ -847,8 +847,9 @@ A peak from position 105 to 109 should be [105, 106, 107, 108]
 **Description**: Coverage of a fragment array, or a precomputed 1-D
 coverage array. A fragment array input is filtered by `strand` and
 `fraction` and turned into `coverage_type` coverage; it is not copied. A
-1-D array input is plotted as given; `strand` or `fraction` with an array
-raises `ValueError`, as does an array whose length differs from the region.
+1-D array input is plotted as given; `strand`, `fraction` or
+`n_boot_coverage > 0` with an array raises `ValueError`, as does an array
+that is not 1-D or whose length differs from the region.
 
 Fields beyond `GenomeTrack`:
 

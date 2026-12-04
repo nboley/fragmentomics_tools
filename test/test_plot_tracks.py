@@ -201,6 +201,28 @@ def test_coverage_track_array_refuses_strand_or_fraction():
         _render(CoverageTrack(cov, fraction=(40, 80)))
 
 
+def test_coverage_track_array_refuses_bootstrap():
+    density = np.full(REGION_LEN, 1.0 / REGION_LEN)
+    with pytest.raises(ValueError, match="n_boot_coverage needs a fragment array"):
+        _render(CoverageTrack(density, n_boot_coverage=5))
+
+
+def test_coverage_track_array_must_be_1d():
+    with pytest.raises(ValueError, match="must be 1-D"):
+        _render(CoverageTrack(np.ones((2, REGION_LEN)), region=_region()))
+
+
+def test_coverage_track_array_length_must_match_region():
+    with pytest.raises(ValueError, match="!= region length"):
+        _render(CoverageTrack(np.ones(REGION_LEN - 1), region=_region()))
+
+
+def _region():
+    from fragmentomics_tools.region import Region
+
+    return Region("chr1", 1000, 1000 + REGION_LEN)
+
+
 def test_coverage_track_does_not_deep_copy_fragment_array(fa, monkeypatch):
     def _no_deepcopy(memo):
         raise AssertionError("fragment array deep-copied")

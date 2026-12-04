@@ -1145,7 +1145,7 @@ class CoverageTrack(GenomeTrack):
     ``input`` is either a fragment array, from which the track builds
     ``coverage_type`` coverage after applying ``strand`` and ``fraction``, or
     a 1-D array that is plotted as given (``strand`` and ``fraction`` must
-    then be unset). An array input without a ``region`` is drawn on the
+    then be unset, and ``n_boot_coverage`` must be 0). An array input without a ``region`` is drawn on the
     pseudo-region ``Region("NA", 0, len(input))``.
 
     ``n_boot_coverage`` multinomial resamples of the coverage are drawn
@@ -1199,6 +1199,10 @@ class CoverageTrack(GenomeTrack):
             if strand not in (None, (None,)) or fraction is not None:
                 raise ValueError(
                     "strand and fraction need a fragment array; a 1-D coverage array is plotted as given"
+                )
+            if self.n_boot_coverage is not None and self.n_boot_coverage > 0:
+                raise ValueError(
+                    "n_boot_coverage needs a fragment array; a 1-D coverage array has no counts to resample"
                 )
             if len(data) != self.region.length:
                 raise ValueError(
