@@ -430,13 +430,16 @@ the annotation with `RegionDataFrame.from_bed(path, ref=...)`, then use
 - `Region.to_bed3_line`, `to_bed6_line`, `bed_strand` are gone.
   `RegionDataFrame.from_regions(regions, ref=...).save_as_bed(path)` is NOT
   equivalent: it writes 4 columns and strand `.` for every row. For the old
-  3- and 6-column line text, build it with pandas instead:
-  - BED3: `rdf[["contig", "start", "stop"]].to_csv(path, sep="\t", header=False, index=False)`
-  - BED6: `rdf.assign(name=".", score=1000, strand=rdf.strand.fillna(".")) [["contig", "start", "stop", "name", "score", "strand"]].to_csv(path, sep="\t", header=False, index=False)`
+  3- and 6-column line text, build it with pandas instead. Convert to a plain
+  `pandas.DataFrame` first: selecting columns on a `RegionDataFrame` adds
+  `strand` back.
+  - BED3: `pd.DataFrame(rdf)[["contig", "start", "stop"]].to_csv(path, sep="\t", header=False, index=False)`
+  - BED6: `pd.DataFrame(rdf).assign(name=".", score=1000, strand=rdf.strand.fillna("."))[["contig", "start", "stop", "name", "score", "strand"]].to_csv(path, sep="\t", header=False, index=False)`
 - `region.GLOBAL_FASTA_FILE_CACHE`: unused; no replacement.
-- [Verified: `bed_line_migration.py` — old `to_bed3_line`/`to_bed6_line`
-  (strand `+`, `-`, `.`, `None`) and the pandas one-liners above give
-  identical line text]
+- [Verified: `scripts/check_bed_line_migration.py` extracts the two lines
+  above from this file, runs them, and compares the output to the old
+  `to_bed3_line`/`to_bed6_line` (strand `+`, `-`, `.`, `None`); identical
+  line text]
 
 ### Removed: callers only in tests (`7fd847c`)
 
