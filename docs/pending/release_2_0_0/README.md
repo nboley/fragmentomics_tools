@@ -15,6 +15,10 @@ Delete each one when it is applied or rejected.
   `dataframe_layering_design.md.diff` touches 3 spots and overlaps
   `design_reconciliation_4a_ii/reconciliation.diff` at the hunk near line 844.
   Apply the reconciliation diff first, then carry these 3 spots over by hand.
+- `impact_4a_ii/` — external-caller impact of Phase 4a-ii across
+  fragmentomics_tools, biomarker and biomarker-projects: zero live `.py` or
+  notebook callers break or change. Scanner scripts included; the raw hit
+  dumps (1.4 MB) stay in `/efs/analytics/nathanboley/em_evidence/version_2/prerelease/after_4a_ii/`.
 - `test_audit/` — test audit of the release test files 4a-ii does not touch
   (grade B-), with its probe scripts. Run a probe with `PYTHONPATH` set to the
   repo root.
