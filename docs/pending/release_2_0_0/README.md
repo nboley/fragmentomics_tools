@@ -35,4 +35,5 @@ Delete each one when it is applied or rejected.
   repo root.
 - `reviews/` — implementation-review reports for the release branches:
   4a-ii round 1 (B+), intervals fix A (A-), test-audit fixes M1/M2/M5 (B+;
-  its F1-F4 fixed in `6f2ceb2`), bed-strand H3 + L5-L10 (A-).
+  its F1-F4 fixed in `6f2ceb2`), bed-strand H3 + L5-L10 (A-),
+  intervals fix B (B+).
