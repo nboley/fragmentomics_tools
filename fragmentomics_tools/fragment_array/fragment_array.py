@@ -509,25 +509,35 @@ class FragmentArray:
         )
 
     def sorted_copy(self):
-        """Return a copy with fragments sorted by start, stop, weight, the
-        methylation counts and fragment strand. ``self`` is not modified."""
-        keys = [
-            self.starts_0,
-            self.stops_0,
-            self.weights,
+        """Return a copy with fragments sorted by start, stop, fragment
+        strand, the methylation counts and, last, weight. ``self`` is not
+        modified.
+
+        Weight is the last key because ``__eq__`` compares weights with a
+        tolerance and every other field exactly. Two weights within tolerance
+        must not decide the order of fragments that the exact fields can
+        order, or the aligned rows of two equal arrays would not match.
+        """
+        keys = [self.starts_0, self.stops_0]
+        if self.fragment_strands is not None and len(self.fragment_strands) > 0:
+            keys.append(self.fragment_strands)
+        keys += [
             self.num_cpgs,
             self.num_converted_cpgs,
             self.num_cytosines,
             self.num_converted_cytosines,
+            self.weights,
         ]
-        if self.fragment_strands is not None and len(self.fragment_strands) > 0:
-            keys.append(self.fragment_strands)
         # lexsort treats its last key as the primary one.
         srt_idx = numpy.lexsort(keys[::-1])
         return self.mask(srt_idx)
 
     def __eq__(self, other: "FragmentArray"):
         """
+        Fragment order does not matter. Weights compare with
+        ``numpy.allclose`` at its defaults (``rtol=1e-05``, ``atol=1e-08``);
+        every other per-fragment field compares exactly.
+
         Wrapped in bool() because this returns a numpy bool, whose repr
         changed from `True` to `np.True_` in numpy 2.0.
 
@@ -1605,6 +1615,10 @@ class RegionFragmentArray(FragmentArray):
 
     def __eq__(self, other: "RegionFragmentArray"):
         """
+        Fragment order does not matter. Weights compare with
+        ``numpy.allclose`` at its defaults (``rtol=1e-05``, ``atol=1e-08``);
+        every other per-fragment field compares exactly.
+
         Wrapped in bool() because this returns a numpy bool, whose repr
         changed from `True` to `np.True_` in numpy 2.0.
 

@@ -32,6 +32,21 @@ def test_eq_ignores_order_of_fragments_differing_only_by_strand():
     assert bool(a == b)
 
 
+@pytest.mark.parametrize(
+    "field, values",
+    [("num_cpgs", [0, 1]), ("fragment_strands", ["+", "-"])],
+)
+def test_eq_weights_within_tolerance_do_not_decide_order(field, values):
+    """Weights within allclose tolerance, in opposite order, on fragments
+    that differ in an exactly-compared field: the arrays are equal."""
+    a = FragmentArray([1, 1], [20, 20], 100, 511,
+                      weights=[1.0, 1.0 + 1e-5], **{field: values})
+    b = FragmentArray([1, 1], [20, 20], 100, 511,
+                      weights=[1.0 + 1e-5, 1.0], **{field: values})
+    assert bool(a == b)
+    assert bool(b == a)
+
+
 @pytest.mark.parametrize("make", [_fa, _rfa])
 def test_eq_detects_one_changed_fragment(make):
     a = make([1, 5, 9], [20, 30, 40], [1.0, 2.0, 3.0])
