@@ -136,10 +136,6 @@ def _error_if_not_main_thread():
 
 
 
-# windowed_range moved to geometry.py; re-exported for backward compat.
-from fragmentomics_tools.geometry import windowed_range  # noqa: F401
-
-
 def _bytes_to_float(b):
     return float(crc32(b) & 0xFFFFFFFF) / 2**32
 
@@ -1705,10 +1701,6 @@ class SampleAndRegionDataFrame(RegionDataFrame):
             fa.assign_weights(weights)
 
         return self
-
-
-# FlDist moved to fldist.py; re-exported for backward compat.
-from fragmentomics_tools.fldist import FlDist  # noqa: F401
 
 
 class SampleDataFrame(DataFrameBase):

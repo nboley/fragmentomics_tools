@@ -299,7 +299,7 @@
 
 #### `FlDist`
 
-**Location**: fldist.py (still importable from `fragmentomics_tools.dataframe`)
+**Location**: fldist.py (import it from `fragmentomics_tools.fldist`; `fragmentomics_tools.dataframe` no longer exports it)
 
 **Methods**:
 
@@ -369,7 +369,6 @@ Free functions behind the `RegionDataFrame` geometry methods. Called directly on
 - `truncate_regions(rdf, /, left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
   - Shrink each region by `left_amt` and `right_amt`.
 - `windowed_range(start, stop, window_size)`
-  - Also importable from `fragmentomics_tools.dataframe`.
 
 ### annotation.py
 

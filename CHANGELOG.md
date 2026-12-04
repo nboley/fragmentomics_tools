@@ -4,9 +4,8 @@ Compared with `main` / 1.5.0 (`d54fb59`). Drafted from `version_2` at
 `734b267`. Not yet released: `pyproject.toml` still declares `1.5.0`.
 
 2.0.0 is a clean break. Removed methods are gone, with no deprecation period
-and no compatibility shim. Two module moves still re-export from
-`fragmentomics_tools.dataframe` (see B30); everything else that moved must be
-imported from its new home.
+and no compatibility shim. Everything that moved must be imported from its
+new home (see B30).
 
 Every entry carries an evidence tag. **[Verified]** means it was run on both
 `main` and HEAD (scripts under
@@ -313,11 +312,15 @@ is not needed to import or use the library. `environment.yml` keeps
 [Verified: no `pybedtools`, `sklearn`, `intervaltree` or `bioframe` in
 `sys.modules` after importing `dataframe`, `intervals` and `geometry`]
 
-**B30. Moved, still re-exported.** `FlDist` now lives in
-`fragmentomics_tools.fldist` and `windowed_range` in
-`fragmentomics_tools.geometry`. Both are still importable from
-`fragmentomics_tools.dataframe` (`# re-exported for backward compat` in the
-code). Prefer the new homes. [Verified]
+**B30. `FlDist` and `windowed_range` moved; `dataframe` no longer exports
+them.** `FlDist` lives in `fragmentomics_tools.fldist` and `windowed_range`
+in `fragmentomics_tools.geometry`. `from fragmentomics_tools.dataframe import
+FlDist` now raises `ImportError`. Migration:
+`from fragmentomics_tools.fldist import FlDist` and
+`from fragmentomics_tools.geometry import windowed_range`. The owner chose
+the clean break over a shim on 2.0.0 day (2026-12-04); the known callers in
+`biomarker-projects` (3 scripts, 16 notebooks) are migrated in a companion
+branch there.
 
 **Count: 30 breaking or result-changing entries (B1–B30).**
 

@@ -40,8 +40,8 @@ from fragmentomics_tools.dataframe import (
     RegionDataFrame,
     SampleAndRegionDataFrame,
     DataFrameBase,
-    windowed_range,
 )
+from fragmentomics_tools.geometry import windowed_range
 from fragmentomics_tools.region import one_hot_encode_sequences
 
 # ignore a known warning
