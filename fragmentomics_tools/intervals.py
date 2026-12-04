@@ -396,11 +396,10 @@ def nearest(
         cols2=_COLS,
     )
 
-    # Strand is a SEARCH constraint, not a filter on the answer: bedtools
-    # `closest -s` finds the nearest same-strand B. Filtering bioframe's
-    # strand-blind k nearest afterwards (the earlier implementation) dropped
-    # the A row whenever its nearest B was on the opposite strand. So each
-    # A strand is searched against only the B rows it may match.
+    # Strand restricts the search, not the answer: bedtools `closest -s`
+    # returns the nearest same-strand B even when an opposite-strand B is
+    # nearer. So each A strand is searched against only the B rows it may
+    # match.
     all_a = np.arange(len(a))
     all_b = np.arange(len(b))
     if same_strand:
@@ -416,30 +415,19 @@ def nearest(
         groups = [(all_a, all_b)]
 
     # Direction is relative to A's strand (bedtools `closest -D a`): on a
-    # "-" A, upstream is HIGHER coordinates. bioframe's ignore_upstream /
-    # ignore_downstream are genomic, so "-" A rows are searched with the two
-    # flags swapped. "." and "+" A rows use genomic orientation, which is how
-    # bedtools -D a treats ".". The bioframe `direction_col` option is not
-    # used because its "." handling is not part of our contract.
-    if direction is None:
-        searches = [(a_rows, b_rows, bf_kwargs) for a_rows, b_rows in groups]
-    else:
-        genomic_upstream = direction == "upstream"
-        is_minus = _strand_values(a) == "-"
-        searches = []
-        for a_rows, b_rows in groups:
-            for minus in (False, True):
-                ignore_down = genomic_upstream != minus
-                searches.append((
-                    a_rows[is_minus[a_rows] == minus],
-                    b_rows,
-                    dict(bf_kwargs, ignore_downstream=ignore_down,
-                         ignore_upstream=not ignore_down),
-                ))
+    # "-" A, upstream is HIGHER coordinates. bioframe's `direction_col`
+    # orients every A row whose strand is not "-" as "+", which is how
+    # bedtools -D a treats "."; the bedtools differentials pin this. A frame
+    # without a strand column is all "." and so uses genomic orientation.
+    if direction is not None:
+        upstream = direction == "upstream"
+        bf_kwargs.update(ignore_downstream=upstream, ignore_upstream=not upstream)
+        if "strand" in a.columns:
+            bf_kwargs["direction_col"] = "strand"
 
     idx = pd.concat(
-        [_closest_subset(a, b, a_rows, b_rows, kwargs)
-         for a_rows, b_rows, kwargs in searches],
+        [_closest_subset(a, b, a_rows, b_rows, bf_kwargs)
+         for a_rows, b_rows in groups],
         ignore_index=True,
     )
 
