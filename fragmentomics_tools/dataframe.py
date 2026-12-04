@@ -2,7 +2,7 @@ import os
 import copy
 import logging
 import warnings
-from collections import defaultdict
+from collections import Counter, defaultdict
 from functools import reduce
 from itertools import chain
 from typing import Dict, List, Union, Optional, Sequence, Iterable, Tuple
@@ -1565,13 +1565,21 @@ class SampleDataFrame(DataFrameBase):
         """Read a sample sheet with a ``sample_id`` column and an h5 path column.
 
         The path column is ``frag_h5`` or ``h5_path``; ``h5_path`` is renamed
-        to ``frag_h5``. Other columns are kept. ``sample_id`` is read as a
-        string. Paths are stored as strings and opened later, once per worker
-        process, by ``load_fragment_arrays``.
+        to ``frag_h5``. Other columns are kept, in the file's column order.
+        ``sample_id`` is read as a string; a missing, empty, ``NA`` or
+        ``null`` cell raises ``ValueError`` rather than becoming NaN, and so
+        does a duplicate ``sample_id`` row. Paths are stored as strings and
+        opened later, once per worker process, by ``load_fragment_arrays``.
 
-        :param sample_ids: keep only these samples, in this order. Raises
-            ``KeyError`` naming any id not in the file.
+        :param sample_ids: a list of ids to keep, in this order -- not a
+            bare string, and without duplicates. Raises ``KeyError`` naming
+            any id not in the file.
         """
+        if isinstance(sample_ids, str):
+            raise TypeError(
+                f"sample_ids must be a list of ids, not a string: {sample_ids!r}"
+            )
+
         df = pd.read_table(path, dtype={"sample_id": str})
         path_columns = [c for c in ("frag_h5", "h5_path") if c in df.columns]
         if "sample_id" not in df.columns or len(path_columns) != 1:
@@ -1580,12 +1588,23 @@ class SampleDataFrame(DataFrameBase):
                 f"or h5_path; it has {list(df.columns)}"
             )
         df = df.rename(columns={"h5_path": "frag_h5"})
+
+        if df["sample_id"].isna().any():
+            raise ValueError(f"{path} has a missing, empty, NA or null sample_id")
+        dup_rows = sorted(df["sample_id"][df["sample_id"].duplicated()].unique())
+        if dup_rows:
+            raise ValueError(f"{path} has duplicate sample_id rows: {dup_rows}")
+
+        columns = df.columns
         if sample_ids is not None:
             sample_ids = list(sample_ids)
+            dup_ids = sorted(i for i, n in Counter(sample_ids).items() if n > 1)
+            if dup_ids:
+                raise ValueError(f"sample_ids has duplicates: {dup_ids}")
             missing = sorted(set(sample_ids) - set(df["sample_id"]))
             if missing:
                 raise KeyError(f"sample_ids not in {path}: {missing}")
-            df = df.set_index("sample_id").loc[sample_ids].reset_index()
+            df = df.set_index("sample_id").loc[sample_ids].reset_index()[columns]
         return cls(df)
 
     def detach_h5(self):

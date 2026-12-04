@@ -293,7 +293,7 @@
 **Methods**:
 
 - `from_tsv(cls, path, sample_ids)`
-  - Read a sample sheet with `sample_id` and one of `frag_h5` or `h5_path` (renamed to `frag_h5`). `sample_ids` selects and orders rows; an unknown id raises `KeyError`.
+  - Read a sample sheet with `sample_id` and one of `frag_h5` or `h5_path` (renamed to `frag_h5`), keeping the file's column order. Raises `ValueError` on a missing/NA or duplicate `sample_id`. `sample_ids` selects and orders rows, raises `KeyError` on an unknown id, and must be a list without duplicates, not a bare string.
 
 - `close_handles(self)`
   - Close all live HDF5 handles and replace them with file paths.
