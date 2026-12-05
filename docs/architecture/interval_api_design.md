@@ -1,18 +1,13 @@
 # The interval API
 
-> **Status: IMPLEMENTED.** Phases 0-2 are complete and shipped on branch
-> `version_2`. Archived from `docs/pending/` on 2026-10-07; this document now
-> describes what the code *is*, not what was proposed. The five functions live
-> in `fragmentomics_tools/intervals.py`. Gates: design review r1-r4, impl
-> review r1-r5 (A-/A-/A/A/A), test audit with zero wrong assertions, and
-> `merge` byte-identical to `bedtools` on 964,593 real regions.
+> The five functions live in `fragmentomics_tools/intervals.py`. `merge` is
+> byte-identical to `bedtools` on 964,593 real regions (see
+> [`bedtools_equivalence.md`](bedtools_equivalence.md)).
 >
 > The parent design is
-> [`dataframe_layering_design.md`](../pending/dataframe_layering_design.md),
-> still in `docs/pending/`. Its Phase 3 (geometry in
-> `fragmentomics_tools/geometry.py`, `FlDist` in `fldist.py`) is done; Phase 4
-> (the annotation protocol) is in progress — see
-> [`HANDOFF_NEXT.md`](../pending/HANDOFF_NEXT.md).
+> [`dataframe_layering_design.md`](../pending/dataframe_layering_design.md).
+> Its geometry layer is `fragmentomics_tools/geometry.py` and its annotation
+> protocol is `fragmentomics_tools/annotation.py`.
 
 Design for the interval-algebra layer of `fragmentomics_tools`: five free
 functions over region frames, backed by `bioframe`, replacing the thirteen

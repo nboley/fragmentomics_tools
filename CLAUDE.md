@@ -89,7 +89,7 @@ Sanctioned entry points:
 | Merge overlapping intervals | `rdf.intervals.merge()` / `intervals.merge(rdf)` |
 | Nearest neighbours | `a.intervals.nearest(b)` / `intervals.nearest(a, b)` |
 | Connected components | `a.intervals.cluster()` / `intervals.cluster(a)`, or with `b` |
-| Resize / pad regions | `.expand_regions(...)`, `.resize_regions(...)`, `.truncate_regions(...)` — the *methods*; on an SRDF the `geometry` free functions skip the fragment-array coupling |
+| Resize / pad regions | `.expand_regions(...)`, `.resize_regions(...)`, `.truncate_regions(...)`, or the same-named `geometry` free functions — both take one path that follows (or refuses) any attached positional annotation, e.g. fragment arrays |
 | Tile regions into windows | `.bin_regions_into_windows(window_size, stride=...)` — no `mode`; regions must already fit |
 | Attach fragments to regions | `SampleAndRegionDataFrame.attach_fragment_arrays(...)` |
 | Per-region fragment loading | `RegionFragmentArray.from_fragments_h5(...)` |
@@ -175,9 +175,10 @@ forward.
   genomic, so on a flipped array local index 0 is the genomic *right* edge and
   the trims land on the wrong ends. Before the guard this was silent: region
   `1100-3011` returned **6 fragments from the wrong side** where 5 is correct,
-  with a differing `dense_array`, through every SRDF geometry override.
-  **Subset first, orient afterwards** — never the reverse. Owner ruling,
-  2026-11-12: refuse rather than convert, because `truncate` is correct in its
+  with a differing `dense_array`. Every geometry op reaches this guard,
+  because each one's `on_resize` hook delegates to `subset_by_region`.
+  **Subset first, orient afterwards** — never the reverse. It refuses rather
+  than converts, because `truncate` is correct in its
   own frame and is shared by `left_resize`/`right_resize`/`jitter`. It is a
   `raise`, not an `assert`, so `python -O` cannot strip it; do not "tidy" it
   into an assert.
@@ -185,10 +186,9 @@ forward.
   fixture to regenerate.** 911 rows digesting **every**
   `RegionFragmentArray.__init__` field (list derived from the signature) for 8
   SRDF geometry transforms × 4 datasets (`plain`, `weighted`, `reindexed`,
-  `oriented`), captured from the override path, including 8 refusal rows. The
-  relabelled `hg19` dataset was retired on 2026-12-04 by an owner-approved,
-  diff-verified removal of exactly 8 rows. It exists because the layering refactor deletes the override
-  code that is currently the only reference for that behaviour. `status` is part
+  `oriented`), including 8 refusal rows. It is the only reference for SRDF
+  geometry behaviour, and `TestSrdfFrozenReference` checks both the method
+  and the free-function paths against it. `status` is part
   of the comparison keys and `TestSrdfManifestIntegrity` guards coverage and the
   field list, so adding a constructor field fails until someone re-captures
   deliberately. **Never regenerate it to clear a diff** — a `bioframe` change

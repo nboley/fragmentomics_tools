@@ -180,25 +180,20 @@ attach time — `RegionFragmentArray.from_fragments_h5` gained
 is what exposed the band-model preprocess building its regions without a
 `ref` (review finding F2).
 
-**`inplace=` to collapse `get_*`/`attach_*` pairs.** Consistent with
-`center_on_summit`, which already takes it. Verified against pandas 3.0.6:
-`inplace` is not deprecated and emits no warning; Copy-on-Write is permanently
-enabled, so it is an API convenience, not a performance one. The only safe
-implementation is the one `center_on_summit` already uses — now
-`geometry.py:64`, `rdf = rdf if inplace else rdf.copy()`, since Phase 3 moved
-it out of `dataframe.py` — not `return self.join(...)`, which always produces
-a new object regardless of the flag.
+**`inplace=` for `get_*`/`attach_*` pairs — the precedent is gone.** The
+original argument for this convention pointed to `center_on_summit`, which
+took `inplace` before 4a-ii. **4a-ii removed `inplace` from the whole
+geometry family** (`center_on_summit`, `_resize_region_boundaries`,
+`expand_regions`, `truncate_regions`, `resize_regions`) — no production
+caller ever passed `inplace=True`. Verified against pandas 3.0.6: `inplace`
+is not deprecated and emits no warning, but Copy-on-Write is permanently
+enabled, so it was always an API convenience, never a performance one.
 
-> **Forward note, owner decision 2026-12-01.** `inplace` is being dropped
-> from the whole geometry family (`center_on_summit`,
-> `_resize_region_boundaries`, `expand_regions`, `truncate_regions`,
-> `resize_regions`, and their methods) as part of the 4a-ii contract — no
-> production caller ever passed `inplace=True`. **Not yet implemented:**
-> `center_on_summit` still takes `inplace` today. Once 4a-ii lands, this
-> section's appeal to `center_on_summit` as precedent for the
-> *annotation-source* `inplace` convention above no longer holds on its own
-> and needs to be re-argued, or the annotation-source `inplace=` convention
-> dropped too.
+Nothing in code uses the annotation-source `inplace=` convention sketched
+below yet — the annotation-source helpers are Phase 4b, not built. But its
+only cited precedent no longer exists in the geometry family, so the
+argument for keeping it needs to be re-made before 4b starts, or the
+convention dropped. See `OPEN.md`.
 
 ## Annotation: composition, not a value protocol
 
@@ -264,9 +259,8 @@ rules, so it is not free.
 > algebra and fragment-coverage buckets. `dataframe.py` still runs
 > `from joblib import delayed, Parallel` at line 22 but calls neither. The
 > only live `joblib.Parallel` call in the package is
-> `public_data_resources/chromhmm.py:233`. The owner's ruling on the
-> consolidation stands, recorded in `HANDOFF_NEXT.md`: collapse the two helpers
-> and keep `fork`. Its scope needs re-measuring against the code as it is now.
+> `public_data_resources/chromhmm.py:233`. The consolidation
+> stands: collapse the two helpers and keep `fork`. Its scope needs re-measuring against the code as it is now.
 > **Scheduled for after the `version_2` -> `main` merge (owner, 2026-12-04),**
 > alongside 4b, a fix for `combine_first` across refs, and profiling
 > `subset_by_region`.
@@ -316,261 +310,138 @@ about *when*.
 
 ## `SampleAndRegionDataFrame` — the hardest problem
 
-SRDF overrides four layer-2 geometry methods (`expand_regions`,
-`resize_regions`, `_resize_region_boundaries`, `bin_regions_into_windows`) so
-that resizing a region also resizes its fragment arrays. That is layer 2 and
-layer 3 fused by necessity: the geometry is meaningless if the attached
-fragment data does not follow it.
+Resizing a region must resize any fragment data attached to it, or the
+geometry becomes meaningless. Layer 2 cannot know what a fragment array is
+without importing layer 3 — so the two layers are joined through a protocol,
+not through subclass-specific code.
 
-**DECIDED: geometry callbacks.** Fragment arrays become an annotation that
-declares a geometry response — the source supplies `on_resize(...)`, and
-layer 2 invokes it for any attached annotation that declares one. Layer 2
-never learns what a fragment array is; it only knows that some annotations
-care when coordinates move.
+**Geometry callbacks.** A positional annotation declares a geometry response:
+the source supplies `on_resize(region)`, and layer 2 invokes it for every
+attached annotation that declares one. Layer 2 does not know what a fragment
+array is; it only knows that some column values care when coordinates move.
+This generalises to any future positional annotation — a coverage track, a
+per-base score — without touching layer 2 again.
 
-Rationale: the overhead is small, and the resize logic belongs *with* the
-fragment array rather than inside the geometry methods. It also generalises
-— any future annotation whose values are positional (a coverage track, a
-per-base score) needs the same hook, and today would need the same copy-paste
-into the same four methods.
+The alternatives, rejected for this reason:
 
-The rejected alternatives, recorded so they are not re-proposed:
-
-- **Keep the overrides.** Honest about the coupling, but leaves layer 2
-  importing layer 3 concepts, and the next positional annotation repeats it.
-- **Forbid resizing after attachment.** Closer to current reality than it
-  sounds — `expand_regions` on an SRDF with fragments already raises
-  `ValueError` — but shrinking via `resize_regions` is legitimate, so a
-  blanket ban is too strict.
+- **Per-subclass overrides.** Honest about the coupling, but layer 2 ends up
+  importing layer 3 concepts, and every new positional annotation repeats the
+  override on every affected method.
+- **Forbid resizing after attachment.** Too strict: shrinking after
+  attachment is legitimate (only widening is not), so a blanket ban would
+  refuse calls that are safe.
 - **Load fragment arrays lazily.** Removes the coupling by removing the
-  stored state, but pays repeated h5 I/O on every access.
+  stored state, at the cost of repeated h5 I/O on every access.
 
-**`on_resize` receives the new coordinates, nothing more.** One-to-many
-operations like `bin_regions_into_windows` do not require the old frame: the
-row multiplication happens in the frame operation itself — the join duplicates
-each parent's annotation onto every output row — so by the time the hook runs
-it is a plain per-row call needing only that row's new region. The existing
-SRDF override is already written this way:
-`record.fragment_array.subset_by_region(region)`, with `region` being the new
-one.
+**The hook must be able to refuse.** `subset_by_region` can only narrow a
+fragment array; widening requires going back to the h5. Layer 2 enforces this
+with a structural check on coordinates, not a per-method predicate: it
+compares each output row's new span against its parent row's old span, and
+refuses — before calling any hook — if an annotation that cannot widen would
+receive a span wider than its parent's.
 
-The real constraint is different: **the hook must be able to refuse.**
-`subset_by_region` can only narrow a fragment array; widening requires going
-back to the h5. The current override encodes this by rejecting `full` mode
-up front when fragment arrays are attached. So the protocol needs a way for
-an annotation to say "I cannot follow this transform" and have layer 2 raise
-with a useful message, rather than silently producing wrong data. A
-`shrink_only` declaration plus a clear error is enough; nothing richer is
-needed.
+A per-method predicate was tried first and did not hold up: each geometry
+method computed its own "does this call widen?" answer (`expand_regions`
+always said yes; `resize_regions` compared `new_size` to the old length; the
+removed `bin_regions_into_windows(mode=)` checked `mode`). Measured on a
+1000bp region with `window_size=200, stride=100`, the `mode="exact"` check
+accepted a call whose last window actually overhung the region, because the
+mode name did not track what the window math actually produced. The
+structural check does not have this failure mode, because it compares the
+real output coordinates to the real input coordinates, not a method's guess
+about its own behaviour.
 
-> **OPEN at the time this was written, 2026-11-20. RESOLVED by owner ruling,
-> 2026-12-01 — see "The API — DECIDED" below for the approved contract.
-> The analysis in this box is kept because it is the reasoning that produced
-> that contract, not because the mechanism it proposes was the one adopted.**
-> The annotation's boolean says *"I cannot widen"*. It cannot say whether a
-> **given call** widens. That is a property of the operation and often of
-> the data. The overrides encode **four** refusal shapes:
->
-> | Method | Refuses when (arrays attached) |
-> |---|---|
-> | `expand_regions` | always |
-> | `resize_regions(new_size)` | `(self.region_lengths < new_size).any()`, which is **data-dependent** |
-> | `bin_regions_into_windows(mode=)` | `mode not in ("exact", "valid")` — **stale: `mode` was deleted 2026-12-01 (`94de686`); the method now takes `window_size` and an optional `stride` only, and always tiles inside the region** |
-> | `truncate_regions` / `_resize_region_boundaries` | **never**: no refusal exists, and they rely on their callers |
->
-> The three geometry cases become one predicate if widening means *"does any
-> output row request coordinates outside its input row's span?"* rather than
-> *"is the new length greater?"*. That predicate is exactly the **structural
-> containment check** the owner approved: `new.start >= old.start and
-> new.stop <= old.stop` per output row, parent looked up by index. All of
-> this is computable on the OLD frame, which rule 2 below requires.
->
-> **The mode-based check was not equivalent to that predicate, and the gap
-> was a real defect — FIXED, 2026-12-01 (`b72bf36`, `94de686`).** Each
-> window's stop was extended by `window_size - stride`. With `mode="exact"`
-> and `stride < window_size`, the last windows therefore overhung the
-> region's stop. Measured on a 1000-bp region with `window_size=200,
-> stride=100`: the override accepted `"exact"`, and `subset_by_region` then
-> failed on its bare `assert right_amt >= 0`. Under `python -O` the assert
-> was stripped; the override then returned a row at `1900-2100` whose array
-> covered `1900-2000`, with no error. The frozen reference did not exercise
-> this: its only `exact` transform is `bin_256_exact`, where
-> `stride == window_size`. The span predicate refuses this case; the mode
-> check did not. The reverse also held: `"full"` did not widen when the
-> length was already a multiple of `stride` and `stride == window_size`, so
-> the mode check also refused some calls that were safe.
->
-> **The fix (`b72bf36`) stopped the window range early** — `(L - W) // S +
-> 1` windows, not more — and **`mode` itself was then deleted (`94de686`)**:
-> `bin_regions_into_windows` now takes `window_size` and an optional
-> `stride` only, and raises `ValueError` (not `assert`, so `python -O`
-> keeps it) when `window_size % stride`, `length % stride`, or
-> `length < window_size` fails, naming the row and the migration
-> `resize_regions(stride * (region_lengths // stride))`. **That migration is
-> NOT identical to the deleted `mode="valid"` trim** — the function's
-> docstring states the exact divergence, which depends on the parity of both
-> the input and trimmed lengths and on strand, and is on purpose: the new
-> trim centres in 5'->3' space so reverse-complement-equivalent sites line
-> up, where the old rule computed its offset without consulting strand.
-> `mode="full"` had no replacement; it was confirmed dead (one in-repo use,
-> in a test). Every tool surveyed for comparison — `bedtools`, `pybedtools`,
-> `bioframe.binnify`, `GenomicRanges`, numpy/torch/skimage, pyranges —
-> truncates, drops, or is internally inconsistent on this point; this
-> library errors instead because every consumer here feeds fixed-size model
-> inputs and none wants a partial window. That divergence is recorded in the
-> function's own docstring.
->
-> The hook's own widening refusal was also a bare assert and has since been
-> fixed the same way (`3737d50`, 2026-12-01): `subset_by_region`'s left/right
-> trim checks now `raise ValueError` naming the offending trim, so
-> `python -O` keeps them; before the fix, a widening request against a
-> narrower array silently returned the array unchanged. `test_widening_is_refused`
-> now asserts `pytest.raises(ValueError, ...)` directly rather than pinning
-> a strict `xfail(raises=AssertionError)`.
->
-> **SUPERSEDED, 2026-12-01.** The recommendation that used to follow here —
-> keep `shrink_only` a plain `ClassVar[bool]` and have layer 2 compute a
-> per-operation `widens` flag — was not what the owner approved. The
-> approved mechanism needs no per-operation flag at all: layer 2 compares
-> each output row's new coordinates against its parent row's old ones, which
-> is a fact about the two rows, not about which method produced them.
-> `shrink_only` is renamed `can_widen` (sense inverted, default `False`) and
-> stays a plain `ClassVar[bool]`, read the same way rule 2 below describes.
-> See "The API — DECIDED" for the full, approved contract.
+**Seven entry points run through this mechanism.** Five are `geometry.py`
+free functions decorated with `_follows_annotations`: `expand_regions`,
+`truncate_regions`, `resize_regions`, `bin_regions_into_windows`,
+`_resize_region_boundaries`. `expand_regions` and `truncate_regions` both
+delegate to a shared `_shift_boundaries` helper, so neither can bypass the
+other's coupling. `center_on_summit` is a sixth, also decorated, moving a
+region's coordinates without resizing it. `center_regions_on_tf_motif`
+(`dataframe.py`) is the seventh and the only one not a free function: it
+needs a scoring model's output columns before it can compute the new span,
+so it builds the new `start`/`stop`/`strand` itself and calls
+`_apply_geometry` directly, going through the identical containment check and
+hook as the other six. Because it also rewrites `strand`, the hook needs to
+see it: `_apply_geometry` builds each row's new `Region` with
+`iter_regions()`, which carries strand and `ref`, not `iter_region_row()`,
+which does not.
 
-Call sites for the hook are the four methods SRDF currently overrides:
-`expand_regions`, `resize_regions`, `_resize_region_boundaries`,
-`bin_regions_into_windows`.
-
-> **The list above is INCOMPLETE. Reconciled 2026-11-20.**
->
-> - **`truncate_regions` is a fifth entry point.** It has no SRDF override. It
->   reaches the coupling through the polymorphic `_resize_region_boundaries`.
-> - **Two methods move coordinates and have no SRDF override at all:**
->   `center_on_summit` (`geometry.py:58`, delegated from `dataframe.py:554`),
->   and the re-centring at the end of `center_regions_on_tf_motif`
->   (`dataframe.py:684-687`), which also rewrites `strand`. Attached arrays
->   stay at their old extent with no error. Measured on a synthetic SRDF: a
->   row at `1000-2000` with `summit=1700` moved to `1200-2200`, and its array
->   stayed at `1000-2000`. Re-measured 2026-12-04 at `1cb184f`: all 6 rows of
->   a mixed SRDF moved and all 6 arrays stayed behind.
->   **RULED, owner decision 2026-12-04: both go through the 4a-ii layer-2
->   path** — the same structural containment check as the other five entry
->   points, so 4a-ii has **seven**. A centring move that leaves a row's old
->   span is refused, and the error names the remedy: detach the arrays,
->   centre, re-attach. No new mechanism. "Still open" below still defers
->   *where* the motif method lives; that is a separate question.
->   *Implementation requirement for 4a-ii (checked 2026-12-04 at
->   `1cb184f`):* the motif re-centring also rewrites `strand`
->   (`dataframe.py`, `self["strand"] = "+"` then `"-"` where
->   `tf_on_rev_strand`), which the coordinate containment check does not
->   see. `subset_by_region` already handles it through `Region.intersect`,
->   **provided the hook receives the new row's strand**: a `+`/`-` flip makes
->   `intersect` return `None`, so the subset raises; a strandless array takes
->   the new row's strand; a same-strand window keeps it. So 4a-ii must build
->   each row's new region with its strand (as `iter_regions` does, unlike
->   `iter_region_row`), and test a strand-flipping motif move on an SRDF
->   with arrays attached.
-> - **The coupling arrives by two routes, not one.** `expand_regions` and
->   `truncate_regions` reach it through `self._resize_region_boundaries`, so
->   the SRDF override of that method does the subsetting. `resize_regions` and
->   `bin_regions_into_windows` subset in their own overrides, because the
->   geometry free functions never call back into a method. 4a-ii has to
->   replace both routes.
->
-> **The structural containment check approved 2026-12-01 applies uniformly to
-> all seven entry points above** — the four overridden methods,
-> `truncate_regions`, and (owner decision 2026-12-04) `center_on_summit` and
-> `center_regions_on_tf_motif`. It is a fact about the input and output row,
-> not about which method produced them, so none of them needs a special case.
-
-**The API — DECIDED.** A runtime-checkable `Protocol`, not an ABC and not a
-registry. Annotations are plain objects stored in a column; a `Protocol` lets
-layer 2 ask `isinstance(value, PositionalAnnotation)` without the annotation
-inheriting from anything layer 2 owns, which is the whole point of the
-decoupling.
+**The protocol.**
 
 ```python
 @runtime_checkable
 class PositionalAnnotation(Protocol):
-    # Declared as a class attribute, read BEFORE any row is touched.
-    shrink_only: ClassVar[bool]
+    can_widen: ClassVar[bool] = False
 
-    def on_resize(self, region: Region) -> "PositionalAnnotation":
+    def on_resize(self, region: "Region") -> "PositionalAnnotation":
         """Return this annotation transformed onto `region`.
 
-        `region` is the NEW region for this row. Must not mutate self;
-        returns a new annotation (RegionFragmentArray.subset_by_region
-        already has exactly this shape and signature).
+        `region` is the NEW region for this row, built with its strand and
+        ref. Must not mutate self. May return `self` when nothing changes.
         """
 ```
 
-> **Contract APPROVED by the owner, 2026-12-01 — not yet implemented in the
-> code block above.** The code as written in `fragmentomics_tools/annotation.py`
-> at the time of this reconciliation still reads `shrink_only`, matching the
-> sketch above. The owner's approval renames it `can_widen`, with the sense
-> **inverted** (default `False`), and replaces the per-method "does this
-> widen?" predicate with one shared, structural check: layer 2 does
-> snapshot -> compute -> discover -> **containment check**
-> (`new.start >= old.start and new.stop <= old.stop` per output row, parent
-> looked up by index) -> refuse -> hook. This needs no per-operation
-> knowledge of what any geometry method does, so it cannot go stale the way
-> the mode-based check above already had. Until 4a-ii lands, `shrink_only`
-> and the per-method dispatch are the code that runs.
+`fragmentomics_tools/annotation.py` defines this and imports nothing beyond
+`typing`, so layer 2 can import it without pulling in pysam, h5py or the
+fragment-array stack. `RegionFragmentArray` satisfies it with
+`can_widen = False` and `on_resize` delegating to `subset_by_region`. Because
+the protocol has a non-method member, `issubclass` raises `TypeError`;
+discovery uses `isinstance` on values, never on classes.
 
-Four rules govern how layer 2 applies it:
+Layer 2 applies the protocol in four steps, run by `_apply_geometry` for
+every entry point above:
 
-1. **Discovery.** Layer 2 scans object-dtype columns once per operation and
-   collects those whose values satisfy the protocol. Columns that do not are
-   carried through untouched.
-2. **Refusal happens up front, not per row.** Before transforming anything,
-   layer 2 compares the requested transform against each annotation's
-   `shrink_only` (`can_widen` once 4a-ii lands). If any annotation declares
-   it cannot widen and the transform can, it raises immediately, naming the
-   column and the method. **Resolved, owner decision 2026-12-01:** "can
-   widen" is the structural containment check described above, not a
-   per-operation predicate computed by each geometry method. This matches
-   today's behaviour — `expand_regions` on an SRDF with fragments raises
-   before doing work — and it matters because a per-row check would leave
-   the frame half-transformed when row 5000 refuses.
-3. **Ordering is not a concern, because hooks may not observe each other.**
-   Each `on_resize` sees only its own value and the new region. Annotations
-   are therefore independent by construction and may be applied in any order,
-   including in parallel. This is the cheapest available answer to the
-   reviewer's hook-ordering risk: forbid the interdependence rather than
-   specify a resolution order for it.
-4. **One-to-many is already handled by the frame op.** `bin_regions_into_windows`
-   duplicates the parent row onto every output row first; the hook then runs
-   per output row. No fan-out logic lives in the protocol.
+1. **Discover, first.** Before anything else runs, scan the frame's
+   object-dtype columns. A column holds an annotation if at least one of its
+   distinct value *types* satisfies `PositionalAnnotation`. A column whose
+   values are all one scalar kind (string, number, bool, …) is skipped by a
+   C-level `pandas.api.types.infer_dtype` check before the per-value scan, so
+   a frame with no annotations pays only that check. If no column qualifies,
+   `compute` runs directly and nothing below applies.
+2. **Snapshot, then compute.** The input frame's `start`/`stop` are captured,
+   each input row's *position* (not its index label) is attached to a
+   working copy, and `compute` runs on that copy. `compute` may drop or
+   duplicate rows but must carry every column through, including the
+   position marker.
+3. **Refuse up front — for containment only.** Every output row's new span
+   is compared against its parent's old span, the parent found by the
+   carried position, so a duplicate or non-monotonic index does not
+   misattribute a row. If any row fails containment, every annotation column
+   that cannot widen raises `AnnotationCannotFollowError` immediately,
+   before any hook runs, naming the column, the method, and the first
+   offending row. A column whose discovered types disagree — some can
+   widen, some cannot — is treated as unable to widen as a whole: one type
+   that cannot follow is enough to refuse the column.
+4. **Hook.** For every surviving row, each annotation column's value has
+   `on_resize` called with that row's new region, built by `iter_regions` so
+   it carries strand and `ref`. A value that is `None`, or a plain scalar
+   sharing a column with annotations, passes through unchanged. An
+   annotation may still refuse **inside** its own `on_resize` — a flipped
+   fragment array, or a strand flip from `center_regions_on_tf_motif` — and
+   that is an ordinary `ValueError` raised during this step, not the typed,
+   up-front `AnnotationCannotFollowError` of step 3. Hooks are pure and do
+   not observe each other, so a mid-loop refusal here leaves the caller's
+   original frame untouched even though earlier rows' hooks already ran on
+   the (discarded) working copy.
 
-`shrink_only` is a `ClassVar` rather than a method so that rule 2 can be
-evaluated without instantiating or touching data. `RegionFragmentArray` sets
-it `True`; a future per-base score track that can pad with zeros would set it
-`False` and need no other change. **Once 4a-ii lands this becomes `can_widen`,
-inverted: `RegionFragmentArray` sets it `False`, and the pad-with-zeros track
-would set it `True`.**
+The protocol is not specific to `SampleAndRegionDataFrame` or to a column
+named `fragment_array`. Any `RegionDataFrame` subclass, and any column name,
+is discovered the same way: a `RegionFragmentArray` stored under another
+name on a plain `RegionDataFrame` is found and followed (or refused) exactly
+as it would be on an SRDF's `fragment_array` column.
 
-> **The protocol EXISTS; nothing applies it yet. Reconciled 2026-11-20.**
-> Phase 4a-i (`91f5c32`) added `fragmentomics_tools/annotation.py`, which
-> imports nothing beyond `typing`. `RegionFragmentArray` satisfies the protocol
-> structurally, with `shrink_only = True` and `on_resize` delegating to
-> `subset_by_region`. Two details differ from the sketch above. `on_resize`
-> **may return `self`** when nothing changes, so callers must not rely on a
-> distinct object. Its stated preconditions are that the new region lies
-> inside the old one and that strand and `ref` match. Because the protocol has
-> a non-method member, `issubclass` raises `TypeError`, so discovery (rule 1)
-> must use `isinstance` on values. `on_resize` also **refuses an array with
-> `is_flipped=True`** (P1, under Phase 4 below). The four SRDF overrides are
-> still the code that runs. **Status as of this reconciliation, 2026-12-04:
-> unchanged — 4a-ii, which replaces the overrides with this protocol via the
-> approved `can_widen`/containment mechanism, has not started.**
+`can_widen` is a `ClassVar` rather than a method, so step 3 can be evaluated
+without instantiating or touching data. `RegionFragmentArray` sets it
+`False`; a future per-base score track that pads with zeros would set it
+`True` and need no other change to layer 2.
 
-**`lift_over` is a third category.** SRDF now **refuses** to lift a frame with
-fragment arrays attached. Before that guard, the base implementation made no
-reference to `fragment_array`, so lifting produced new-assembly coordinates
-with old-assembly fragments still attached — no error, no warning. The guard
-stops the corruption but does not answer what lifting an annotated frame
-*should* do, which is what this section decides.
+**`lift_over` is a third category.** It refuses to lift a frame carrying any
+positional annotation (fragment arrays, today). Before this guard existed,
+lifting produced new-assembly coordinates with old-assembly fragments still
+attached — no error, no warning. The guard stops the corruption but does not
+answer what lifting an annotated frame *should* do, which is what this
+section decides.
 
 It fits neither `on_resize` nor a positional `on_move`, because both assume
 the annotation survives and needs adjusting. Liftover changes the coordinate
@@ -614,13 +485,14 @@ refusal and turning a hard error into a defined operation.
 > the h5 against the new assembly; and whether sequence-derived annotations
 > (one-hot, GC) are liftable in principle or genuinely must be recomputed.
 
-> **2.0.0: refuse. 2.1+: lift. Owner decisions 2026-12-01.** For 2.0.0,
-> `lift_over` **refuses** whenever any positional annotation is attached,
-> generalising the refusal above (which the code currently keys on
-> `has_fragment_array` specifically) to the same discovery mechanism as "The
-> API — DECIDED" above. **Not yet implemented:** the SRDF still refuses only
-> on `has_fragment_array` until 4a-ii lands.
->
+**2.0.0: refuse. 2.1+: lift.** `lift_over` refuses whenever any positional
+annotation is attached. The refusal is defined once, on
+`RegionDataFrame.lift_over` itself — not as an SRDF-only override — using the
+same discovery scan as geometry (`_positional_columns`). Any
+`RegionDataFrame` subclass carrying a column that satisfies
+`PositionalAnnotation`, under any name, is refused; the check is no longer
+keyed on `has_fragment_array`.
+
 > **Fragment-array liftover is a real feature for 2.1+, not 2.0.0**, so the
 > tag is not gated on it. The facts that forced it: re-aligning to a new
 > reference is usually not possible, so lifting fragments is the practical
@@ -775,23 +647,17 @@ only because every other bucket is exactly accounted for without it.
 > `fragmentomics_tools.dataframe` blocked by a `sys.meta_path` hook, which also
 > rules out transitive paths.
 >
-> **One constraint this section did not anticipate, and it is the important
-> part.** `expand_regions` and `truncate_regions` **cannot** be thin
-> delegators. They dispatch through `self._resize_region_boundaries()`, which
-> is polymorphic: when `self` is an SRDF, the override runs and resizes the
-> attached fragment arrays. A delegator calling the `geometry` free function
-> directly bypasses that override, leaving arrays at their old extent while the
-> region shrinks — **silently**. Those two methods therefore keep their own
-> dispatch, and only their *validation* is shared with the free functions
-> (`check_nonneg_resize_amounts`, `check_truncation_fits` in `geometry.py`).
->
-> The `geometry.expand_regions` / `geometry.truncate_regions` free functions
-> are a live hazard for the same reason and say so in their docstrings: called
-> directly on an SRDF they skip the coupling. For `expand_regions` the bypass
-> is worse than losing coupling, because the SRDF method *refuses* outright
-> when arrays are attached — so the free function silently produces what the
-> method deliberately rejects. `test_bypass_leaves_fragment_arrays_stale` pins
-> the difference.
+> **Superseded, 4a-ii.** `expand_regions` and `truncate_regions` used to need
+> their own dispatch, because they called a polymorphic
+> `self._resize_region_boundaries()` that an SRDF override intercepted;
+> calling the `geometry` free function directly bypassed that override and
+> left attached fragment arrays silently stale. 4a-ii removed the override
+> and gave every geometry free function the coupling directly, through
+> `_follows_annotations`. The method and the free function now take the
+> identical path — `RegionDataFrame.expand_regions` is a thin delegator to
+> `geometry.expand_regions`, like every other entry point — and
+> `test_free_functions_take_the_same_path` pins that there is no longer a
+> difference to bypass.
 >
 > **A measurement worth carrying into Phase 4's review.** Reverting the
 > extraction while keeping all tests gave `3 failed / 615 passed` — the only
@@ -804,48 +670,27 @@ only because every other bucket is exactly accounted for without it.
 
 ### Phase 4 — annotation protocol
 
-> **Status, reconciled 2026-12-04.** 4a-i is **done**. 4a-ii's contract is
-> **approved** (owner, 2026-12-01 — see "The API — DECIDED" above: `can_widen`
-> replacing `shrink_only`, a structural containment check replacing the
-> per-method predicate, `inplace` dropped from the whole geometry family, and
-> `lift_over` refusing on any positional annotation rather than only
-> fragment arrays) but **not yet implemented**:
-> `fragmentomics_tools/annotation.py` still defines `shrink_only`, not
-> `can_widen`, `center_on_summit` still accepts `inplace`, and the four SRDF
-> overrides are still the code that runs. 4a-ii is next. **4b is deferred to
-> after the `version_2` -> `main` merge** (owner, 2026-12-04), alongside the
-> `joblib` consolidation, a fix for `combine_first` across refs, and
-> profiling `subset_by_region`. The live operational record is
-> `HANDOFF_NEXT.md`, "Phase 4 decisions".
+**Status.** 4a-i and 4a-ii are both done. `fragmentomics_tools/annotation.py`
+defines `PositionalAnnotation` with `can_widen`, not `shrink_only`. The four
+`SampleAndRegionDataFrame` geometry overrides are deleted; `center_on_summit`
+and the rest of the geometry family no longer take `inplace`; `lift_over`
+refuses on any positional annotation, defined once on `RegionDataFrame`. 4b
+(the `joblib` consolidation, the `combine_first` ref fix, `attach_columns`/
+`attach_prefixed`, and the `get_pfm` stack-reduce) stays deferred to after the
+`version_2` -> `main` merge.
 
-Sources, and `on_resize` with `shrink_only`. The protocol itself is specified
+Sources, and `on_resize` with `can_widen`. The protocol itself is specified
 above under "Annotation: composition, not a value protocol" and
-"`SampleAndRegionDataFrame` — the hardest problem"; this phase implements that
-specification rather than adding to it.
+"`SampleAndRegionDataFrame` — the hardest problem"; this phase implemented
+that specification rather than adding to it.
 
-> **SCOPE REDUCED, owner decision 2026-10-07.** `lift_over` is **no longer
-> part of this phase**. It becomes its own phase and needs a fresh design
-> first — see the superseded invalidation paragraph under
-> "`SampleAndRegionDataFrame` — the hardest problem". Phase 4 is now annotation
-> sources plus the resize hook, nothing else. Until the lift_over phase is
-> designed, liftover stays restricted to `RegionDataFrame` and the SRDF
-> refusal is the documented contract.
-
-> **Partially superseded, owner decisions 2026-12-01.** `lift_over` is back in
-> scope for 4a-ii, but only as a refusal: the fragment-array-specific guard
-> generalises to refusing on any positional annotation (see "`lift_over` is
-> a third category" above). Actually lifting fragment arrays is a 2.1+
-> feature with an agreed contract, recorded in the same section.
-
-> **PHASE 4 CUT INTO THREE, owner decision 2026-10-08.** Recorded here
-> 2026-11-20. Until then it was recorded only in `HANDOFF_NEXT.md`, which
-> remains the operational record.
+> **PHASE 4 CUT INTO THREE, owner decision 2026-10-08.**
 >
 > | Piece | Content | State |
 > |---|---|---|
 > | **4b** | Annotation-source helpers: `attach_columns`, `attach_prefixed`, the `get_pfm` stack-reduce, the shared orientation implementations | **DEFERRED to after the `version_2` -> `main` merge** (owner, 2026-12-04), alongside the `joblib` consolidation, the `combine_first` ref fix, and `subset_by_region` profiling. Nothing in 4a needs it |
 > | **4a-i** | Define `PositionalAnnotation`. `RegionFragmentArray` satisfies it. **The four SRDF overrides stay in place and stay the code that runs** | **DONE**: `91f5c32`, `83094df`, `fa1a5e3`, `8ca9232`, `ad8d6f3` |
-> | **4a-ii** | Flip layer 2 to discovery, up-front refusal and the per-row hook. **Delete the four overrides** | **Contract APPROVED, owner, 2026-12-01** — `can_widen`, structural containment check, `inplace` dropped from the geometry family, `lift_over` generalised. **2026-12-04:** `center_on_summit` and `center_regions_on_tf_motif` go through the same check (seven entry points). **Implementation not started** as of this reconciliation (2026-12-04) |
+> | **4a-ii** | Flip layer 2 to discovery, up-front refusal and the per-row hook. Delete the four overrides | **DONE** — `34c18cc`, `d8aa783`, `8737d19`. An implementation review found two process gaps, both fixed: a deleted test outside the approved list, restored (`7035269`), and an unpicklable `AnnotationCannotFollowError`, fixed (`b3ece21`) |
 >
 > **Why 4a splits there. The reason is not diff size.** 4a-i is the only
 > window in which a *differential* test can exist. While the overrides still
@@ -1065,19 +910,24 @@ Candidates: its own module outside the layer stack, invoked explicitly; or a
 the choice is safe — nothing in Phases 0-3 touches it — but Phase 4 should not
 try to force it into `on_resize`.
 
-> **Deferring its placement is safe. Its interaction with attached arrays is
-> not. Reconciled 2026-11-20.** On an SRDF, the method's re-centring
-> (`dataframe.py:684-687`) rewrites `start`, `stop` and `strand`, and no
-> override stops it. Attached fragment arrays are left at their old extent
-> with no error. `center_on_summit` has the same hazard. See the call-site
-> note under "the hardest problem".
->
-> **RULED, owner decision 2026-12-04.** 4a-ii routes both `center_on_summit`
-> and `center_regions_on_tf_motif` through the layer-2 containment check (see
-> the call-site note under "the hardest problem"), so a move that would
-> leave attached arrays stale is refused. Separately, `center_on_summit`'s
-> strand-blind *registration* is fixed (owner rule D14; see "Orientation"
-> under Phase 4). Where the motif method *lives* stays open, as above.
+> **Fixed.** Before 4a-ii, re-centring (`dataframe.py:684-687`, now the
+> `recentre` closure inside `center_regions_on_tf_motif`) rewrote `start`,
+> `stop` and `strand` with nothing stopping it, so attached fragment arrays
+> were left at their old extent with no error; `center_on_summit` had the
+> same hazard. Both now route through the layer-2 containment check (see the
+> call-site list under "the hardest problem"), so a move that would leave
+> attached arrays stale is refused instead. Separately, `center_on_summit`'s
+> strand-blind *registration* is fixed (D14; see "Orientation" under Phase
+> 4). Where the motif method *lives* stays open, as above.
+
+**`_critical_bed_columns` serves four jobs.** The one list
+`["contig", "start", "stop"]` on `RegionDataFrame` is the schema declaration,
+the construction check in `__init__` and `from_bed`'s empty-file path, the
+display order in both `reorder_columns`, and the leading columns of `bed_df`
+(what `save_as_bed` writes). Those are separate contracts that coincide.
+Editing the list for one purpose changes the others: hoisting a column for
+display would change what `from_bed` accepts. Split it before changing any
+one of them.
 
 ## Not in scope
 
