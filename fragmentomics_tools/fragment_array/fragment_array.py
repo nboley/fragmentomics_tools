@@ -734,7 +734,12 @@ class FragmentArray:
         return self.shift_and_zero_pad(jitter_value).resize(output_length)
 
     def reverse_strand(self):
-        """Create a copy of self with the strand and fragment matrix reversed"""
+        """Create a copy of self with the data order reversed.
+
+        Fragment coordinates are reflected across the region and every
+        fragment strand label is swapped ("+" <-> "-"), so the labels stay
+        relative to the new reading direction. ``is_flipped`` toggles.
+        """
         starts_0 = self.length - self.stops_0
         stops_0 = self.length - self.starts_0
         fragment_strands = (
@@ -920,31 +925,74 @@ class FragmentArray:
 
         return coverage_array
 
-    # Cache for MultiIndex objects keyed by (split_strand, fl_bands_tuple)
+    # Cache for MultiIndex objects keyed by (strands, fl_bands, positions)
     _coverage_index_cache = {}
 
+    COVERAGE_POSITIONS = ("first", "last", "midpoint")
+
     @staticmethod
-    def _get_coverage_index(strands, fl_bands):
-        """Return a cached MultiIndex for the given strand/fl_band combination."""
-        cache_key = (tuple(strands), tuple(fl_bands))
+    def _get_coverage_index(strands, fl_bands, positions=COVERAGE_POSITIONS):
+        """Return a cached MultiIndex for the given strand/fl_band/position combination."""
+        cache_key = (tuple(strands), tuple(fl_bands), tuple(positions))
         idx = FragmentArray._coverage_index_cache.get(cache_key)
         if idx is None:
-            keys = []
-            for strand in strands:
-                for fl in fl_bands:
-                    keys.append((strand, fl, "first"))
-                    keys.append((strand, fl, "last"))
-                    keys.append((strand, fl, "midpoint"))
+            keys = [
+                (strand, fl, position)
+                for strand in strands
+                for fl in fl_bands
+                for position in positions
+            ]
             idx = pandas.MultiIndex.from_tuples(keys, names=['strand', 'fl_band', 'position'])
             FragmentArray._coverage_index_cache[cache_key] = idx
         return idx
 
-    def build_coverage_counts(self, fl_bands=None, split_strand=True, return_sparse=False):
+    def build_coverage_counts(
+        self, fl_bands=None, split_strand=True, return_sparse=False, positions=None
+    ):
+        """Per-base count arrays, one per (fragment strand, fl band, position).
+
+        Returns a ``pandas.Series`` named ``"coverage"`` with a 3-level
+        ``MultiIndex`` ``(strand, fl_band, position)``. Each value is a count
+        array of length ``self.length`` (a ``SparseIntVector`` when
+        ``return_sparse``).
+
+        - ``strand``: fragment strand, ``"+"`` then ``"-"``; ``"."`` (all
+          fragments) when ``split_strand=False``.
+        - ``fl_band``: each ``(lo, hi)`` of ``fl_bands``, half-open;
+          default one band ``(0, max_frag_len)``.
+        - ``position``: ``"first"`` (first covered base), ``"last"`` (last
+          covered base) or ``"midpoint"``, in that order. ``positions``
+          selects a subset (kept in that order); default all three. An
+          unknown name raises ``ValueError``.
+        """
         if fl_bands is None:
             fl_bands = [(0, self.max_frag_len)]
+        if positions is None:
+            positions = self.COVERAGE_POSITIONS
+        else:
+            if isinstance(positions, str):
+                raise TypeError(
+                    f"positions must be a list/tuple of position names, not a "
+                    f"bare str; got {positions!r} (pass [{positions!r}] for one position)"
+                )
+            unknown = set(positions) - set(self.COVERAGE_POSITIONS)
+            if unknown:
+                raise ValueError(
+                    f"Unknown positions {sorted(unknown)}; choose from {self.COVERAGE_POSITIONS}"
+                )
+            positions = tuple(p for p in self.COVERAGE_POSITIONS if p in positions)
+            if not positions:
+                raise ValueError(
+                    f"positions must select at least one of {self.COVERAGE_POSITIONS}; got an empty selection"
+                )
+        builders = {
+            "first": "get_first_covered_base_array",
+            "last": "get_last_covered_base_array",
+            "midpoint": "get_midpoint_coverage_array",
+        }
 
         strands = ["+", "-"] if split_strand else ['.']
-        cached_index = self._get_coverage_index(strands, fl_bands)
+        cached_index = self._get_coverage_index(strands, fl_bands, positions)
 
         values = []
         for strand in strands:
@@ -954,9 +1002,10 @@ class FragmentArray:
                 sub_rfa = self
             for fl in fl_bands:
                 sub_sub_rfa = sub_rfa.subset_fragment_lengths(*fl)
-                values.append(sub_sub_rfa.get_first_covered_base_array(return_sparse=return_sparse))
-                values.append(sub_sub_rfa.get_last_covered_base_array(return_sparse=return_sparse))
-                values.append(sub_sub_rfa.get_midpoint_coverage_array(return_sparse=return_sparse))
+                for position in positions:
+                    values.append(
+                        getattr(sub_sub_rfa, builders[position])(return_sparse=return_sparse)
+                    )
 
         return pandas.Series(values, index=cached_index, name="coverage")
 
@@ -1017,9 +1066,9 @@ class FragmentArray:
         return self._subset_or_mask(indices, validate_data=validate_data)
 
     def subset_by_fragment_strand(self, strand):
-        """Return two fragment arrays each containing the fragments on either strand.
+        """Return one array holding only the fragments on ``strand`` ("+" or "-").
 
-        if self.fragment_strands is None, then raise an error
+        Raises ``ValueError`` if ``self.fragment_strands`` is None.
         """
         if self.fragment_strands is None:
             raise ValueError(
@@ -1038,10 +1087,20 @@ class FragmentArray:
         mask = self.fragment_strands == strand
         return self.subset(mask, validate_data=False)
 
-    def drop_duplicate_fragments(self):
-        _, indices = np.unique(
-            np.array([self.starts_0, self.stops_0]), axis=1, return_index=True
-        )
+    def drop_duplicate_fragments(self, include_strand=False):
+        """Keep one fragment per distinct (start, stop[, fragment strand]).
+
+        With ``include_strand=False`` (default), the key is (start, stop)
+        only. With ``include_strand=True``, fragment strand is also part of
+        the key when the array has fragment strands, so same-coordinate
+        fragments on opposite strands both survive -- pass this for
+        strand-asymmetry work. The kept fragments come out sorted by the key.
+        """
+        key = [self.starts_0, self.stops_0]
+        if include_strand and self.fragment_strands is not None:
+            _, strand_codes = np.unique(self.fragment_strands, return_inverse=True)
+            key.append(strand_codes.reshape(-1))
+        _, indices = np.unique(np.array(key), axis=1, return_index=True)
         return self.subset(indices)
 
     def split_into_nonoverlapping_fas(self, sample_sizes, seed=None):
@@ -1313,9 +1372,13 @@ class RegionFragmentArray(FragmentArray):
             init_kwargs[k] = getattr(self, k)
         self.init_kwargs = init_kwargs
 
-    @wraps(FragmentArray.reverse_strand)
     def reverse_strand(self):
-        """Create a copy of self with the strand and fragment matrix reversed"""
+        """Create a copy of self read off the opposite strand.
+
+        The data order is reversed, fragment coordinates are reflected across
+        the region, every fragment strand label is swapped ("+" <-> "-"), and
+        the region's strand is flipped. ``is_flipped`` toggles.
+        """
         return (
             super()
             .reverse_strand()
@@ -1323,16 +1386,25 @@ class RegionFragmentArray(FragmentArray):
         )
 
     def make_data_direction_match_strand(self):
+        """Return self oriented 5' -> 3' along the region's strand.
+
+        A minus-strand array is passed through ``reverse_strand()``, which
+        reverses the data, swaps every fragment strand label and relabels the
+        region "+". After orientation, fragment strand "+" means sense to the
+        region and "-" means antisense. A plus-strand array is returned as is.
+
+        Idempotent: an oriented minus-strand array carries strand "+" and
+        ``is_flipped=True``, and is returned unchanged.
+
+        Raises TypeError on a strandless region.
+        """
         if self.strand not in ["+", "-"]:
             raise TypeError(
                 f"Unrecognized strand '{self.strand}' (are you sure that you want to use this function?)"
             )
-        if self.strand == "+" and self.is_flipped:
+        if self.strand == "-":
             return self.reverse_strand()
-        elif self.strand == "-" and not self.is_flipped:
-            return self.reverse_strand()
-        else:
-            return self
+        return self
 
     @wraps(FragmentArray.resize)
     def resize(self, new_size: int):
@@ -1859,18 +1931,39 @@ def frag_len_midpoint_dense_array_to_start_stops(dense_array):
 
 
 def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_fragment_array=False):
+    """Concatenate the fragments of several arrays of equal length.
+
+    With ``make_data_direction_match_strand`` set, every member on a "+" or
+    "-" region is oriented first (see
+    ``RegionFragmentArray.make_data_direction_match_strand``), whatever the
+    number of regions. Members already oriented are left as they are.
+    Strandless members and plain ``FragmentArray`` members are not touched.
+
+    Returns a ``RegionFragmentArray`` when all members share one region and
+    one ``is_flipped`` state (unless ``force_fragment_array``), else a
+    ``FragmentArray``.
+    """
     assert len(ars) > 0
     ars = list(ars)
-    regions = list(set(getattr(ar, "region", None) for ar in ars))
 
-    # only flip data if we're merging arrays across multiple regions
-    if make_data_direction_match_strand and (
-        len(regions) > 1 and regions[0] is not None
-    ):
+    if make_data_direction_match_strand:
         ars = [
-            (ar.make_data_direction_match_strand() if hasattr(ar, "strand") else ar)
+            (
+                ar.make_data_direction_match_strand()
+                if getattr(ar, "strand", None) in ("+", "-")
+                else ar
+            )
             for ar in ars
         ]
+    regions = list(set(getattr(ar, "region", None) for ar in ars))
+    flip_states = set(ar.is_flipped for ar in ars)
+
+    if len(regions) == 1 and regions[0] is not None and len(flip_states) > 1:
+        raise ValueError(
+            "Can not merge members of one region with mixed is_flipped "
+            "states: flipped (oriented) and unflipped (genomic) coordinates "
+            "are not in the same frame."
+        )
 
     region_length = ars[0].length
     if not all(ar.length == region_length for ar in ars):
@@ -1909,7 +2002,12 @@ def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_frag
     else:
         gc = None
 
-    if len(regions) == 1 and regions[0] is not None and not force_fragment_array:
+    if (
+        len(regions) == 1
+        and regions[0] is not None
+        and len(flip_states) == 1
+        and not force_fragment_array
+    ):
         region = regions.pop()
         return RegionFragmentArray(
             starts,
@@ -1918,6 +2016,7 @@ def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_frag
             weights=weights,
             max_frag_len=ars[0].max_frag_len,
             region=region,
+            is_flipped=flip_states.pop(),
             num_cpgs=num_cpgs,
             num_converted_cpgs=num_converted_cpgs,
             num_cytosines=num_cytosines,

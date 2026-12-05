@@ -621,6 +621,133 @@ single `color`, so an uncoloured multi-type `CoverageTrack` (e.g.
 same colour from `OVERLAY_COLORS` as one of its own `coverage_type_to_color`
 entries.
 
+### Strand handling
+
+**B45. `merge_fragment_arrays` orients one-region groups, and
+`make_data_direction_match_strand` is idempotent.**
+- With `make_data_direction_match_strand=True` (the default), every member
+  on a "+" or "-" region is now oriented, whatever the number of distinct
+  regions. Before, orientation ran only when the members spanned more than
+  one region, so a one-gene, minus-strand group stayed in genomic order.
+  Strandless members are left as they are.
+- The one-region result now carries the members' `is_flipped`. It is a
+  `RegionFragmentArray` only when all members share one region and one
+  `is_flipped` state; otherwise it is a `FragmentArray`.
+- `make_data_direction_match_strand()` reverses only a "-" array. An
+  oriented minus-strand array (strand "+", `is_flipped=True`) is returned
+  unchanged. Before, a second call flipped it back to genomic order, so
+  merging an already-oriented member undid its orientation.
+- `apply_uniformity_filter` and `apply_uniformity_filter_simple` pass
+  `make_data_direction_match_strand=False`: their filter indices are applied
+  to each sample's genomic-order array, so the merged array must stay in
+  genomic order. Their results do not change.
+- `bias_correction/model.py:predict_from_rdf_and_sdf` and
+  `bias_correction/data.py:FragmentEndpointsDataset.__init__` also pin
+  `make_data_direction_match_strand=False`, for the same reason: their
+  downstream code (blacklist masking, the join back to a genomic `rdf`)
+  assumes genomic order. Their results do not change.
+- To keep genomic order, pass `make_data_direction_match_strand=False`.
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
+- **Who is affected**: callers that pool one site's fragments across several
+  samples into one merged array (the dominant call shape for this function)
+  now get minus-strand sites oriented when they pass
+  `make_data_direction_match_strand=True` or omit the argument — the two
+  halves of a pooled minus-strand v-plot swap. Up to 36 live `.py` files and
+  378 notebooks call `merge_fragment_arrays` with `True` or the default.
+  Pass `make_data_direction_match_strand=False` to keep the old genomic-order
+  result.
+- With the flag off, merging members of one region in mixed `is_flipped`
+  states now raises `ValueError` instead of silently concatenating two
+  coordinate frames (flipped and genomic) into one `FragmentArray`.
+
+**B46.** Moved to New: see `drop_duplicate_fragments(include_strand=False)`,
+below.
+
+**B47. `analysis.strand_bias.calc_tss_cov_bias` is correct on minus-strand
+genes.**
+- A minus-strand `RegionFragmentArray` is now oriented inside the function
+  before the downstream slice. Before, on a genomic-order minus-strand array
+  the `[length // 2 + offset:]` slice read the gene's upstream side, so
+  `sense_cov` and `anti_sense_cov` measured the wrong region.
+- No hand swap of strand labels follows orientation: `reverse_strand()`
+  already swapped them.
+- Duplicate fragments are now dropped in genomic order, before orientation,
+  with the strand-blind key (start, stop). Before, orientation came first and
+  reversed fragment order, so on an opposite-strand duplicate pair a plus gene
+  kept the sense fragment and its mirror minus gene kept the antisense one.
+- A plus-strand gene and its mirror-image minus-strand gene now give
+  identical results, including on opposite-strand duplicate pairs, from
+  genomic-order or already-oriented input.
+- New `offset=2000` argument replaces the module global `offset`, which is
+  removed. A strandless `RegionFragmentArray` raises `TypeError` (was
+  `AssertionError`).
+- `make_tss_exp_vs_bias_df` deduplicates each gene's array before it merges
+  the genes of an expression bin into one window, and does not deduplicate
+  the merged window. Before, fragments of different genes at the same local
+  offsets shared a dedup key and collapsed: two identical genes lost half
+  their fragments, and genes that differ got wrong scores.
+- `make_tss_exp_vs_bias_df` keeps only plus-strand rows (unchanged).
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
+
+**B47b. `analysis.strand_bias.calc_gene_cov_bias` is correct on
+minus-strand genes.**
+- A minus-strand `RegionFragmentArray` is now oriented inside the function,
+  and the hand swap of sense and antisense after the fact is removed.
+- Before, on a genomic-order minus-strand array, `[offset:]` trimmed the
+  gene's 3' end instead of its 5' end. With `offset=0` the old window was
+  already correct; with `offset > 0` it was not.
+- Duplicate fragments are now dropped in genomic order, before orientation,
+  with the strand-blind key (start, stop). Before, orientation came first and
+  reversed fragment order, so on an opposite-strand duplicate pair a plus gene
+  kept the sense fragment and its mirror minus gene kept the antisense one.
+- A plus-strand gene and its mirror-image minus-strand gene now give
+  identical results, including on opposite-strand duplicate pairs, from
+  genomic-order or already-oriented input.
+- A strandless `RegionFragmentArray` raises `TypeError` (was
+  `AssertionError`).
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
+
+**B47c. `calc_tss_cov_bias` has no `condition` parameter; the library has no
+methylation analysis API.**
+- The signature is now `calc_tss_cov_bias(fa, *, fl_frac, offset=2000)`.
+  `fl_frac` and `offset` are keyword-only, so an old positional call
+  `calc_tss_cov_bias(fa, condition, fl_frac)` raises `TypeError` instead of
+  binding `condition` to `fl_frac`.
+- The `EMSeqMod` branch (keep converted fragments) and the `EMSeqStd` branch
+  (swap fragment strand labels) are removed. Before, the
+  `EMSeqMod` branch raised `NameError`. `make_tss_exp_vs_bias_df` passed each
+  group's *label* as `condition`, so a label named `EMSeqStd` had its sense
+  and antisense counts swapped. Every label is now scored the same way.
+- Conversion filtering stays in the analysis notebooks. The library does not
+  define `make_converted_fa` or `make_single_stranded_mask`. The
+  `FragmentArray` count fields (`num_cpgs`, `num_converted_cpgs`,
+  `num_cytosines`, `num_converted_cytosines`) are unchanged.
+- Callers in `biomarker-projects` (at `5c9237c1`) that reach the library
+  function: `projects/ibd_consolidated/tech_dev/strand_asymmetry/lib.py`
+  re-exports it (import only, no call), and
+  `projects/ibd_consolidated/tech_dev/strand_asymmetry/btd14.round3.ipynb`
+  calls `calc_tss_cov_bias(fa, label, fl_bnd)` positionally; the notebook
+  has no visible import or definition of that name. That call now raises
+  `TypeError`; pass `fl_frac=fl_bnd`. Every other notebook call to
+  `calc_tss_cov_bias`, `make_converted_fa` or `make_single_stranded_mask`
+  uses a definition local to the notebook and is not affected.
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
+
+**B48. `build_coverage_counts` takes `positions=`.** It selects which of
+`"first"`, `"last"` and `"midpoint"` arrays to build; the default builds all
+three, as before. An unknown name raises `ValueError`. A bare `str` (e.g.
+`positions="midpoint"`) raises `TypeError` instead of iterating its
+characters as position names; an empty selection (`positions=[]`) raises
+`ValueError` instead of returning an empty, silently-useless result. The
+method now has a docstring for its return value: a Series with a
+`(strand, fl_band, position)` `MultiIndex`. Results with the default are
+unchanged.
+  [Verified: `test/fragment_array/test_strand_orientation.py`]
+
+**B49. `subset_by_fragment_strand` documentation.** It returns one array, the
+fragments on the given strand. Its docstring and `API_DOCUMENTATION.md` said
+it returned two. Behaviour is unchanged.
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---
@@ -650,6 +777,19 @@ entries.
   `from_fragments_h5`.
 - `RegionDataFrame.concat` and `&` accept a plain DataFrame in any position.
   (`7e54720`)
+- **`drop_duplicate_fragments(include_strand=False)`: new optional
+  parameter.** The default stays (start, stop), unchanged from before this
+  branch. `include_strand=True` opts in to keying on (start, stop, fragment
+  strand) too, so same-coordinate fragments on opposite strands both survive;
+  same-strand duplicates still collapse to one. Arrays without fragment
+  strands are unchanged either way.
+  `background_model.band_model.preprocess` (with `dedup=True`),
+  `background_model.simulator.measure` and `scripts/ctcf/ctcf_pileup_run.py`
+  pass `include_strand=False` explicitly, documenting intent.
+  `scripts/band_model/count_region_fragments.py` works on raw coordinate
+  arrays and keeps its own (start, stop) key.
+  [Verified: `test/fragment_array/test_strand_orientation.py`,
+  `tests/test_simulator_measure.py`]
 
 ## Known limits (not fixed in 2.0.0)
 

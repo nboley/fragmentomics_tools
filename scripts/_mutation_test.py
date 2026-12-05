@@ -203,8 +203,8 @@ MUTATIONS = [
     # M13: subset_fragment_lengths(l_min, l_max) -- half-open drops L_MAX
     ("M13", "half-open drops L_MAX=180",
      "background_model/simulator/measure.py",
-     "    fa = fa.drop_duplicate_fragments().subset_fragment_lengths(l_min, l_max + 1)",
-     "    fa = fa.drop_duplicate_fragments().subset_fragment_lengths(l_min, l_max)"),
+     "    fa = fa.drop_duplicate_fragments(include_strand=False).subset_fragment_lengths(l_min, l_max + 1)",
+     "    fa = fa.drop_duplicate_fragments(include_strand=False).subset_fragment_lengths(l_min, l_max)"),
 
     # M16: right_pad=l_max (drops HEX_HALF, truncates overhang coverage)
     ("M16", "right_pad=l_max instead of l_max+HEX_HALF",
@@ -283,16 +283,16 @@ MUTATIONS = [
      '        seq = reference_fasta.fetch(self.chrom, start, stop).encode()\n        if len(seq) != stop - start:\n            seq = seq + b"N" * (stop - start - len(seq))\n        return seq'),
 
     # M35: dedup key includes strand (library)
-    ("M35", "dedup key includes strand (library)",
-     "fragmentomics_tools/fragment_array/fragment_array.py",
-     "    def drop_duplicate_fragments(self):\n        _, indices = np.unique(\n            np.array([self.starts_0, self.stops_0]), axis=1, return_index=True\n        )\n        return self.subset(indices)",
-     '    def drop_duplicate_fragments(self):\n        strand_code = np.asarray([1 if s == "+" else 0 for s in self.fragment_strands])\n        _, indices = np.unique(\n            np.array([self.starts_0, self.stops_0, strand_code]), axis=1, return_index=True\n        )\n        return self.subset(indices)'),
+    ("M35", "dedup key includes strand",
+     "background_model/simulator/measure.py",
+     "    fa = fa.drop_duplicate_fragments(include_strand=False).subset_fragment_lengths(l_min, l_max + 1)",
+     "    fa = fa.drop_duplicate_fragments(include_strand=True).subset_fragment_lengths(l_min, l_max + 1)"),
 
     # M36: skip the length filter entirely
     ("M36", "skip the length filter entirely",
      "background_model/simulator/measure.py",
-     "    fa = fa.drop_duplicate_fragments().subset_fragment_lengths(l_min, l_max + 1)",
-     "    fa = fa.drop_duplicate_fragments()"),
+     "    fa = fa.drop_duplicate_fragments(include_strand=False).subset_fragment_lengths(l_min, l_max + 1)",
+     "    fa = fa.drop_duplicate_fragments(include_strand=False)"),
 
     # M39: VOID (see VOID below) -- the one-empty-strand raise was deleted by
     # owner decision 2026-10-08, so the pattern no longer exists in the source.

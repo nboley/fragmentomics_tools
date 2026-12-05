@@ -431,8 +431,8 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `__radd__(self, other)`
 - `__repr__(self)`
 - `__str__(self)`
-- `_get_coverage_index(strands, fl_bands)`
-  - Return a cached MultiIndex for the given strand/fl_band combination.
+- `_get_coverage_index(strands, fl_bands, positions)`
+  - Return a cached MultiIndex for the given strand/fl_band/position combination.
 - `_get_covered_base_array(self, positions_attr, weights_attr, return_sparse)`
 - `_ones_if_none(self, _x)`
 - `_replace(self, validate_data: bool)`
@@ -446,14 +446,16 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `arr(self)`
 - `assign_weights(self, weights)`
   - Assign per-fragment weights with a length check.
-- `build_coverage_counts(self, fl_bands, split_strand, return_sparse)`
+- `build_coverage_counts(self, fl_bands, split_strand, return_sparse, positions)`
+  - Series named `coverage`, `MultiIndex` `(strand, fl_band, position)`: one per-base count array per fragment strand (`"+"`, `"-"`; `"."` when `split_strand=False`), half-open fl band and position (`"first"`, `"last"`, `"midpoint"`). `positions` builds only the named positions; default all three.
 - `dense_array(self)`
   - Returns a dense array who's axes are fragment_length/midpoint over the region
 - `downsampled(self, n, random_state)`
   - :param n: number of fragments to keep
 - `downsampled_frag_lens(self, frag_len_acceptance_prbs)`
   - Downsample self where the acceptance probability for a fragment is taken from frag_len_acceptance_prbs.
-- `drop_duplicate_fragments(self)`
+- `drop_duplicate_fragments(self, include_strand=False)`
+  - Keep one fragment per distinct (start, stop); strand is also part of the key when `include_strand=True` and the array has fragment strands, so same-coordinate fragments on opposite strands both survive. Pass `include_strand=True` for strand-asymmetry work.
 - `first_covered_base_counts(self)`
 - `first_covered_bases_0(self)`
 - `frag_str(frags)`
@@ -493,7 +495,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `resize_offset(self, new_size: int, region)`
   - Return the integer offset for fragment starts/ends when asking for
 - `reverse_strand(self)`
-  - Create a copy of self with the strand and fragment matrix reversed
+  - Copy with the data order reversed, fragment coordinates reflected and every fragment strand label swapped ("+" <-> "-"). `is_flipped` toggles.
 - `right_resize(self, new_length)`
   - Resize self to new_length by modifying self.stop
 - `sample_with_replacement(self, n)`
@@ -509,7 +511,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `subset(self, indices, validate_data)`
   - Return a subset of self for the fragmnets in indices.
 - `subset_by_fragment_strand(self, strand)`
-  - Return two fragment arrays each containing the fragments on either strand.
+  - Return one array holding only the fragments on `strand` ("+" or "-"). Raises `ValueError` if the array has no fragment strands.
 - `subset_fragment_lengths(self, min_frag_len, max_frag_len)`
 - `truncate(left_amt, right_amt)`
   - Make self smaller by left_amt and/or right_amt. Raises `ValueError` if either amount is negative.
@@ -550,6 +552,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
   - Convenience function to add a region toa  base fragmnet array
 - `is_minus_strand(self)`
 - `make_data_direction_match_strand(self)`
+  - Orient 5' -> 3' along the region's strand: a "-" array goes through `reverse_strand()`, which also swaps every fragment strand label and relabels the region "+". After orientation, fragment strand "+" means sense to the region. Idempotent. Raises `TypeError` on a strandless region.
 - `mask_overlapping_fragments(self, mask_regions, expansion)`
 - `midpoint(self)`
 - `midpoint_0(self)`
@@ -563,7 +566,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `resize_offset(self, new_size: int)`
   - Return the offset for fragment starts/ends when asking for a resize of this region
 - `reverse_strand(self)`
-  - Create a copy of self with the strand and fragment matrix reversed
+  - Copy read off the opposite strand: data order reversed, fragment coordinates reflected, every fragment strand label swapped ("+" <-> "-"), region strand flipped. `is_flipped` toggles.
 - `shift_and_zero_pad(self, shift_amt)`
 - `start(self)`
 - `starts(self)`
@@ -577,6 +580,8 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 
 #### Module functions
 
+- `merge_fragment_arrays(ars, make_data_direction_match_strand, force_fragment_array)`
+  - Concatenate the fragments of equal-length arrays. With `make_data_direction_match_strand=True` (default), every "+"/"-" member is oriented first, whatever the region count; already-oriented members are not flipped again. Returns a `RegionFragmentArray` when all members share one region and one `is_flipped` state.
 - `check_fragments_h5_ref(fragments_h5, ref, contigs)`
   - Raise `ValueError` if `fragments_h5` was aligned to another ref. Compares the h5's recorded contig lengths with `CONTIG_LENGTHS[ref]`; `ref="NA"` is not checked.
 

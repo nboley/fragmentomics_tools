@@ -339,7 +339,8 @@ class BackgroundModelModule(L.LightningModule):
             srdf.groupby("gene_id")
             .progress_apply(
                 lambda x: merge_fragment_arrays(
-                    [fa.drop_duplicate_fragments() for fa in x.fragment_array]
+                    [fa.drop_duplicate_fragments() for fa in x.fragment_array],
+                    make_data_direction_match_strand=False,
                 )
             )
             .rename("fragment_array")

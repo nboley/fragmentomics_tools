@@ -11,42 +11,60 @@ import pandas as pd
 if TYPE_CHECKING:
     from fragmentomics_tools.dataframe import DataFrameBase
 
-offset = 2000
-
 
 def cov_score(x):
     return np.sum(x)
 
 
-def calc_tss_cov_bias(fa, condition, fl_frac):
-    from fragmentomics_tools.fragment_array.fragment_array import (
-        _switch_plus_with_minus_and_minus_with_plus,
-        RegionFragmentArray,
-    )
-    _fa = fa.subset_fragment_lengths(*fl_frac).drop_duplicate_fragments()
-    if condition == 'EMSeqMod':
-        _fa = make_converted_fa(_fa)
-    if condition in ['EMSeqStd']:
-        _fa.fragment_strands = _switch_plus_with_minus_and_minus_with_plus(_fa.fragment_strands)
+def _dedup_then_orient(fa):
+    """Drop duplicate fragments in genomic order, then orient.
+
+    The strand-blind dedup key keeps the first fragment of each duplicate
+    group, and orientation reverses fragment order, so deduplicating after
+    orientation would let the gene's strand decide which fragment of an
+    opposite-strand pair survives. An already-oriented
+    ``RegionFragmentArray`` is returned to genomic order first. Any other
+    array is deduplicated as it is.
+    """
+    from fragmentomics_tools.fragment_array.fragment_array import RegionFragmentArray
+    if not isinstance(fa, RegionFragmentArray):
+        return fa.drop_duplicate_fragments()
+    if fa.is_flipped:
+        fa = fa.reverse_strand()
+    return fa.drop_duplicate_fragments().make_data_direction_match_strand()
+
+
+def calc_tss_cov_bias(fa, *, fl_frac, offset=2000):
+    """Sense and antisense midpoint coverage downstream of a TSS.
+
+    The TSS sits at ``length // 2``. Coverage counts fragment midpoints at
+    least ``offset`` bases downstream of it, in the gene's 5' -> 3'
+    direction.
+
+    Duplicate fragments (strand-blind key) are dropped in genomic order, and
+    then a ``RegionFragmentArray`` on a "+" or "-" region is oriented with
+    ``make_data_direction_match_strand()``; an already-oriented input gives
+    the same result. Orientation swaps fragment strand labels, so
+    afterwards fragment strand "+" is sense and "-" is antisense, and no
+    further swap is needed. Any other array (for example a merged
+    ``FragmentArray``) must already be oriented.
+
+    Returns a Series with ``anti_sense_cov`` and ``sense_cov``.
+    """
+    return _tss_cov(_dedup_then_orient(fa), fl_frac, offset)
+
+
+def _tss_cov(fa, fl_frac, offset):
+    """``calc_tss_cov_bias`` on an array already deduplicated and oriented."""
+    _fa = fa.subset_fragment_lengths(*fl_frac)
     tss_pos = _fa.length//2
-    _fa_neg = _fa.subset_by_fragment_strand('-')
-    post_neg_cov = cov_score(_fa_neg.get_midpoint_coverage_array()[tss_pos+offset:])
-    pre_neg_cov = cov_score(_fa_neg.get_midpoint_coverage_array()[:tss_pos-offset])
-    
-    _fa_pos = _fa.subset_by_fragment_strand('+')
-    post_pos_cov = cov_score(_fa_pos.get_midpoint_coverage_array()[tss_pos+offset:])
-    pre_pos_cov = cov_score(_fa_pos.get_midpoint_coverage_array()[:tss_pos-offset])
-
-    if isinstance(fa, RegionFragmentArray):
-        if fa.strand == '-':
-            post_neg_cov, post_pos_cov = post_pos_cov, post_neg_cov
-        else:
-            assert fa.strand == '+'
-
-    return pd.Series(dict(anti_sense_cov=post_neg_cov, sense_cov=post_pos_cov))
-
-    score = post_neg_cov/(post_neg_cov+post_pos_cov)
-    return score
+    anti_sense_cov = cov_score(
+        _fa.subset_by_fragment_strand('-').get_midpoint_coverage_array()[tss_pos+offset:]
+    )
+    sense_cov = cov_score(
+        _fa.subset_by_fragment_strand('+').get_midpoint_coverage_array()[tss_pos+offset:]
+    )
+    return pd.Series(dict(anti_sense_cov=anti_sense_cov, sense_cov=sense_cov))
 
 
 def calc_gene_cov_bias(
@@ -60,18 +78,19 @@ def calc_gene_cov_bias(
     Parameters
     ----------
     fa
-        FragmentArray-like object with:
-          - .strand attribute ('+' or '-')
-          - subset_fragment_lengths(min_fl, max_fl)
-          - drop_duplicate_fragments()
-          - subset_by_fragment_strand('+ or -')
-          - get_midpoint_coverage_array()
+        Duplicate fragments (strand-blind key) are dropped in genomic order,
+        and then a ``RegionFragmentArray`` on a "+" or "-" region is oriented
+        with ``make_data_direction_match_strand()``; an already-oriented
+        input gives the same result. Orientation swaps fragment strand
+        labels, so afterwards fragment strand "+" is sense and "-" is
+        antisense, and no further swap is needed. Any other array must
+        already be oriented.
     fl_frac : (int, int)
         Fragment length bounds (inclusive, exclusive) to keep, e.g. (40, 60).
     offset : int
-        Number of bases to trim from the start of the midpoint coverage array
-        before summarizing with `cov_score`. This is used to ignore coverage
-        near the TSS or gene boundary.
+        Number of bases to trim from the gene's 5' end of the midpoint
+        coverage array before summarizing with `cov_score`. This is used to
+        ignore coverage near the TSS or gene boundary.
 
     Returns
     -------
@@ -90,8 +109,7 @@ def calc_gene_cov_bias(
     take a 1D coverage array and return a scalar (e.g. mean coverage in the
     region of interest).
     """
-    # Filter by fragment length and deduplicate
-    _fa = fa.subset_fragment_lengths(*fl_frac).drop_duplicate_fragments()
+    _fa = _dedup_then_orient(fa).subset_fragment_lengths(*fl_frac)
 
     # Negative-strand (rev / anti-sense) coverage
     _fa_neg = _fa.subset_by_fragment_strand('-')
@@ -102,16 +120,6 @@ def calc_gene_cov_bias(
     _fa_pos = _fa.subset_by_fragment_strand('+')
     pos_cov_arr = _fa_pos.get_midpoint_coverage_array()[offset:]
     post_pos_cov = cov_score(pos_cov_arr)
-
-    # Re-orient so that anti_sense_cov always refers to the template strand,
-    # independent of the gene's annotation strand.
-
-    if hasattr(fa, 'strand'):
-        if fa.strand == '-':
-            # Swap so anti_sense is still template
-            post_neg_cov, post_pos_cov = post_pos_cov, post_neg_cov
-        else:
-            assert fa.strand == '+', "Unexpected strand value on fragment array"
 
     return pd.Series(
         {
@@ -244,6 +252,7 @@ def make_gene_body_exp_vs_bias_df(
 
     # Build all (label, fl_bnd, exp_bnd) combinations
     from fragmentomics_tools.dataframe import DataFrameBase
+
     design = DataFrameBase(
         list(itertools.product(labels, fl_bnds, exp_bnds)),
         columns=["label", "fl_bnd", "exp_bnd"],
@@ -351,14 +360,16 @@ def make_tss_exp_vs_bias_df(
                     res[(label_key, fl_bnd)].append(np.nan)
                 continue
 
+            # Deduplicate each gene on its own: once merged into one local
+            # window, fragments of different genes at the same offsets would
+            # share a dedup key.
             from fragmentomics_tools.fragment_array import merge_fragment_arrays
-            fa = (
-                merge_fragment_arrays(sub_bin["fragment_array"])
-                .drop_duplicate_fragments()
+            fa = merge_fragment_arrays(
+                [_dedup_then_orient(gene_fa) for gene_fa in sub_bin["fragment_array"]]
             )
 
             for fl_bnd in fl_bnds:
-                sub_df = calc_tss_cov_bias(fa, label_key, fl_bnd)
+                sub_df = _tss_cov(fa, fl_bnd, 2000)
 
                 # Ensure we treat sense/antisense as scalars
                 # (works whether sub_df is a Series or 1-row DataFrame)
