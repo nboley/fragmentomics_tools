@@ -5,7 +5,7 @@
 > [`bedtools_equivalence.md`](bedtools_equivalence.md)).
 >
 > The parent design is
-> [`dataframe_layering_design.md`](../pending/dataframe_layering_design.md).
+> [`dataframe_layering_design.md`](dataframe_layering_design.md).
 > Its geometry layer is `fragmentomics_tools/geometry.py` and its annotation
 > protocol is `fragmentomics_tools/annotation.py`.
 
@@ -15,7 +15,7 @@ functions over region frames, backed by `bioframe`, replacing the thirteen
 dependency and the `bedtools` binary along with them.
 
 Self-contained and implementable on its own. It is a prerequisite for
-[`dataframe_layering_design.md`](../pending/dataframe_layering_design.md), which
+[`dataframe_layering_design.md`](dataframe_layering_design.md), which
 covers the layering, the annotation protocol and the later phases.
 
 ## Requirements
