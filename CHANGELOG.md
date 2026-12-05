@@ -438,19 +438,34 @@ removed.**
 
 ### GENCODE loaders and frame helpers
 
-**B50. GENCODE GFF3 loaders return 0-based half-open coordinates.**
+**B50. GENCODE GFF3 loaders return 0-based half-open coordinates, and gene
+ends come from the representative transcript.**
 `load_gencode_genes_rdf`, `load_tss_rdf` and `load_exons_rdf` read GFF3
 (1-based, closed) starts unconverted. All three now read through
 `gencode.read_gff3`, which subtracts 1 from `start`; `stop` is unchanged.
-Results move by 1 bp:
-- `load_gencode_genes_rdf`: `start` drops by 1 on every gene. That is the TSS
-  of + genes and the TES of − genes; `tss` and `tes` move with it.
-  `HematopoieticGeneExpression.load` / `load_all` inherit the change.
-- `load_tss_rdf`: + windows move 1 bp left; − windows are unchanged.
-- `load_exons_rdf`: every exon `start` drops by 1.
-[Verified: `test/test_gencode_coordinates.py`, 3 failed at `26d42e5`, pass
-now]
-Callers in `biomarker-projects` whose results move by this 1 bp (`git grep`):
+- `load_gencode_genes_rdf`: each gene's `tss`/`tes` used to be the most
+  common coordinate among de-duplicated 5'/3' UTR rows, ties broken toward
+  the smallest coordinate. They now come from the gene's representative
+  transcript: the one tagged `MANE_Select`, else the one tagged
+  `Ensembl_canonical` (`gencode.representative_transcript_ids`). On + `tss`
+  is the transcript start and `tes` its stop; on − the reverse. The gene set
+  is still the genes with both a 5' and a 3' UTR row, off chrM/chrY; genes
+  in it with neither tag are dropped. On GENCODE v49 basic: 19,354 genes
+  become 19,349 (5 dropped, none added); `tss` moves on 13,556 genes
+  (70.1%; median shift 360 bp, 10% over 27.9 kb), `tes` on 10,834 (56.0%;
+  median 673 bp), and either on 15,784 (81.6%). GAPDH goes from
+  6534533-6538315 to 6534516-6538371; ACTB (−) keeps `tss` 5530601 and its
+  `tes` moves 5527146 → 5527147. `HematopoieticGeneExpression.load` /
+  `load_all` inherit the change.
+- `load_tss_rdf`: + windows move 1 bp left; − windows are unchanged. A new
+  `representative` column marks the window holding the representative
+  transcript's 5' end, the same TSS `load_gencode_genes_rdf` uses.
+- `load_exons_rdf`: every exon `start` drops by 1. It carries no TSS and
+  does not use the representative transcript.
+[Verified: `test/test_gencode_coordinates.py`, 3 failed at `26d42e5`;
+`test/test_gencode_representative.py`, 3 failed at `0f5ae2e`; both pass now]
+Callers in `biomarker-projects` whose gene, TSS or exon coordinates move
+(`git grep`):
 `ibd_consolidated/functional_elements/ccres/catlas.py:230` (`load_tss_rdf()`),
 `gene_linked_elements_script.py:42`,
 `ibd_analysis/immune_signaling/build_immune_signaling_elements.py:158,212,218,370,460`,
@@ -458,7 +473,8 @@ Callers in `biomarker-projects` whose results move by this 1 bp (`git grep`):
 `projects/fragmentomics/DC5/RNA_test.ipynb` (`load_exons_rdf()`,
 `HematopoieticGeneExpression.load()`), two `fucntional_element_enrichment`
 notebooks, and the archived `ibd_consolidated` notebooks. No code change is
-needed in any of them.
+needed in any of them, but results that depend on gene spans or TSS
+positions change.
 
 **B51. `HematopoieticGeneExpression.load(gencode_path=...)`; the v39
 default is gone.** `load` and `load_all` take `gencode_path`, passed to
