@@ -60,6 +60,8 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   static pass had all missed, so treat a failing doctest as a real signal
   rather than doc drift. Two packages are excluded because they import
   optional deps (`datamanifest`, `fbio`) missing from the test env.
+- **`make test` collects no skipped tests.** A skip in its summary is new;
+  find what made a test skip before you accept it.
 - **Do not pin a `np.random.default_rng` draw in a doctest.** NumPy only
   guarantees stream stability for the legacy `RandomState`; `Generator`
   streams may change between releases, and one doctest already broke that
@@ -93,10 +95,11 @@ Sanctioned entry points:
 | Tile regions into windows | `.bin_regions_into_windows(window_size, stride=...)` — no `mode`; regions must already fit |
 | Attach fragments to regions | `SampleAndRegionDataFrame.attach_fragment_arrays(...)` |
 | Per-region fragment loading | `RegionFragmentArray.from_fragments_h5(...)` |
+| Sequence per region | `rdf.get_sequence(fasta_path, ...)`; `one_hot=True` returns a 4 x length int8 array per region |
 
 The interval algebra lives in `fragmentomics_tools.intervals`, backed by
 `bioframe`; resizing and binning live in `fragmentomics_tools.geometry`, and
-the `RegionDataFrame` methods delegate to it. The library no longer imports
+the `RegionDataFrame` methods delegate to it. The library does not import
 `pybedtools` — it is kept only in `environment.yml` and `requirements.in` for
 `scripts/band_model/build_inactive_regions.py`, which uses it directly and handles the
 `bedtools`-on-`PATH` hazard itself.
@@ -112,7 +115,7 @@ paths that no longer exist.
 
 The live replacement is `background_model_core.py` plus the `background_model/`
 package, developed on branch `background-model-v2` with designs in `docs/`.
-Layout (owner decisions 195-197): shared definitions stay top-level
+Layout: shared definitions stay top-level
 (`constants`, `hexamers`, `tracks`, and `fragment_lengths`, which holds
 `FragmentLengthDist`/`fl_end_weight` so model code never has to import
 `simulator/`); the 12-track band model is
@@ -182,6 +185,18 @@ forward.
   own frame and is shared by `left_resize`/`right_resize`/`jitter`. It is a
   `raise`, not an `assert`, so `python -O` cannot strip it; do not "tidy" it
   into an assert.
+- **`subset_by_region` relabels strand but does NOT reverse data.** A
+  strandless array subset onto a stranded subregion takes the subregion's
+  strand, but its data stays in genomic order with `is_flipped=False`. Orient
+  it afterwards with `reverse_strand()` or `make_data_direction_match_strand()`.
+- **`drop_duplicate_fragments()` keys on (start, stop) by default.**
+  `include_strand=False` is the default, so same-coordinate fragments on
+  opposite strands collapse to one. Strand-asymmetry work must pass
+  `include_strand=True`.
+- **`bed_df` / `save_as_bed` write BED6**: `contig, start, stop, name, score,
+  strand`, no header. Missing `name`/`score` become `.`/`0`. A fractional
+  `score` is written unchanged, and UCSC tools reject it; only a float column
+  whose values are all integral is written as integers.
 - **`test/fixtures/srdf_differential_manifest.tsv` is a frozen reference, not a
   fixture to regenerate.** 911 rows digesting **every**
   `RegionFragmentArray.__init__` field (list derived from the signature) for 8
@@ -225,8 +240,7 @@ forward.
   process state) or stray `*.csi` index files.
 - Large artifacts (stores, checkpoints, pileup arrays) live on EFS or S3 and
   are never committed.
-- **Analysis figures ARE committed** (owner decision, 2026-09-24), narrowing
-  the rule above, which previously listed plots as never-committed.
+- **Analysis figures ARE committed**, narrowing the rule above.
   `docs/pending/*.md` embed their figures by relative path, and an uncommitted
   figure means every one of those image references is broken for anyone who
   has only the repo — the analysis doc alone carries 11. Scale is modest:
