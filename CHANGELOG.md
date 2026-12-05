@@ -507,16 +507,30 @@ minus-strand genes.**
   `AssertionError`).
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
-**B47c. `calc_tss_cov_bias(condition="EMSeqMod")` runs.** It called
-`make_converted_fa`, which the module did not define, so it raised
-`NameError`. `analysis.strand_bias` now defines `make_converted_fa` and
-`make_single_stranded_mask`, ported unchanged from the strand-asymmetry
-analysis notebooks. A fragment is kept when it has more than 4 non-CpG
-cytosines and at least 70% of them are converted.
-`make_converted_fa` now raises `ValueError` on an array whose
-`num_cytosines` was never set (default-allocated as zeros): without that
-guard every fragment failed the "> 4 non-CpG cytosines" test and
-`calc_tss_cov_bias` returned a silent 0/0.
+**B47c. `calc_tss_cov_bias` has no `condition` parameter; the library has no
+methylation analysis API.**
+- The signature is now `calc_tss_cov_bias(fa, *, fl_frac, offset=2000)`.
+  `fl_frac` and `offset` are keyword-only, so an old positional call
+  `calc_tss_cov_bias(fa, condition, fl_frac)` raises `TypeError` instead of
+  binding `condition` to `fl_frac`.
+- The `EMSeqMod` branch (keep converted fragments) and the `EMSeqStd` branch
+  (swap fragment strand labels) are removed. Before, the
+  `EMSeqMod` branch raised `NameError`. `make_tss_exp_vs_bias_df` passed each
+  group's *label* as `condition`, so a label named `EMSeqStd` had its sense
+  and antisense counts swapped. Every label is now scored the same way.
+- Conversion filtering stays in the analysis notebooks. The library does not
+  define `make_converted_fa` or `make_single_stranded_mask`. The
+  `FragmentArray` count fields (`num_cpgs`, `num_converted_cpgs`,
+  `num_cytosines`, `num_converted_cytosines`) are unchanged.
+- Callers in `biomarker-projects` (at `5c9237c1`) that reach the library
+  function: `projects/ibd_consolidated/tech_dev/strand_asymmetry/lib.py`
+  re-exports it (import only, no call), and
+  `projects/ibd_consolidated/tech_dev/strand_asymmetry/btd14.round3.ipynb`
+  calls `calc_tss_cov_bias(fa, label, fl_bnd)` positionally; the notebook
+  has no visible import or definition of that name. That call now raises
+  `TypeError`; pass `fl_frac=fl_bnd`. Every other notebook call to
+  `calc_tss_cov_bias`, `make_converted_fa` or `make_single_stranded_mask`
+  uses a definition local to the notebook and is not affected.
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
 **B48. `build_coverage_counts` takes `positions=`.** It selects which of

@@ -16,37 +16,7 @@ def cov_score(x):
     return np.sum(x)
 
 
-def make_single_stranded_mask(fa, alpha_thresh=0.70, invert=False):
-    """Mask of fragments whose non-CpG cytosines are mostly converted.
-
-    ``alpha`` is the converted fraction of non-CpG cytosines, with ``1e-2``
-    added to numerator and denominator. A fragment is kept when it has more
-    than 4 non-CpG cytosines and ``alpha >= alpha_thresh``. With
-    ``invert=True`` the second condition is ``alpha <= 1 - alpha_thresh``.
-    """
-    non_converted_mask = np.ones(fa.n_fragments, dtype=bool)
-    num_non_cpg_cytosines = fa.num_cytosines - fa.num_cpgs
-    num_converted_non_cpg_cytosines = fa.num_converted_cytosines - fa.num_converted_cpgs
-    non_converted_mask[num_non_cpg_cytosines <= 4] = False
-    alpha = (1e-2 + num_converted_non_cpg_cytosines) / (1e-2 + num_non_cpg_cytosines)
-    if not invert:
-        non_converted_mask[alpha < alpha_thresh] = False
-    else:
-        non_converted_mask[alpha > (1 - alpha_thresh)] = False
-    return non_converted_mask
-
-
-def make_converted_fa(fa):
-    """The fragments of ``fa`` that ``make_single_stranded_mask`` keeps at 0.70."""
-    if 'num_cytosines' in getattr(fa, '_default_fields', set()):
-        raise ValueError(
-            "make_converted_fa requires num_cytosines; this array never had it set "
-            "(it was default-allocated as zeros)"
-        )
-    return fa.mask(make_single_stranded_mask(fa, 0.70, False))
-
-
-def calc_tss_cov_bias(fa, condition, fl_frac, offset=2000):
+def calc_tss_cov_bias(fa, *, fl_frac, offset=2000):
     """Sense and antisense midpoint coverage downstream of a TSS.
 
     The TSS sits at ``length // 2``. Coverage counts fragment midpoints at
@@ -62,17 +32,10 @@ def calc_tss_cov_bias(fa, condition, fl_frac, offset=2000):
 
     Returns a Series with ``anti_sense_cov`` and ``sense_cov``.
     """
-    from fragmentomics_tools.fragment_array.fragment_array import (
-        _switch_plus_with_minus_and_minus_with_plus,
-        RegionFragmentArray,
-    )
+    from fragmentomics_tools.fragment_array.fragment_array import RegionFragmentArray
     if isinstance(fa, RegionFragmentArray):
         fa = fa.make_data_direction_match_strand()
     _fa = fa.subset_fragment_lengths(*fl_frac).drop_duplicate_fragments()
-    if condition == 'EMSeqMod':
-        _fa = make_converted_fa(_fa)
-    if condition in ['EMSeqStd']:
-        _fa.fragment_strands = _switch_plus_with_minus_and_minus_with_plus(_fa.fragment_strands)
     tss_pos = _fa.length//2
     anti_sense_cov = cov_score(
         _fa.subset_by_fragment_strand('-').get_midpoint_coverage_array()[tss_pos+offset:]
@@ -387,7 +350,7 @@ def make_tss_exp_vs_bias_df(
             )
 
             for fl_bnd in fl_bnds:
-                sub_df = calc_tss_cov_bias(fa, label_key, fl_bnd)
+                sub_df = calc_tss_cov_bias(fa, fl_frac=fl_bnd)
 
                 # Ensure we treat sense/antisense as scalars
                 # (works whether sub_df is a Series or 1-row DataFrame)
