@@ -211,7 +211,7 @@ class TestCenterOnSummit:
         assert "summit" not in result.columns
         assert int(result.stop.iloc[0]) - int(result.start.iloc[0]) == 100
 
-    def test_does_not_mutate_self_by_default(self):
+    def test_does_not_mutate_self(self):
         rdf = RegionDataFrame(
             pd.DataFrame({
                 "contig": ["chr1"], "start": [100], "stop": [200], "summit": [120]
@@ -1559,13 +1559,18 @@ class TestEveryEntryPointCarriesArrays:
 
     def test_error_names_method_and_first_offending_row(self):
         srdf = mixed_srdf_with_arrays()
+        sizes = _widen_row_3(MIXED_LENGTHS)
+        sizes[5] += 2
         with pytest.raises(AnnotationCannotFollowError) as e:
-            srdf.resize_regions(_widen_row_3(MIXED_LENGTHS))
+            srdf.resize_regions(sizes)
         assert e.value.method == "resize_regions"
-        # Row 3 (index label 0, chr1:13000-13101, minus) is the only widened
-        # row; resize centres it 5'->3' to 12999-13102.
-        assert "output row 3 (index 0)" in str(e.value)
-        assert "13000-13101" in str(e.value)
+        # Rows 3 (index 0, chr1:13000-13101, minus) and 5 (index 2,
+        # chr1:21000-21301, minus) both widen by 2, 1 bp on each side; row 3
+        # comes first and becomes 12999-13102.
+        msg = str(e.value)
+        assert "output row 3 (index 0)" in msg
+        assert "12999-13102" in msg and "13000-13101" in msg
+        assert "index 2" not in msg and "21000-21301" not in msg
 
     def test_free_functions_take_the_same_path(self):
         from fragmentomics_tools import geometry
@@ -1659,15 +1664,28 @@ class TestEveryEntryPointCarriesArrays:
 class TestMotifRecentringThroughLayer2:
     """The seventh entry point. Re-centring rewrites start, stop AND strand."""
 
+    @pytest.mark.parametrize("motif_strand", ["+", "-"])
     @pytest.mark.parametrize("length", [99, 100], ids=["oddL", "evenL"])
-    def test_contained_recentre_follows_with_new_strand(self, length, monkeypatch):
+    def test_contained_recentre_follows_with_new_strand(self, length,
+                                                        motif_strand,
+                                                        monkeypatch):
         _install_fake_motif_scanner(monkeypatch)
         srdf = mixed_srdf_with_arrays().resize_regions(length)
         plan = [(i * 7, s) for i, s in enumerate(_uniform_strands(srdf))]
+        plan[2] = (14, motif_strand)  # row 2 (index 11) is strandless
         out = _motif(srdf, plan)
         assert list(out.index) == MIXED_INDEX
         assert list(out.start - srdf.start) == [o for o, _ in plan]
-        assert list(out.strand) == [s for _, s in plan]
+        assert list(out.strand) == ["+", "-", motif_strand, "-", "+", "-"]
+        if length == 100:
+            # chr1:9000-9150 resized to 100 is 9025-9125; the 15 bp motif at
+            # offset 14 is 9039-9054.
+            assert (out.start.iloc[2], out.stop.iloc[2]) == (9039, 9054)
+        arr = out["fragment_array"].iloc[2]
+        assert arr.region.strand == motif_strand
+        assert arr.is_flipped is False
+        assert (arr.region.start, arr.region.stop) == (
+            out.start.iloc[2], out.stop.iloc[2])
         _assert_arrays_follow(srdf, out)
 
     def test_recentre_out_of_span_is_refused(self, monkeypatch):
@@ -1683,19 +1701,70 @@ class TestMotifRecentringThroughLayer2:
         assert e.value.method == "center_regions_on_tf_motif"
         _assert_untouched(srdf, coords, arrays)
 
-    def test_strand_flip_is_refused_by_subset_by_region(self, monkeypatch):
-        """Coordinates stay inside the span, so containment passes; the
-        `+` row's motif is on `-`. The hook must receive the new strand for
+    @pytest.mark.parametrize("row, flipped", [(4, "-"), (1, "+")],
+                             ids=["plus_to_minus", "minus_to_plus"])
+    def test_strand_flip_is_refused_by_subset_by_region(self, row, flipped,
+                                                        monkeypatch):
+        """Coordinates stay inside the span, so containment passes; one
+        stranded row's motif is on the other strand (row 4, index 5, is "+";
+        row 1, index 3, is "-"). The hook must receive the new strand for
         `Region.intersect` to refuse the flip."""
         _install_fake_motif_scanner(monkeypatch)
         srdf = mixed_srdf_with_arrays().resize_regions(100)
         plan = [(5, s) for s in _uniform_strands(srdf)]
-        plan[4] = (5, "-")  # row 4 (index 5) is "+"
+        assert plan[row][1] != flipped
+        plan[row] = (5, flipped)
         coords = pd.DataFrame(srdf[["contig", "start", "stop", "strand"]]).copy()
         arrays = list(srdf["fragment_array"])
         with pytest.raises(ValueError, match="ensure that strands match"):
             _motif(srdf, plan)
         _assert_untouched(srdf, coords, arrays)
+
+    def test_strandless_arrays_take_motif_strand_and_orient(self, monkeypatch):
+        """Strandless rows re-centred onto motifs take each motif's strand,
+        with the data still in genomic order; orienting then mirrors the
+        minus-motif arrays and leaves the plus-motif ones alone."""
+        _install_fake_motif_scanner(monkeypatch)
+        srdf = SampleAndRegionDataFrame(
+            pd.DataFrame({
+                "contig": ["chr1"] * 4, "start": [1000, 2000, 3000, 4000],
+                "stop": [1100, 2100, 3100, 4100], "strand": ["."] * 4,
+                "sample_id": ["s"] * 4,
+            }),
+            ref="hg38",
+        )
+        # Fragments 1-10 bp and 3-12 bp into each motif window; the motif
+        # sits at offset 20, so window-local starts are [1, 3], stops [11, 13].
+        srdf["fragment_array"] = [
+            RegionFragmentArray(
+                np.array([21, 23]), np.array([31, 33]),
+                Region("chr1", a, a + 100, ref="hg38"), max_frag_len=511,
+                fragment_strands=np.array(["+", "+"]),
+            )
+            for a in srdf.start
+        ]
+        plan = [(20, "-"), (20, "+"), (20, "-"), (20, "+")]
+        out = _motif(srdf, plan)
+        assert list(out.strand) == ["-", "+", "-", "+"]
+        for arr, (_, s), a in zip(out["fragment_array"], plan, srdf.start):
+            assert arr.region.strand == s
+            assert arr.is_flipped is False
+            assert (arr.region.start, arr.region.stop) == (a + 20, a + 35)
+            assert arr.starts_0.tolist() == [1, 3]
+            assert arr.stops_0.tolist() == [11, 13]
+        oriented = [a.make_data_direction_match_strand()
+                    for a in out["fragment_array"]]
+        for arr, (_, s) in zip(oriented, plan):
+            if s == "-":
+                # Mirrored in the 15 bp window: start' = 15 - stop, reversed.
+                assert arr.is_flipped is True
+                assert arr.starts_0.tolist() == [2, 4]
+                assert arr.stops_0.tolist() == [12, 14]
+                assert arr.fragment_strands.tolist() == ["-", "-"]
+            else:
+                assert arr.is_flipped is False
+                assert arr.starts_0.tolist() == [1, 3]
+                assert arr.fragment_strands.tolist() == ["+", "+"]
 
     def test_plain_rdf_still_recentres(self, monkeypatch):
         _install_fake_motif_scanner(monkeypatch)
@@ -1756,6 +1825,21 @@ class TestDiscoveryIsByProtocol:
         assert [(t.region.start, t.region.stop) for t in out["track"]] == list(
             zip(out.start, out.stop))
 
+    def test_widenable_annotation_follows_center_on_summit(self):
+        """A same-length move always leaves the span, so only an annotation
+        that can widen observes the center_on_summit hook."""
+        rdf, calls = _rdf_with_track(_WideTrack)
+        moved = _with_summit(rdf)
+        out = moved.center_on_summit()
+        assert len(calls) == 6
+        # Every row moves (the summit is 7 bp in, not at the centre) and
+        # keeps its length.
+        assert all(out.start.to_numpy() != rdf.start.to_numpy())
+        assert list(out.stop - out.start) == MIXED_LENGTHS
+        for t, r in zip(out["track"], out.iter_regions()):
+            assert t.region == r
+            assert t.region.strand == r.strand and t.region.ref == r.ref == "hg38"
+
     def test_on_resize_without_can_widen_is_an_error(self):
         """The protocol guard: something that looks like an annotation but
         fails the protocol would otherwise be silently left stale."""
@@ -1811,6 +1895,92 @@ class TestDiscoveryReadsEveryValue:
         assert list(out["name"]) == list(srdf["name"])
         assert list(out["blob"]) == list(srdf["blob"])
         _assert_arrays_follow(srdf, out)
+
+    def test_ndarray_fragment_array_column_is_carried_unchanged(self):
+        """A column named fragment_array that holds plain ndarrays is not an
+        annotation column: a shrinking and a widening op both proceed and
+        carry the values."""
+        srdf = mixed_srdf_with_arrays()
+        values = [np.zeros(3) for _ in range(len(srdf))]
+        srdf["fragment_array"] = values
+        out = srdf.resize_regions(50)
+        assert list(out.stop - out.start) == [50] * 6
+        assert all(a is b for a, b in zip(out["fragment_array"], values))
+        out = srdf.expand_regions(5, 6)
+        assert list(out.stop - out.start) == [n + 11 for n in MIXED_LENGTHS]
+        assert all(a is b for a, b in zip(out["fragment_array"], values))
+
+
+class TestTwoAnnotationColumns:
+    """Discovery collects every annotation column; each column follows on
+    its own hook and refuses on its own can_widen."""
+
+    @staticmethod
+    def _srdf_with_track(cls, first="fragment_array"):
+        srdf = mixed_srdf_with_arrays()
+        calls = []
+        srdf["track"] = [cls(r, calls) for r in srdf.iter_regions()]
+        cols = [c for c in srdf.columns if c not in ("fragment_array", "track")]
+        order = ["fragment_array", "track"]
+        if first == "track":
+            order.reverse()
+        return srdf[cols + order], calls
+
+    @pytest.mark.parametrize("first", ["fragment_array", "track"])
+    def test_both_columns_follow(self, first):
+        srdf, calls = self._srdf_with_track(_Track, first)
+        out = srdf.truncate_regions(7, 2, strand_aware=True)
+        _assert_arrays_follow(srdf, out)
+        assert len(calls) == 6
+        for t, r in zip(out["track"], out.iter_regions()):
+            assert t.region == r
+
+    @pytest.mark.parametrize("first", ["fragment_array", "track"])
+    def test_widening_refuses_on_the_narrow_column(self, first):
+        """fragment_array cannot widen and the track can, in either column
+        order: the refusal names fragment_array and no hook runs."""
+        srdf, calls = self._srdf_with_track(_WideTrack, first)
+        coords = pd.DataFrame(srdf[["contig", "start", "stop", "strand"]]).copy()
+        arrays = list(srdf["fragment_array"])
+        with pytest.raises(AnnotationCannotFollowError) as e:
+            srdf.expand_regions(5, 6)
+        assert e.value.column == "fragment_array"
+        assert e.value.method == "expand_regions"
+        assert calls == []
+        _assert_untouched(srdf, coords, arrays)
+
+    @pytest.mark.parametrize("narrow", ["a", "b"])
+    def test_widenable_plus_narrow_refuses_on_the_narrow_one(self, narrow):
+        rdf = mixed_rdf()
+        calls = []
+        for col in ("a", "b"):
+            cls = _Track if col == narrow else _WideTrack
+            rdf[col] = [cls(r, calls) for r in rdf.iter_regions()]
+        with pytest.raises(AnnotationCannotFollowError) as e:
+            rdf.expand_regions(5, 6)
+        assert e.value.column == narrow
+        assert calls == []
+
+    def test_both_narrow_refuses_naming_the_first(self):
+        rdf = mixed_rdf()
+        calls = []
+        for col in ("a", "b"):
+            rdf[col] = [_Track(r, calls) for r in rdf.iter_regions()]
+        with pytest.raises(AnnotationCannotFollowError) as e:
+            rdf.expand_regions(5, 6)
+        assert e.value.column == "a"
+        assert calls == []
+
+    def test_both_widenable_follow_a_widening(self):
+        rdf = mixed_rdf()
+        calls = []
+        for col in ("a", "b"):
+            rdf[col] = [_WideTrack(r, calls) for r in rdf.iter_regions()]
+        out = rdf.expand_regions(5, 6)
+        assert len(calls) == 12
+        for col in ("a", "b"):
+            assert [(t.region.start, t.region.stop) for t in out[col]] == [
+                (s - 5, s + n + 6) for s, n in zip(MIXED_STARTS, MIXED_LENGTHS)]
 
 
 class TestLiftOverRefusesPositionalAnnotations:

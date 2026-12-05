@@ -199,6 +199,51 @@ class TestOnResize:
         assert r.stdout.split("\n")[:2] == ["REFUSED True", "REFUSED True"]
 
 
+class TestSubsetStrand:
+    """`subset_by_region` strand rules: a strandless array takes the
+    subregion's strand, as metadata only; a same strand is kept; a `+`/`-`
+    flip raises."""
+
+    @pytest.mark.parametrize("strand", ["+", "-"])
+    def test_strandless_array_takes_subregion_strand_full_span(self, strand):
+        rfa = _rfa(None)
+        out = rfa.subset_by_region(Region("chr1", 1000, 1100, strand, ref="hg38"))
+        assert out.region.strand == strand
+        assert out.is_flipped is False
+        assert out.starts_0.tolist() == [0, 5, 20, 40, 60, 90]
+        assert out.stops_0.tolist() == [30, 50, 70, 95, 99, 100]
+        assert out.fragment_strands.tolist() == ["+", "-", "+", "-", "+", "-"]
+
+    @pytest.mark.parametrize("strand", ["+", "-"])
+    @pytest.mark.parametrize("bounds", [(1010, 1100), (1025, 1075)])
+    def test_strand_adoption_leaves_data_unchanged(self, strand, bounds):
+        rfa = _rfa(None)
+        plain = rfa.subset_by_region(Region("chr1", *bounds, ref="hg38"))
+        stranded = rfa.subset_by_region(Region("chr1", *bounds, strand, ref="hg38"))
+        assert plain.region.strand is None
+        assert stranded.region.strand == strand
+        assert stranded.is_flipped is False
+        assert _fields(stranded)[:-1] == _fields(plain)[:-1]
+        assert (stranded.region.start, stranded.region.stop) == bounds
+
+    @pytest.mark.parametrize("strand", ["+", "-"])
+    def test_same_strand_is_kept(self, strand):
+        out = _rfa(strand).subset_by_region(
+            Region("chr1", 1010, 1080, strand, ref="hg38"))
+        assert out.region.strand == strand
+        assert out.is_flipped is False
+
+    @pytest.mark.parametrize("strand", ["+", "-"])
+    def test_stranded_array_keeps_strand_on_strandless_subregion(self, strand):
+        out = _rfa(strand).subset_by_region(Region("chr1", 1010, 1080, ref="hg38"))
+        assert out.region.strand == strand
+
+    @pytest.mark.parametrize("own, other", [("+", "-"), ("-", "+")])
+    def test_opposite_strand_raises(self, own, other):
+        with pytest.raises(ValueError, match="ensure that strands match"):
+            _rfa(own).subset_by_region(Region("chr1", 1010, 1080, other, ref="hg38"))
+
+
 class TestFlippedInputIsRefused:
     """Owner ruling (Phase 4a-i, P1): `subset_by_region` refuses
     `is_flipped=True`. Its trims are genomic but `truncate` applies them in

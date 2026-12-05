@@ -1500,7 +1500,14 @@ class RegionFragmentArray(FragmentArray):
                 f"within self.region ({self.region})"
             )
 
-        return self.truncate(left_amt=left_amt, right_amt=right_amt)
+        # A strandless array takes the subregion's strand. Metadata only: the
+        # data stays in genomic order with is_flipped=False; orienting it is
+        # left to reverse_strand() / make_data_direction_match_strand().
+        subset = self.truncate(left_amt=left_amt, right_amt=right_amt)
+        return subset._replace(
+            region=subset.region.replace(strand=new_region.strand),
+            validate_data=False,
+        )
 
     def on_resize(self, region):
         """`PositionalAnnotation` hook: this array subset onto `region`.
