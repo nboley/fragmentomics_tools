@@ -486,8 +486,13 @@ genes.**
   `sense_cov` and `anti_sense_cov` measured the wrong region.
 - No hand swap of strand labels follows orientation: `reverse_strand()`
   already swapped them.
+- Duplicate fragments are now dropped in genomic order, before orientation,
+  with the strand-blind key (start, stop). Before, orientation came first and
+  reversed fragment order, so on an opposite-strand duplicate pair a plus gene
+  kept the sense fragment and its mirror minus gene kept the antisense one.
 - A plus-strand gene and its mirror-image minus-strand gene now give
-  identical results, from genomic-order or already-oriented input.
+  identical results, including on opposite-strand duplicate pairs, from
+  genomic-order or already-oriented input.
 - New `offset=2000` argument replaces the module global `offset`, which is
   removed. A strandless `RegionFragmentArray` raises `TypeError` (was
   `AssertionError`).
@@ -499,10 +504,15 @@ minus-strand genes.**
 - A minus-strand `RegionFragmentArray` is now oriented inside the function,
   and the hand swap of sense and antisense after the fact is removed.
 - Before, on a genomic-order minus-strand array, `[offset:]` trimmed the
-  gene's 3' end instead of its 5' end. With `offset=0` the old results were
-  already correct; with `offset > 0` they were not.
+  gene's 3' end instead of its 5' end. With `offset=0` the old window was
+  already correct; with `offset > 0` it was not.
+- Duplicate fragments are now dropped in genomic order, before orientation,
+  with the strand-blind key (start, stop). Before, orientation came first and
+  reversed fragment order, so on an opposite-strand duplicate pair a plus gene
+  kept the sense fragment and its mirror minus gene kept the antisense one.
 - A plus-strand gene and its mirror-image minus-strand gene now give
-  identical results, from genomic-order or already-oriented input.
+  identical results, including on opposite-strand duplicate pairs, from
+  genomic-order or already-oriented input.
 - A strandless `RegionFragmentArray` raises `TypeError` (was
   `AssertionError`).
   [Verified: `test/fragment_array/test_strand_orientation.py`]

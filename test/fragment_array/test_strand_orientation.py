@@ -45,6 +45,14 @@ PLUS_FRAGS = [
 # Hand count: sense 2, antisense 1.
 EXPECTED = {"sense_cov": 2.0, "anti_sense_cov": 1.0}
 
+# PLUS_FRAGS plus an opposite-strand duplicate pair downstream (midpoint
+# 9050). The strand-blind key keeps the first fragment of the pair in genomic
+# order: "+" (sense) on the plus gene, and on the mirror minus gene its first
+# fragment is genomic "-", which is also sense once oriented.
+# Hand count: sense 2 + 1 = 3, antisense 1.
+DUP_FRAGS = PLUS_FRAGS + [(9000, 9100, "+"), (9000, 9100, "-")]
+DUP_EXPECTED = {"sense_cov": 3.0, "anti_sense_cov": 1.0}
+
 
 class TestMergeOrientsSingleRegion:
     def test_single_minus_region_is_oriented(self):
@@ -160,6 +168,16 @@ class TestCalcTssCovBiasStrand:
         out = calc_tss_cov_bias(fa, fl_frac=(0, 500))
         assert dict(out) == EXPECTED
 
+    @pytest.mark.parametrize("oriented", [False, True], ids=["genomic", "oriented"])
+    @pytest.mark.parametrize("gene_strand", ["+", "-"])
+    def test_mirror_genes_dedup_identically(self, gene_strand, oriented):
+        frags = DUP_FRAGS if gene_strand == "+" else _mirror(DUP_FRAGS)
+        fa = _rfa(0, frags, gene_strand)
+        if oriented:
+            fa = fa.make_data_direction_match_strand()
+        out = calc_tss_cov_bias(fa, fl_frac=(0, 500))
+        assert dict(out) == DUP_EXPECTED
+
     def test_offset_parameter(self):
         # offset 3000: only midpoints >= 8000 count -> sense 1, antisense 1.
         out = calc_tss_cov_bias(_rfa(0, PLUS_FRAGS, "+"), fl_frac=(0, 500), offset=3000)
@@ -232,6 +250,16 @@ class TestCalcGeneCovBiasStrand:
             fa = fa.make_data_direction_match_strand()
         out = calc_gene_cov_bias(fa, (0, 500), offset=5000)
         assert out.to_dict() == EXPECTED
+
+    @pytest.mark.parametrize("oriented", [False, True], ids=["genomic", "oriented"])
+    @pytest.mark.parametrize("gene_strand", ["+", "-"])
+    def test_mirror_genes_dedup_identically(self, gene_strand, oriented):
+        frags = DUP_FRAGS if gene_strand == "+" else _mirror(DUP_FRAGS)
+        fa = _rfa(0, frags, gene_strand)
+        if oriented:
+            fa = fa.make_data_direction_match_strand()
+        out = calc_gene_cov_bias(fa, (0, 500), offset=5000)
+        assert out.to_dict() == DUP_EXPECTED
 
     def test_zero_offset_counts_whole_gene(self):
         # Hand count over all PLUS_FRAGS: sense 3, antisense 2.

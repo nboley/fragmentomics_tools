@@ -16,6 +16,24 @@ def cov_score(x):
     return np.sum(x)
 
 
+def _dedup_then_orient(fa):
+    """Drop duplicate fragments in genomic order, then orient.
+
+    The strand-blind dedup key keeps the first fragment of each duplicate
+    group, and orientation reverses fragment order, so deduplicating after
+    orientation would let the gene's strand decide which fragment of an
+    opposite-strand pair survives. An already-oriented
+    ``RegionFragmentArray`` is returned to genomic order first. Any other
+    array is deduplicated as it is.
+    """
+    from fragmentomics_tools.fragment_array.fragment_array import RegionFragmentArray
+    if not isinstance(fa, RegionFragmentArray):
+        return fa.drop_duplicate_fragments()
+    if fa.is_flipped:
+        fa = fa.reverse_strand()
+    return fa.drop_duplicate_fragments().make_data_direction_match_strand()
+
+
 def calc_tss_cov_bias(fa, *, fl_frac, offset=2000):
     """Sense and antisense midpoint coverage downstream of a TSS.
 
@@ -23,19 +41,17 @@ def calc_tss_cov_bias(fa, *, fl_frac, offset=2000):
     least ``offset`` bases downstream of it, in the gene's 5' -> 3'
     direction.
 
-    A ``RegionFragmentArray`` on a "+" or "-" region is oriented first with
-    ``make_data_direction_match_strand()``, which is a no-op on an array
-    that is already oriented. Orientation swaps fragment strand labels, so
+    Duplicate fragments (strand-blind key) are dropped in genomic order, and
+    then a ``RegionFragmentArray`` on a "+" or "-" region is oriented with
+    ``make_data_direction_match_strand()``; an already-oriented input gives
+    the same result. Orientation swaps fragment strand labels, so
     afterwards fragment strand "+" is sense and "-" is antisense, and no
     further swap is needed. Any other array (for example a merged
     ``FragmentArray``) must already be oriented.
 
     Returns a Series with ``anti_sense_cov`` and ``sense_cov``.
     """
-    from fragmentomics_tools.fragment_array.fragment_array import RegionFragmentArray
-    if isinstance(fa, RegionFragmentArray):
-        fa = fa.make_data_direction_match_strand()
-    _fa = fa.subset_fragment_lengths(*fl_frac).drop_duplicate_fragments()
+    _fa = _dedup_then_orient(fa).subset_fragment_lengths(*fl_frac)
     tss_pos = _fa.length//2
     anti_sense_cov = cov_score(
         _fa.subset_by_fragment_strand('-').get_midpoint_coverage_array()[tss_pos+offset:]
@@ -57,9 +73,10 @@ def calc_gene_cov_bias(
     Parameters
     ----------
     fa
-        A ``RegionFragmentArray`` on a "+" or "-" region is oriented first
-        with ``make_data_direction_match_strand()``, which is a no-op on an
-        array that is already oriented. Orientation swaps fragment strand
+        Duplicate fragments (strand-blind key) are dropped in genomic order,
+        and then a ``RegionFragmentArray`` on a "+" or "-" region is oriented
+        with ``make_data_direction_match_strand()``; an already-oriented
+        input gives the same result. Orientation swaps fragment strand
         labels, so afterwards fragment strand "+" is sense and "-" is
         antisense, and no further swap is needed. Any other array must
         already be oriented.
@@ -87,12 +104,7 @@ def calc_gene_cov_bias(
     take a 1D coverage array and return a scalar (e.g. mean coverage in the
     region of interest).
     """
-    from fragmentomics_tools.fragment_array.fragment_array import RegionFragmentArray
-    if isinstance(fa, RegionFragmentArray):
-        fa = fa.make_data_direction_match_strand()
-
-    # Filter by fragment length and deduplicate
-    _fa = fa.subset_fragment_lengths(*fl_frac).drop_duplicate_fragments()
+    _fa = _dedup_then_orient(fa).subset_fragment_lengths(*fl_frac)
 
     # Negative-strand (rev / anti-sense) coverage
     _fa_neg = _fa.subset_by_fragment_strand('-')
