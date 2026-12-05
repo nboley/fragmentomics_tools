@@ -338,6 +338,17 @@ order.** [Verified]
   column. [Verified: `test_refuses_column_named_index` in
   `test/test_region_dataframe_ops.py`]
 
+**B73. `RegionFragmentArray.subset_by_region` gives a strandless array the
+subregion's strand.** [Verified]
+- On `main` the result kept the array's own strand, so a strandless array
+  stayed strandless. Re-centring strandless rows onto a minus-strand motif
+  then left `make_data_direction_match_strand()` unable to orient them.
+- The change is metadata only. The data stays in genomic order and
+  `is_flipped` stays `False`; orient afterwards as before.
+- A same-strand subregion keeps the strand. A `+`/`-` mismatch still raises
+  `ValueError`. [Verified: `TestSubsetStrand` in
+  `test/test_positional_annotation.py`]
+
 **B24. `Region.intersect` keeps `ref`.** It built its `Region` without
 `ref`, so it defaulted to hg38. On an hg19 frame, any SRDF fragment-array
 subset (resize, truncate, bin) past an hg38 contig end raised.

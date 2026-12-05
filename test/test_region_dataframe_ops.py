@@ -1697,6 +1697,52 @@ class TestMotifRecentringThroughLayer2:
             _motif(srdf, plan)
         _assert_untouched(srdf, coords, arrays)
 
+    def test_strandless_arrays_take_motif_strand_and_orient(self, monkeypatch):
+        """Strandless rows re-centred onto motifs take each motif's strand,
+        with the data still in genomic order; orienting then mirrors the
+        minus-motif arrays and leaves the plus-motif ones alone."""
+        _install_fake_motif_scanner(monkeypatch)
+        srdf = SampleAndRegionDataFrame(
+            pd.DataFrame({
+                "contig": ["chr1"] * 4, "start": [1000, 2000, 3000, 4000],
+                "stop": [1100, 2100, 3100, 4100], "strand": ["."] * 4,
+                "sample_id": ["s"] * 4,
+            }),
+            ref="hg38",
+        )
+        # Fragments 1-10 bp and 3-12 bp into each motif window; the motif
+        # sits at offset 20, so window-local starts are [1, 3], stops [11, 13].
+        srdf["fragment_array"] = [
+            RegionFragmentArray(
+                np.array([21, 23]), np.array([31, 33]),
+                Region("chr1", a, a + 100, ref="hg38"), max_frag_len=511,
+                fragment_strands=np.array(["+", "+"]),
+            )
+            for a in srdf.start
+        ]
+        plan = [(20, "-"), (20, "+"), (20, "-"), (20, "+")]
+        out = _motif(srdf, plan)
+        assert list(out.strand) == ["-", "+", "-", "+"]
+        for arr, (_, s), a in zip(out["fragment_array"], plan, srdf.start):
+            assert arr.region.strand == s
+            assert arr.is_flipped is False
+            assert (arr.region.start, arr.region.stop) == (a + 20, a + 35)
+            assert arr.starts_0.tolist() == [1, 3]
+            assert arr.stops_0.tolist() == [11, 13]
+        oriented = [a.make_data_direction_match_strand()
+                    for a in out["fragment_array"]]
+        for arr, (_, s) in zip(oriented, plan):
+            if s == "-":
+                # Mirrored in the 15 bp window: start' = 15 - stop, reversed.
+                assert arr.is_flipped is True
+                assert arr.starts_0.tolist() == [2, 4]
+                assert arr.stops_0.tolist() == [12, 14]
+                assert arr.fragment_strands.tolist() == ["-", "-"]
+            else:
+                assert arr.is_flipped is False
+                assert arr.starts_0.tolist() == [1, 3]
+                assert arr.fragment_strands.tolist() == ["+", "+"]
+
     def test_plain_rdf_still_recentres(self, monkeypatch):
         _install_fake_motif_scanner(monkeypatch)
         rdf = mixed_rdf().resize_regions(100)

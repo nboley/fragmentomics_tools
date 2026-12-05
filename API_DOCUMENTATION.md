@@ -572,6 +572,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 - `strand(self)`
 - `subset_by_region(self, subregion)`
   - Raises `ValueError` if `is_flipped=True` (subset first, then orient), or if `subregion` is not within `self.region`.
+  - A strandless array takes `subregion`'s strand (metadata only; the data is not reversed). A `+`/`-` mismatch raises `ValueError`.
 - `three_prime_resize(self, new_length)`
   - Resize self by modifying the three prime end.
 
