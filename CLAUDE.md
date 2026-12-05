@@ -40,8 +40,8 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   environment difference while a differing total means tests went uncollected.
   Both failures are missing data, not defects: `test_slice_encode_big_wig`
   needs an ENCODE bigwig, `test_get_one_hot_encoded_sequence` needs the
-  in-package GRCh38 reference. A few `self.log()`-without-Trainer warnings in
-  `tests/` are expected and harmless.
+  in-package GRCh38 reference. Nothing skips. A few
+  `self.log()`-without-Trainer warnings in `tests/` are expected and harmless.
   **`test_formats.py` is PATH-sensitive and this has burned two agents.**
   It drives the `bedToBigBed` and `tabix` *binaries* (plus the other `ucsc-*`
   tools `formats.py` shells out to), not `bedtools`. Without them
@@ -95,6 +95,10 @@ Sanctioned entry points:
 | Tile regions into windows | `.bin_regions_into_windows(window_size, stride=...)` — no `mode`; regions must already fit |
 | Attach fragments to regions | `SampleAndRegionDataFrame.attach_fragment_arrays(...)` |
 | Per-region fragment loading | `RegionFragmentArray.from_fragments_h5(...)` |
+| Transform every attached array | `srdf.map_fragment_arrays(fn, n_workers=...)` — same worker pattern as `fragment_array_callback`, input frame unchanged |
+| One-base 5' / 3' end per row | `rdf.five_prime_ends()` / `three_prime_ends()` — strand-aware (`.` counts as +); chain `resize_regions(N)` to put the end at oriented index `N // 2` |
+| Build a sample sheet | `SampleDataFrame.from_tsv(path, sample_ids=None)` — accepts `frag_h5` or `h5_path` |
+| Gene coordinates | `load_gencode_genes_rdf(ref, path)` — each gene spans its **MANE Select** transcript, else its `Ensembl_canonical` one; genes with neither are dropped |
 | Sequence per region | `rdf.get_sequence(fasta_path, ...)`; `one_hot=True` returns a 4 x length int8 array per region |
 
 The interval algebra lives in `fragmentomics_tools.intervals`, backed by

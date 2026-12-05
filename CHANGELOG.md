@@ -181,7 +181,7 @@ too.**
     first if you need it.
 - With a positional annotation attached (e.g. fragment arrays),
   `bin_regions_into_windows` applies `on_resize` to every window and never
-  refuses, because every window lies inside its parent (B51).
+  refuses, because every window lies inside its parent (B75).
 - Why: one rule, no silent trim, no overhang. (`94de686`, `b72bf36`)
 
 ### Results that change for the same call (D14 and fixes)
@@ -639,7 +639,7 @@ A positional annotation is any column value satisfying
 `fragmentomics_tools.annotation.PositionalAnnotation`; `RegionFragmentArray`
 is one. The rules below apply to any `RegionDataFrame` and any column name.
 
-**B50. `inplace` removed from the geometry family.**
+**B74. `inplace` removed from the geometry family.**
 - Removed from `_resize_region_boundaries`, `center_on_summit`,
   `center_regions_on_tf_motif`, `expand_regions`, `resize_regions` and
   `truncate_regions`, on the methods and on the `geometry` free functions.
@@ -650,13 +650,13 @@ is one. The rules below apply to any `RegionDataFrame` and any column name.
   [Verified: signatures read with `inspect.signature` at HEAD;
   `docs_phase/verify_s1.py`]
 
-**B51. `SampleAndRegionDataFrame` has no geometry overrides; the `geometry`
+**B75. `SampleAndRegionDataFrame` has no geometry overrides; the `geometry`
 free functions and the methods take one path.**
 - `SampleAndRegionDataFrame` defines no `_resize_region_boundaries`,
   `expand_regions`, `resize_regions`, `bin_regions_into_windows` or
   `lift_over`. Every geometry entry point (those four, `truncate_regions`,
   `center_on_summit`, `center_regions_on_tf_motif`) discovers positional
-  annotation columns and applies `on_resize` to each row, or refuses (B52).
+  annotation columns and applies `on_resize` to each row, or refuses (B76).
 - **Result change:** on `main`, `geometry.resize_regions(srdf, ...)` called
   directly left an attached `fragment_array` column at its old extent. It now
   follows, or refuses, exactly as the method does.
@@ -665,7 +665,7 @@ free functions and the methods take one path.**
   [Verified: `vars(SampleAndRegionDataFrame)` at HEAD;
   `docs_phase/verify_s1.py`]
 
-**B52. `AnnotationCannotFollowError` when an annotation cannot follow a
+**B76. `AnnotationCannotFollowError` when an annotation cannot follow a
 move.**
 - A geometry operation raises `AnnotationCannotFollowError` (a `ValueError`
   subclass) when an output row leaves its input row's span and the column
@@ -681,7 +681,7 @@ move.**
   crosses a process-pool boundary intact.
   [Verified: `docs_phase/verify_s1.py`; pickle round-trip run at HEAD]
 
-**B53. `lift_over` refuses on any positional annotation.**
+**B77. `lift_over` refuses on any positional annotation.**
 - `RegionDataFrame.lift_over` raises `AnnotationCannotFollowError` if any
   column holds a positional annotation.
 - **Result change:** on `main`, only `SampleAndRegionDataFrame` refused, and
@@ -691,7 +691,7 @@ move.**
   [Verified: `docs_phase/verify_s1.py`; `main`'s `RegionDataFrame.lift_over`
   read with `git show main:fragmentomics_tools/dataframe.py`]
 
-**B54. `set_fragment_array_weights` on a frame with no arrays raises
+**B78. `set_fragment_array_weights` on a frame with no arrays raises
 `ValueError`, not `AssertionError`.** The message names
 `attach_fragment_arrays`. (`a73cb81`) [Verified:
 `SampleAndRegionDataFrame._check_has_fragment_array` at HEAD]
@@ -878,7 +878,7 @@ None of the three had a caller in this repo or in `biomarker-projects`. No
 replacement; no migration needed. [Verified: `git grep` of this repo and of
 `biomarker-projects`]
 
-**Count: 44 breaking or result-changing entries (B1–B44).**
+**Count: 71 breaking or result-changing entries (B1–B78).** The unused numbers (B52, B53, B54, B56, B57, B58, B59) were reserved by work that landed in parallel, or vacated when an entry moved to New or Internal.
 
 ---
 
@@ -899,13 +899,13 @@ replacement; no migration needed. [Verified: `git grep` of this repo and of
   `docs/architecture/bedtools_equivalence.md`.
 - `fragmentomics_tools.geometry`: free-function forms of the geometry methods.
   A call on a `SampleAndRegionDataFrame` has the same effect as the method
-  (B51).
+  (B75).
 - `fragmentomics_tools.annotation.PositionalAnnotation`, a `runtime_checkable`
   protocol. `RegionFragmentArray` satisfies it (`can_widen = False`,
   `on_resize`). Every geometry entry point and `lift_over` apply it
-  (B51-B53). (`91f5c32`, `d8aa783`) [Verified]
+  (B75-B77). (`91f5c32`, `d8aa783`) [Verified]
 - `fragmentomics_tools.annotation.AnnotationCannotFollowError`, a
-  `ValueError` subclass (B52). (`8737d19`, `b3ece21`) [Verified]
+  `ValueError` subclass (B76). (`8737d19`, `b3ece21`) [Verified]
 - `fragment_array.check_fragments_h5_ref` and `check_ref=` on
   `from_fragments_h5`.
 - `RegionDataFrame.concat` and `&` accept a plain DataFrame in any position.
