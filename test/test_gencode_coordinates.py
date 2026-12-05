@@ -25,7 +25,8 @@ def attrs(gene_id, gene_name, transcript_id):
     return (
         f"ID=x;Parent=y;gene_id={gene_id}.1;transcript_id={transcript_id}.1;"
         f"gene_type=protein_coding;gene_name={gene_name};"
-        f"transcript_name={gene_name}-201;level=2"
+        f"transcript_name={gene_name}-201;level=2;"
+        f"tag=basic,Ensembl_canonical,MANE_Select"
     )
 
 
