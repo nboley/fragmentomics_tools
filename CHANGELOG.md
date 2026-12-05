@@ -496,6 +496,11 @@ genes.**
 - New `offset=2000` argument replaces the module global `offset`, which is
   removed. A strandless `RegionFragmentArray` raises `TypeError` (was
   `AssertionError`).
+- `make_tss_exp_vs_bias_df` deduplicates each gene's array before it merges
+  the genes of an expression bin into one window, and does not deduplicate
+  the merged window. Before, fragments of different genes at the same local
+  offsets shared a dedup key and collapsed: two identical genes lost half
+  their fragments, and genes that differ got wrong scores.
 - `make_tss_exp_vs_bias_df` keeps only plus-strand rows (unchanged).
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 

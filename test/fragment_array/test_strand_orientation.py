@@ -206,6 +206,26 @@ class TestCalcTssCovBiasStrand:
         assert out.loc[2.0] == pytest.approx(-1 / 3)
         assert out.drop([1.0, 2.0]).isna().all()
 
+    def test_make_tss_exp_vs_bias_df_dedups_each_gene_before_merging(self):
+        # Gene A carries PLUS_FRAGS (downstream: sense 2, antisense 1). Gene B
+        # carries one sense fragment at the local coordinates of A's antisense
+        # fragment, (8200, 8300). The two are different molecules, so both
+        # count: sense 2 + 1 = 3, antisense 1 -> (1 - 3) / 4 = -0.5.
+        import pandas as pd
+        from fragmentomics_tools.analysis.strand_bias import make_tss_exp_vs_bias_df
+
+        df = pd.DataFrame(dict(
+            label=["a"] * 2,
+            expression=[5, 5],
+            strand=["+", "+"],
+            fragment_array=[
+                _rfa(0, PLUS_FRAGS, "+"),
+                _rfa(20_000, [(8200, 8300, "+")], "+"),
+            ],
+        ))
+        out = make_tss_exp_vs_bias_df(df, fl_bnds=[(0, 500)])[("a", (0, 500))]
+        assert out.loc[1.0] == pytest.approx(-0.5)
+
 
 class TestBuildCoverageCountsPositions:
     def _fa(self):

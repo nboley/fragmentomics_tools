@@ -51,7 +51,12 @@ def calc_tss_cov_bias(fa, *, fl_frac, offset=2000):
 
     Returns a Series with ``anti_sense_cov`` and ``sense_cov``.
     """
-    _fa = _dedup_then_orient(fa).subset_fragment_lengths(*fl_frac)
+    return _tss_cov(_dedup_then_orient(fa), fl_frac, offset)
+
+
+def _tss_cov(fa, fl_frac, offset):
+    """``calc_tss_cov_bias`` on an array already deduplicated and oriented."""
+    _fa = fa.subset_fragment_lengths(*fl_frac)
     tss_pos = _fa.length//2
     anti_sense_cov = cov_score(
         _fa.subset_by_fragment_strand('-').get_midpoint_coverage_array()[tss_pos+offset:]
@@ -355,14 +360,16 @@ def make_tss_exp_vs_bias_df(
                     res[(label_key, fl_bnd)].append(np.nan)
                 continue
 
+            # Deduplicate each gene on its own: once merged into one local
+            # window, fragments of different genes at the same offsets would
+            # share a dedup key.
             from fragmentomics_tools.fragment_array import merge_fragment_arrays
-            fa = (
-                merge_fragment_arrays(sub_bin["fragment_array"])
-                .drop_duplicate_fragments()
+            fa = merge_fragment_arrays(
+                [_dedup_then_orient(gene_fa) for gene_fa in sub_bin["fragment_array"]]
             )
 
             for fl_bnd in fl_bnds:
-                sub_df = calc_tss_cov_bias(fa, fl_frac=fl_bnd)
+                sub_df = _tss_cov(fa, fl_bnd, 2000)
 
                 # Ensure we treat sense/antisense as scalars
                 # (works whether sub_df is a Series or 1-row DataFrame)
