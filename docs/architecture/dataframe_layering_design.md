@@ -152,7 +152,7 @@ needed regardless. The shared-handle close hazard stays documented on
 
 **Different refs must not mix. NEW, reconciled 2026-12-04.** Operations
 between objects with different `ref`s are not allowed, and only `lift_over`
-changes the ref (owner rule, 2026-12-04). The `RegionDataFrame` class
+changes the ref. The `RegionDataFrame` class
 docstring states this and its known limits (`1cb184f`). `pd.concat` raises
 via `RegionDataFrame.__finalize__` when `method="concat"` sees more than one
 `ref` among the objects pandas is combining (`6412c20`); a plain
@@ -178,7 +178,7 @@ attach time — `RegionFragmentArray.from_fragments_h5` gained
 `check_ref=True`, so every direct per-region load is checked by default
 (`load_fragment_arrays` checks once per h5 and passes `False`). That default
 is what exposed the band-model preprocess building its regions without a
-`ref` (review finding F2).
+`ref`.
 
 **`inplace=` for `get_*`/`attach_*` pairs — the precedent is gone.** The
 original argument for this convention pointed to `center_on_summit`, which
@@ -286,13 +286,9 @@ three existing implementations are genuinely different problems:
 | fragment arrays | `reverse_strand()` / `make_data_direction_match_strand()`; `from_fragments_h5` **never** flips | applied by the **consumer**, after the query |
 | correction | `background_model/band_model/correction.py` asserts `not rfa.is_flipped` | **refuses** oriented input; consumer orients afterwards |
 
-> **Fragment-array row SUPERSEDED, 2026-10-07.** It read "`from_fragments_h5`
-> sets `is_flipped` — applied at **construction**, not query". Construction-time
-> autoflip was removed on `main` that day (`7c8eb55`, released in v1.5.0).
-> `from_fragments_h5` now returns forward genomic order with `is_flipped=False`
-> whatever `region.strand` is. Its docstring records the history. Fragment
-> arrays therefore follow the same pattern as correction expects: the data
-> stays unoriented until a consumer orients it.
+`from_fragments_h5` returns forward genomic order with `is_flipped=False`
+whatever `region.strand` is, so fragment arrays follow the pattern
+correction expects: the data stays unoriented until a consumer orients it.
 
 The third cannot be expressed as "reverse the output." Correction operates in
 the forward genomic frame by design and requires the caller to query
@@ -450,48 +446,25 @@ old reference, and anything derived from those is invalid rather than
 shifted. It also fails per region (`pd.NA` since I20), can flip strand, and
 can split one region into several — none of which a transform hook models.
 
-This document previously concluded that the safe semantics are
-**invalidation** — `lift_over` drops every derived annotation and the caller
-re-attaches against the new assembly, generalising the fragment-array-only
-refusal and turning a hard error into a defined operation.
-
-> **SUPERSEDED by owner decision, 2026-10-07. Do not implement the paragraph
-> above.**
->
-> **`lift_over` is removed from Phase 4 and becomes a phase of its own, and it
-> needs a new design before any code.** The target is that liftover should
-> **actually lift the fragment arrays** where that is required, rather than
-> discarding them.
->
-> The reasoning that invalidation is "safe" does not survive contact with that
-> target. Invalidation is safe for *correctness* — it cannot produce
-> new-assembly coordinates beside old-assembly fragments — but it is not safe
-> for the *caller*, who loses data that was expensive to attach and is
-> sometimes reconstructible only by going back to the h5. Two options were put
-> to the owner, invalidate-silently and invalidate-with-a-warning, and both
-> were rejected on the grounds that they differ only in whether the loss is
-> announced. A warning does not make discarded data less discarded.
->
-> **Interim contract, in force until that phase is designed: liftover is
-> restricted to `RegionDataFrame`.** The SRDF refusal stays exactly as it is
-> and is now the documented contract rather than a stopgap awaiting
-> replacement. A caller holding an annotated frame detaches explicitly before
-> lifting.
->
-> What the new design has to work out, none of which this section answers:
-> whether a fragment array can be lifted at all when a region splits into
-> several or flips strand; what happens to the regions where liftover returns
-> `pd.NA`; whether lifting is done from the array in memory or by re-querying
-> the h5 against the new assembly; and whether sequence-derived annotations
-> (one-hot, GC) are liftable in principle or genuinely must be recomputed.
+**`lift_over` does not invalidate.** Dropping every derived annotation is
+safe for *correctness* — it cannot produce new-assembly coordinates beside
+old-assembly fragments — but not for the *caller*, who loses data that was
+expensive to attach. A warning does not make discarded data less discarded.
+The target is that liftover **lifts the fragment arrays** where that is
+required, and that needs its own design. Its open questions: whether a
+fragment array can be lifted at all when a region splits into several or
+flips strand; what happens to the regions where liftover returns `pd.NA`;
+whether lifting is done from the array in memory or by re-querying the h5
+against the new assembly; and whether sequence-derived annotations
+(one-hot, GC) are liftable in principle or must be recomputed.
 
 **2.0.0: refuse. 2.1+: lift.** `lift_over` refuses whenever any positional
 annotation is attached. The refusal is defined once, on
 `RegionDataFrame.lift_over` itself — not as an SRDF-only override — using the
 same discovery scan as geometry (`_positional_columns`). Any
 `RegionDataFrame` subclass carrying a column that satisfies
-`PositionalAnnotation`, under any name, is refused; the check is no longer
-keyed on `has_fragment_array`.
+`PositionalAnnotation`, under any name, is refused; the check is not keyed
+on `has_fragment_array`.
 
 > **Fragment-array liftover is a real feature for 2.1+, not 2.0.0**, so the
 > tag is not gated on it. The facts that forced it: re-aligning to a new
@@ -647,26 +620,20 @@ only because every other bucket is exactly accounted for without it.
 > `fragmentomics_tools.dataframe` blocked by a `sys.meta_path` hook, which also
 > rules out transitive paths.
 >
-> **Superseded, 4a-ii.** `expand_regions` and `truncate_regions` used to need
-> their own dispatch, because they called a polymorphic
-> `self._resize_region_boundaries()` that an SRDF override intercepted;
-> calling the `geometry` free function directly bypassed that override and
-> left attached fragment arrays silently stale. 4a-ii removed the override
-> and gave every geometry free function the coupling directly, through
-> `_follows_annotations`. The method and the free function now take the
-> identical path — `RegionDataFrame.expand_regions` is a thin delegator to
-> `geometry.expand_regions`, like every other entry point — and
-> `test_free_functions_take_the_same_path` pins that there is no longer a
-> difference to bypass.
+> `RegionDataFrame.expand_regions` and `truncate_regions` are thin
+> delegators to the `geometry` free functions, like every other entry
+> point; the coupling lives in `_follows_annotations`, so the method and the
+> free function take the identical path.
+> `test_free_functions_take_the_same_path` pins that.
 >
-> **A measurement worth carrying into Phase 4's review.** Reverting the
+> **Suite parity does not show behaviour is preserved.** Reverting the
 > extraction while keeping all tests gave `3 failed / 615 passed` — the only
 > new failure being the bypass test, and only because it imports the deleted
 > module. **All 612 pre-existing tests passed unchanged against the
 > pre-extraction code.** The suite exercises the *method* API, which both trees
 > satisfy identically, so it was blind to the entire 448-line extraction.
 > Suite parity is therefore not evidence that a refactor of this shape is
-> behaviour-preserving, and Phase 4's review must not treat it as such.
+> behaviour-preserving.
 
 ### Phase 4 — annotation protocol
 
@@ -768,10 +735,9 @@ orientation.** The current contract, reconciled 2026-12-04:
   **also flips the strand label**, and because `midpoint` is strand-aware
   that relabel moves it one base on even lengths; `flip_strand()` undoes
   the relabel. An oriented minus-strand site therefore sits at
-  `midpoint_0 == L // 2`, as D14 requires (owner ruling 2026-12-04, after
-  review finding F1 showed that `615adc3`'s `stop - 1 - midpoint` read the
-  flipped label and was one base off on even-length stranded arrays) — the
-  same frame mismatch `subset_by_region` has to guard against, below.
+  `midpoint_0 == L // 2`, as D14 requires. Computing it as
+  `stop - 1 - midpoint` would read the flipped label and land one base off on
+  even-length stranded arrays — the same frame mismatch `subset_by_region` has to guard against, below.
 - Correction refuses oriented input on purpose (see "Orientation: three
   patterns, not one").
 - Subsetting refuses oriented input too (P1, below). **Subset first, orient
@@ -813,35 +779,10 @@ two implementations of one rule drift, and the divergence fails silently. The
 fix was to delete the duplicate, not to patch it. 4b's "shared orientation
 implementations" exist to keep it deleted.
 
-> **SUPERSEDED, 2026-10-07. Marker added 2026-11-20. Do not act on the claims
-> this replaces.** The earlier text of this section said four things:
->
-> 1. `from_fragments_h5` reverses coordinates and swaps strands for
->    minus-strand regions.
-> 2. The two defects above were **"unfixed pending owner approval"**.
-> 3. Consolidating the block onto `reverse_strand()` was owner-gated and "not
->    part of this phase's agreed scope".
-> 4. `orientation_manifest.tsv` carried `pinned_broken:<which>` rows, guarded
->    by `test_pinned_broken_rows_exist`, and both defects were `strict=True`
->    xfails.
->
-> None of it is true now. Construction-time autoflip was **removed entirely**
-> on `main` (`7c8eb55`, 2026-10-07) and released in **v1.5.0**. That deleted
-> both defects and the duplicate, so the consolidation in (3) is moot. The
-> manifest is 232 of 232 rows `status=correct`, and its allowed-status set is
-> `{"correct"}`. The guard is the inverse of the name in (4):
-> `test_no_pinned_broken_rows_remain` asserts that none remain. No orientation
-> xfails remain. The only strict xfail in this area is the widening test
-> under "the hardest problem". This document's own 2026-10-07 reconciliation
-> (`308f84d`) already contained the removal and did not update this text.
-> In November an implementation agent was briefed from it and told to treat
-> the two defects as unfixed constraints.
-
 **Do not regenerate a manifest to make a diff go away.** The `status` column
 stays in the comparison keys of both manifests, so a row cannot be quietly
 relabelled. Regenerating to clear a diff is exactly how a 592-interval `merge`
-regression was once recorded as a deliberate fixture movement in this very
-document.
+regression gets recorded as a deliberate fixture movement.
 
 **P1 — `subset_by_region` refuses flipped input. Closed by owner ruling,
 2026-11-12** (`fa1a5e3`). `subset_by_region` computed its trims in **genomic**

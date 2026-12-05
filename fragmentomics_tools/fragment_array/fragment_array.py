@@ -186,8 +186,7 @@ def check_fragments_h5_ref(fragments_h5, ref, contigs):
     (``FragmentsH5.contig_lengths``, written from ``_bam_header``) with
     ``CONTIG_LENGTHS[ref]``, for each of ``contigs``. Attaching an hg38 h5
     under ``ref="hg19"`` otherwise succeeds and silently labels hg38
-    fragments as hg19 (owner rule, 2026-12-04: operations between different
-    refs are not allowed). A contig absent from either side is not compared.
+    fragments as hg19 (operations between different refs are not allowed). A contig absent from either side is not compared.
     ``ref == "NA"`` is the library's "no reference" sentinel and is not
     checked, as in ``geometry``.
     """
@@ -1465,7 +1464,7 @@ class RegionFragmentArray(FragmentArray):
     def subset_by_region(self, subregion):
         # The trims below are computed in GENOMIC coordinates but `truncate`
         # applies them in the array's LOCAL data order; the two coincide only
-        # while unflipped. Owner ruling (Phase 4a-i): refuse, do not convert.
+        # while unflipped, so a flipped array is refused, not converted.
         # A raise, not an assert, so `python -O` cannot strip it.
         if self.is_flipped:
             raise ValueError(
@@ -1739,11 +1738,8 @@ class RegionFragmentArray(FragmentArray):
         the consumer: call `reverse_strand()` or
         `make_data_direction_match_strand()` when you want it.
 
-        This used to auto-flip on a minus-strand region, and two defects lived
-        in that block — `fragment_strands` was neither reordered nor actually
-        swapped, and `weights` was never reversed at all. The block
-        hand-duplicated `reverse_strand()` and the copy had drifted field by
-        field. Removing it deleted both defects rather than patching them.
+        Do not add a flip here: a hand copy of `reverse_strand()` drifts from
+        it field by field (`fragment_strands`, `weights`).
 
         :param in_fragments_h5: fragments h5, as a path or an open handle. A
             path is opened and closed here; a handle is left open for the

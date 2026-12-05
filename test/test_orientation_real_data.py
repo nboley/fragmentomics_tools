@@ -254,22 +254,20 @@ class TestOrientationCrossProcessDeterminism:
         )
 
 
-# ── Frozen SRDF differential reference (Phase 4a-i, F3) ──────────────────
+# ── Frozen SRDF differential reference ───────────────────────────────────
 #
-# srdf_differential_manifest.tsv was captured from the SRDF override path
-# while it still ran. 4a-ii deleted the overrides, so the manifest is the
-# only record of their behaviour; the single layer-2 path is checked against
-# it here, through both the SRDF methods and the geometry free functions.
+# srdf_differential_manifest.tsv is the frozen reference for SRDF geometry
+# behaviour. The single layer-2 path is checked against it here, through both
+# the SRDF methods and the geometry free functions.
 
 SRDF_VALID_STATUS = {"correct", "refused"}
 # `status` is part of the comparison: a row flipping between data and a
 # refusal is a contract change, not noise.
 SRDF_COMPARE_KEYS = ["op", "dataset", "n", "sha256_16", "status"]
-# Datasets the override refuses on every transform. `oriented` is the P1
-# contract (owner ruling). The `hg19` dataset (the hg38 h5 attached under
-# ref="hg19") was retired 2026-12-04, owner decision: attaching now checks
-# the h5 against the frame's ref and refuses it, and its 8 refused rows were
-# removed from the manifest. Synthetic hg19 coverage lives in
+# Datasets refused on every transform. `oriented` holds flipped arrays: a
+# flipped array cannot be subset. An hg38 h5 attached under ref="hg19" is
+# refused at attach time (the h5 is checked against the frame's ref), so it
+# has no dataset here; synthetic hg19 coverage lives in
 # test_region_dataframe_ops.py.
 SRDF_REFUSED_DATASETS = {"oriented"}
 
@@ -304,7 +302,7 @@ class TestSrdfManifestIntegrity:
         assert not extra, f"frozen ops the differential no longer runs: {sorted(extra)}"
 
     def test_dataset_tuple_and_row_count_are_pinned(self):
-        """F9: pinned independently of SRDF_DATASETS, which the integrity
+        """pinned independently of SRDF_DATASETS, which the integrity
         test above derives its expectation from. Dropping a dataset together
         with its manifest rows must fail here."""
         cap = _load_capture_module()
@@ -382,8 +380,8 @@ class TestSrdfFrozenReference:
     @pytest.mark.parametrize("path", ["method", "free"])
     def test_single_path_matches_frozen_reference(self, request, path):
         """Every row, refusals included, byte-for-byte. The SRDF methods and
-        the geometry free functions are the same layer-2 path since 4a-ii;
-        both are run so neither can bypass it unnoticed."""
+        the geometry free functions are the same layer-2 path; both are run so
+        neither can bypass it unnoticed."""
         _require_real_data(request)
         cap = _load_capture_module()
         got = cap.capture_srdf_differential(path)

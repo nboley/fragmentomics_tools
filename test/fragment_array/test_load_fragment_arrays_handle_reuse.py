@@ -1,9 +1,9 @@
 """`load_fragment_arrays` must open each fragments h5 once per process.
 
-It used to pass the path STRING to ``from_fragments_h5`` for every row, so the
-same file was opened and closed once PER REGION. Profiling a 300-region
-``attach_fragment_arrays`` put 6.5s of its 22.6s in ``FragmentsH5.__init__``
-plus ``.close()``, against 4.3s for the reads themselves.
+Passing the path STRING to ``from_fragments_h5`` for every row opens and
+closes the same file once PER REGION. Profiling a 300-region
+``attach_fragment_arrays`` that way put 6.5s of its 22.6s in
+``FragmentsH5.__init__`` plus ``.close()``, against 4.3s for the reads.
 
 The reuse is keyed by pid and never populated in the parent on the forking
 path: an HDF5 handle opened before a fork must not be used in the child, and
@@ -206,7 +206,7 @@ def test_a_live_handle_in_the_column_is_not_closed(small_h5_path, opened):
         h5.close()
 
 
-# ── attach-time ref check (owner rule 2026-12-04) ─────────────────────
+# ── attach-time ref check ───────────────────────────────────────────────
 #
 # The fixture h5 is hg38: its header records chr6 as 170,805,979 bp, while
 # hg19 chr6 is 171,115,067. Attaching it under ref="hg19" must raise on
@@ -294,7 +294,7 @@ def test_ref_check_runs_once_per_h5_not_per_region(small_h5_path, monkeypatch):
 
 
 def test_na_ref_is_not_checked(small_h5_path):
-    """F4: ref="NA" is the library's "no reference" sentinel (as in
+    """ref="NA" is the library's "no reference" sentinel (as in
     geometry); the check skips it instead of raising KeyError."""
     c, s, e = REGIONS[0]
     rfa = RegionFragmentArray.from_fragments_h5(
@@ -306,7 +306,7 @@ def test_na_ref_is_not_checked(small_h5_path):
 
 
 def test_second_of_two_live_handles_is_checked(small_h5_path):
-    """F7: two live handles in one frame. The first matches the frame's ref
+    """two live handles in one frame. The first matches the frame's ref
     (hg38); the second's header says hg19. The check is keyed per handle, so
     the second must still be checked, and the message names its lengths."""
     good = FragmentsH5(small_h5_path, cache_pointers=False)
@@ -330,7 +330,7 @@ def test_second_of_two_live_handles_is_checked(small_h5_path):
 
 
 def test_contig_absent_from_h5_does_not_stop_the_check(small_h5_path):
-    """F8: frame contigs [absent-from-h5, mismatched]. The absent one is
+    """frame contigs [absent-from-h5, mismatched]. The absent one is
     skipped and checking continues, so the mismatch still raises the ref
     ValueError."""
     from fragmentomics_tools.fragment_array.fragment_array import (

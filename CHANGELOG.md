@@ -874,7 +874,8 @@ it returned two. Behaviour is unchanged.
 - `combine_first` on two frames with different refs silently takes the left
   frame's ref; `update` copies coordinates across refs with no error; a
   `pd.concat` whose first object is a plain DataFrame does not raise. [Verified]
-- Deferred to after 2.0.0: Phase 4b annotation helpers, the `joblib` →
+- Deferred to after 2.0.0: annotation-source helpers (`attach_columns`,
+  `attach_prefixed`, a `get_pfm` stack-reduce), the `joblib` →
   `parallel_apply` consolidation, a `combine_first` cross-ref fix, profiling
   `subset_by_region`.
 

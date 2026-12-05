@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Phase 0 — pin the CURRENT (pybedtools) interval-algebra behaviour on real data.
+"""Pin the interval-algebra behaviour on real data.
 
 Run this BEFORE changing any interval code; run it again after, and diff the
 manifest.  A mismatch is a regression.
@@ -30,7 +30,7 @@ What this deliberately does NOT capture:
     not available as a stable fixture.  The synthetic test in
     test_interval_corner_cases.py covers this method instead.
   - nearest, cluster: no current implementation to capture a baseline from.
-    These get specification tests in Phase 1.
+    These have specification tests in test_interval_corner_cases.py.
 
 Note on digest:
   The SHA covers frame content AND row order (via to_csv with index=False).
@@ -262,7 +262,7 @@ def capture(datasets):
 
 def main():
     ap = argparse.ArgumentParser(
-        description="Capture Phase 0 interval-algebra fixtures on real data."
+        description="Capture interval-algebra fixtures on real data."
     )
     ap.add_argument(
         "--out", default=None,

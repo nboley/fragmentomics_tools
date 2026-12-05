@@ -148,7 +148,7 @@
 
 ### dataframe.py
 
-**Reference rule** (owner, 2026-12-04): operations between objects with different refs are not allowed, and only `lift_over` changes the ref. `pd.concat`, `merge`, `join`, `pd.merge`, `RegionDataFrame.concat` and `&` raise `ValueError` across refs. A plain DataFrame carries no ref and never conflicts. Known gaps: `combine_first` silently takes the left frame's ref, and a `pd.concat` whose first object is a plain DataFrame does not raise. See the `RegionDataFrame` class docstring.
+**Reference rule**: operations between objects with different refs are not allowed, and only `lift_over` changes the ref. `pd.concat`, `merge`, `join`, `pd.merge`, `RegionDataFrame.concat` and `&` raise `ValueError` across refs. A plain DataFrame carries no ref and never conflicts. Known gaps: `combine_first` silently takes the left frame's ref, and a `pd.concat` whose first object is a plain DataFrame does not raise. See the `RegionDataFrame` class docstring.
 
 #### `DataFrameBase`
 
@@ -202,7 +202,7 @@
   - Concatenate in order; the result takes the type and ref of the first ref-carrying object. Plain DataFrames may sit anywhere. Raises `ValueError` across refs.
 - `equals_rdf(self, other)`
   - Checks if two region dataframes have identical regions, in the same order.
-    Was `__eq__`, which broke pandas element-wise `==`.
+    Not `__eq__`, which must stay pandas element-wise `==`.
 - `expand_regions(left_amt: int, right_amt: int, strand_aware: bool, discard_invalid_resizes: bool)`
   - Raises `ValueError` on a negative amount. `expand_regions(0, 0)` is a no-op. With a positional annotation attached, raises `AnnotationCannotFollowError` if any row would actually widen (any positive amount, since widening always leaves the row's original span).
 - `from_bed(cls, in_bed_file, ref)`

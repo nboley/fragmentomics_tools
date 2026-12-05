@@ -293,7 +293,7 @@ def test_region_resize():
     # Absolute pins for resize(E) of Region("chr1", 1000, 1000+L, strand).
     # Same parity: the midpoint is preserved, so the result is forced.
     # Differing parity: the midpoint falls between bases, so the side that
-    # takes the extra base is a CONVENTION (owner ruling D14), not derivable.
+    # takes the extra base is a CONVENTION (D14), not derivable.
     # The convention: L even, E odd puts the extra base on the 3' side;
     # L odd, E even puts it on the 5' side; strandless follows "+". Any
     # RC-symmetric rule would also line up motifs, so only these pins

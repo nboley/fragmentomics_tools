@@ -1,8 +1,8 @@
 """The fragment-weight callback interface.
 
 The protocol is ``weight_fn(fa) -> ndarray`` of one weight per fragment. The
-weight is applied uniformly to every coverage getter -- there are no longer
-separate endpoint weight vectors.
+weight is applied uniformly to every coverage getter; there are no separate
+endpoint weight vectors.
 
 These tests pin the three properties that are easy to regress silently:
 the length check on assignment, that ``set_fragment_array_weights`` mutates

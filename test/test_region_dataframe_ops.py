@@ -159,8 +159,8 @@ class TestAttachBlacklistRegions:
 
 
 class TestEqSemantics:
-    """I10: __eq__ used to return a scalar bool, breaking the pandas contract
-    for element-wise comparison and making instances unhashable."""
+    """I10: __eq__ must stay element-wise. A scalar-bool __eq__ breaks the
+    pandas contract and makes instances unhashable."""
 
     def test_eq_returns_elementwise(self):
         rdf = RegionDataFrame(
@@ -405,7 +405,7 @@ def _concat_frame(cls, ref):
 
 @pytest.mark.parametrize("cls", [RegionDataFrame, SampleAndRegionDataFrame])
 class TestConcatRefs:
-    """Owner rule (2026-12-04): different refs raise; a plain DataFrame
+    """Different refs raise; a plain DataFrame
     carries no ref and still concatenates."""
 
     def test_two_refs_raise_naming_both(self, cls):
@@ -437,14 +437,14 @@ class TestConcatRefs:
         assert type(out) is cls and out.ref == "hg19"
 
     def test_merge_message_names_combine_not_only_concat(self, cls):
-        """F5: merge reaches the check through concat; the message says so."""
+        """merge reaches the check through concat; the message says so."""
         a, b = _concat_frame(cls, "hg19"), _concat_frame(cls, "hg38")
         with pytest.raises(ValueError, match=r"merge and join.*'hg19' vs 'hg38'"):
             a.merge(b, on=["contig", "start", "stop"])
 
     @pytest.mark.parametrize("plain_at", [0, 1, 2])
     def test_classmethod_concat_accepts_plain_df_anywhere(self, cls, plain_at):
-        """F11: a plain DataFrame carries no ref, in any position."""
+        """a plain DataFrame carries no ref, in any position."""
         a = _concat_frame(cls, "hg19")
         objs = [a, a]
         objs.insert(plain_at, pd.DataFrame(a))
@@ -464,7 +464,7 @@ class TestConcatRefs:
             a & b
 
     def test_plain_df_with_a_ref_column_keeps_the_rdf_ref(self, cls):
-        """F6: a plain frame's `ref` COLUMN is data, not metadata (a sample
+        """a plain frame's `ref` COLUMN is data, not metadata (a sample
         sheet, say). concat and the cross merge init_from_rdf_and_sdf runs
         must keep the rdf's ref, not read the column as a ref."""
         a = _concat_frame(cls, "hg19")
@@ -715,7 +715,7 @@ class TestBinRegionsIntoWindows:
         """mode="valid" is replaced by resize_regions(stride * (L // stride))
         then binning. Ragged lengths, odd and even remainders, odd strides.
 
-        The contract (owner ruling D14, 2026-12-02) is the RC-mirror
+        The contract (D14) is the RC-mirror
         invariant: the trim is defined in 5'->3' space, so a minus-strand
         row loses on its left what a plus-strand row loses on its right.
         Strandless rows trim as plus-strand rows.
@@ -1009,7 +1009,7 @@ def _oriented_index(start, stop, strand, pos):
 
 
 class TestMixedFrameCenterOnSummit:
-    """F2: center_on_summit reads each row's own strand."""
+    """center_on_summit reads each row's own strand."""
 
     @pytest.mark.parametrize("offset_branch", [False, True])
     def test_every_row_puts_summit_at_oriented_half(self, offset_branch):
@@ -1026,7 +1026,7 @@ class TestMixedFrameCenterOnSummit:
 
 class TestMixedFrameResizeValidation:
     def test_srdf_with_arrays_misaligned_series_names_alignment(self):
-        """F1: the alignment check runs before the positional widening check.
+        """the alignment check runs before the positional widening check.
 
         By label every row shrinks; by position row 0 gets 291 > 100 bp,
         so a widening check reached first would answer with the wrong error.
@@ -1044,7 +1044,7 @@ class TestMixedFrameResizeValidation:
 
     @pytest.mark.parametrize("bad", [0, -5])
     def test_nonpositive_new_size_raises_naming_first_bad_row(self, bad):
-        """F3: a size < 1 raises, naming the first bad row (here row 3)."""
+        """a size < 1 raises, naming the first bad row (here row 3)."""
         rdf = mixed_rdf()
         sizes = np.array(MIXED_LENGTHS) - 10
         sizes[3] = bad
@@ -1065,7 +1065,7 @@ class TestMixedFrameResizeValidation:
     @pytest.mark.parametrize("cls", ["rdf", "srdf"])
     @pytest.mark.parametrize("sizes", [[50], [50, 60], np.array([50] * 7)])
     def test_wrong_length_sequence_raises(self, cls, sizes):
-        """F7: a non-scalar needs exactly one entry per row."""
+        """a non-scalar needs exactly one entry per row."""
         frame = mixed_rdf() if cls == "rdf" else mixed_srdf_with_arrays()
         with pytest.raises(ValueError, match="one size per row"):
             frame.resize_regions(sizes)
@@ -1147,7 +1147,7 @@ class TestStrandAwareMidpoint:
         ("reverse_strand", "+"), ("reverse_strand", "-"), ("reverse_strand", "."),
     ])
     def test_midpoint_0_is_data_order_index_of_d14_site(self, orient, strand, stop):
-        """F1: midpoint_0 is the data-order index of the D14 site, on
+        """midpoint_0 is the data-order index of the D14 site, on
         unflipped, flipped strandless and flipped stranded (odd and even L)
         arrays. The expectation is the fragment's own data position."""
         n = stop - 1000
@@ -1302,7 +1302,7 @@ class TestDiscardUsesFrameContigLengths:
 
 # ── ref preservation: only lift_over may change a ref ─────────────────
 #
-# Owner rule (2026-12-04): operations between different refs are not
+# Operations between different refs are not
 # allowed, and only lift_over changes the ref. Every geometry op below must
 # hand back the input's ref on the frame AND on every fragment array. Add a
 # new geometry op here; one that drops the ref then fails.
@@ -1451,11 +1451,10 @@ def _uniform_strands(frame):
     return ["-" if s == "-" else "+" for s in frame.strand]
 
 
-# ── 4a-ii: positional annotations follow every geometry entry point ───
+# ── Positional annotations follow every geometry entry point ──────────
 #
-# Owner contract (2026-12-01, 2026-12-04): seven entry points run one
-# layer-2 path -- snapshot, compute, discover, containment check, refuse,
-# hook. A row that stays inside its input row's span carries its fragment
+# Seven entry points run one layer-2 path -- discover, snapshot, compute,
+# containment check, refuse, hook. A row that stays inside its input row's span carries its fragment
 # array along (subset onto the new region, built WITH strand and ref); any
 # row that leaves it raises AnnotationCannotFollowError before an array is
 # touched. All tests use the mixed fixture: +/-/., even/odd, index
@@ -1610,7 +1609,7 @@ class TestEveryEntryPointCarriesArrays:
         _assert_arrays_follow(srdf, out)
 
     def test_duplicated_input_index_uses_parent_position(self):
-        """F5: bin then truncate. The truncate input repeats each index label
+        """bin then truncate. The truncate input repeats each index label
         once per window, so the parent must be found by position. Expected
         arrays are built positionally from the binned frame."""
         srdf = mixed_srdf_with_arrays()
@@ -1638,7 +1637,7 @@ class TestEveryEntryPointCarriesArrays:
         "motif",
     ], ids=["expand_regions", "center_on_summit", "center_regions_on_tf_motif"])
     def test_oriented_arrays_are_refused(self, move, monkeypatch):
-        """F6: a contained move on flipped arrays reaches subset_by_region,
+        """a contained move on flipped arrays reaches subset_by_region,
         which refuses them; the caller's frame is left untouched."""
         srdf = mixed_srdf_with_arrays()
         if move == "motif":

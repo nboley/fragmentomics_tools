@@ -1,10 +1,7 @@
-"""Phase 0 → Phase 1 — synthetic corner-case tests for interval operations.
+"""Synthetic corner-case tests for the intervals module (overlap_indices,
+overlaps, nearest, merge, cluster), which is backed by bioframe.
 
-Updated for the intervals module API (overlap_indices, overlaps, merge, cluster).
-The old bedtools-backed methods have been removed; these tests now exercise
-the bioframe-backed replacements.
-
-Deliberate movements from the Phase 0 baseline are recorded in the design
+Deliberate movements from the bedtools baseline are recorded in the design
 doc's deliberate-differences table (docs/architecture/interval_api_design.md,
 §"The real-data baseline").
 
@@ -799,11 +796,11 @@ class TestNonDefaultIndex:
 class TestReciprocalFraction:
     """bedtools `-r`: `min_frac_a` must hold against BOTH A and B.
 
-    An earlier version computed `frac_a_ok & frac_b_ok` under `reciprocal`,
-    which is exactly what the non-reciprocal branch already did whenever both
-    thresholds were set, and a no-op otherwise — the flag could not change any
-    result. `test_reciprocal_rejects_when_b_is_barely_covered` is the one that
-    discriminates: it passes without `reciprocal` and fails with it.
+    Computing `frac_a_ok & frac_b_ok` under `reciprocal` would repeat what the
+    non-reciprocal branch does when both thresholds are set, so the flag could
+    not change any result. `test_reciprocal_rejects_when_b_is_barely_covered`
+    is the one that discriminates: it passes without `reciprocal` and fails
+    with it.
     """
 
     def _a_inside_b(self):
@@ -875,11 +872,10 @@ def _values_only(result):
 
     ALL columns are compared, including ``a_pos`` and ``b_pos``.  Those are
     positions — they MUST be identical regardless of input index labels, and
-    that identity is the whole point of this test.  An earlier version excluded
-    them, which defeated the guard: simulating a regression where
-    ``overlap_indices`` returned labels instead of positions made the default
-    run produce ``a_pos=[0,1]`` and the labelled run ``a_pos=[10,20]``, but
-    nothing else differed, so the comparison passed.
+    that identity is the whole point of this test.  Excluding them defeats the
+    guard: if ``overlap_indices`` returned labels instead of positions, the
+    default run would give ``a_pos=[0,1]`` and the labelled run
+    ``a_pos=[10,20]``, and nothing else would differ.
     """
     if isinstance(result, pd.Series):
         return list(result.values)
@@ -984,9 +980,9 @@ class TestDuplicateIndexLabels:
     """Duplicate index labels must not leak between rows.
 
     `pd.concat` without `ignore_index=True` produces a frame with repeated
-    labels, which is ordinary rather than exotic. `overlaps` previously built
-    its mask with `a.index.isin(pairs.a_index)` -- label membership -- so when
-    two rows shared a label and only one overlapped, BOTH came back True.
+    labels, which is ordinary rather than exotic. A mask built by label
+    membership (`a.index.isin(...)`) returns True for BOTH rows when two rows
+    share a label and only one overlaps.
     """
 
     def _dup(self):
@@ -1016,14 +1012,11 @@ class TestDuplicateIndexLabels:
         assert len(overlaps(a, b)) == len(a) == 2
 
     def test_overlap_indices_identifies_the_matching_row(self):
-        """With positions, duplicate labels no longer cause ambiguity.
+        """Positions identify the row even when labels repeat.
 
-        The old label-based API returned label 7 for the matching row, but
-        ``a.loc[7]`` selected BOTH rows (since both carry label 7) — the
-        caller could not tell which row actually overlapped.
-
-        With ``a_pos`` returning 0-based positions, ``a.iloc[0]`` selects
-        exactly the overlapping row. The known limitation is gone.
+        Both rows carry label 7, so ``a.loc[7]`` would select both.
+        ``a_pos`` is a 0-based position, so ``a.iloc[0]`` selects exactly the
+        overlapping row.
         """
         a, b = self._dup()
         pairs = overlap_indices(a, b)
@@ -1198,15 +1191,14 @@ class TestMinDistValidation:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Audit fix 2: ref mismatch — every two-frame function must reject it
+# Ref mismatch — every two-frame function must reject it
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestRefMismatchRaises:
     """Every two-frame function asserts ``ref`` equality.
 
     This is the guard that stops an hg19 frame being joined against hg38,
-    a silent scientific error.  Previously only ``nearest`` had a test;
-    audit finding M1.
+    a silent scientific error.
 
     Each test matches the type plus the offending ref, which the message must
     name, rather than the sentence around it.
@@ -1240,13 +1232,13 @@ class TestRefMismatchRaises:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Audit fix 3: join types beyond inner/anti — left, right, outer
+# Join types beyond inner/anti — left, right, outer
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestJoinTypes:
     """Behavioural tests for ``how="left"``, ``"right"``, ``"outer"``.
 
-    Audit findings M2-M4.  The design validates ``how`` against an explicit
+    The design validates ``how`` against an explicit
     set precisely because ``bioframe.overlap`` does not validate at all and
     silently returns an inner join for unrecognised values.  Untested join
     types are how that returns.
@@ -1398,15 +1390,12 @@ class TestFilteredJoinTypes:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Audit fix 4: nearest secondary parameters — k>1, ignore_overlaps,
+# nearest secondary parameters — k>1, ignore_overlaps,
 #              direction (including strandless/dot-strand case)
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestNearestParameters:
-    """Tests for ``k>1``, ``ignore_overlaps``, and ``direction``.
-
-    Audit findings M5-M7.  All three were shipped with zero coverage.
-    """
+    """Tests for ``k>1``, ``ignore_overlaps``, and ``direction``."""
 
     def test_k_2_returns_two_nearest(self):
         """k=2: two nearest B intervals returned per A row."""
@@ -1557,14 +1546,14 @@ class TestNearestParameters:
 
 
 # ═══════════════════════════════════════════════════════════════════════
-# Audit fix 5: Requirement 6 — replacement expressions for deleted methods
+# Requirement 6 — replacement expressions for deleted methods
 # ═══════════════════════════════════════════════════════════════════════
 
 class TestReplacementExpressions:
     """Verify that the replacement expressions from the design's net-change
     table actually produce correct results.
 
-    Audit findings M11-M12.  Requirement 6 says every deleted method must
+    Requirement 6 says every deleted method must
     survive as an expression over what replaces it.  These are the tests
     that keep that requirement true rather than merely claimed.
     """
