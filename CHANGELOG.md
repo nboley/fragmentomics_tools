@@ -759,6 +759,71 @@ unchanged.
 fragments on the given strand. Its docstring and `API_DOCUMENTATION.md` said
 it returned two. Behaviour is unchanged.
 
+### GENCODE loaders and frame helpers
+
+**B50. GENCODE GFF3 loaders return 0-based half-open coordinates, and gene
+ends come from the representative transcript.**
+`load_gencode_genes_rdf`, `load_tss_rdf` and `load_exons_rdf` read GFF3
+(1-based, closed) starts unconverted. All three now read through
+`gencode.read_gff3`, which subtracts 1 from `start`; `stop` is unchanged.
+- `load_gencode_genes_rdf`: each gene's `tss`/`tes` used to be the most
+  common coordinate among de-duplicated 5'/3' UTR rows, ties broken toward
+  the smallest coordinate. They now come from the gene's representative
+  transcript: the one tagged `MANE_Select`, else the one tagged
+  `Ensembl_canonical` (`gencode.representative_transcript_ids`). On + `tss`
+  is the transcript start and `tes` its stop; on − the reverse. The gene set
+  is still the genes with both a 5' and a 3' UTR row, off chrM/chrY; genes
+  in it with neither tag are dropped. On GENCODE v49 basic: 19,354 genes
+  become 19,349 (5 dropped, none added); `tss` moves on 13,556 genes
+  (70.1%; median shift 360 bp, 10% over 27.9 kb), `tes` on 10,834 (56.0%;
+  median 673 bp), and either on 15,784 (81.6%). GAPDH goes from
+  6534533-6538315 to 6534516-6538371; ACTB (−) keeps `tss` 5530601 and its
+  `tes` moves 5527146 → 5527147. `HematopoieticGeneExpression.load` /
+  `load_all` inherit the change.
+- `load_tss_rdf`: + windows move 1 bp left; − windows are unchanged. A new
+  `representative` column marks the window holding the representative
+  transcript's 5' end, the same TSS `load_gencode_genes_rdf` uses.
+- `load_exons_rdf`: every exon `start` drops by 1. It carries no TSS and
+  does not use the representative transcript.
+[Verified: `test/test_gencode_coordinates.py`, 3 failed at `26d42e5`;
+`test/test_gencode_representative.py`, 3 failed at `0f5ae2e`; both pass now]
+Callers in `biomarker-projects` whose gene, TSS or exon coordinates move
+(`git grep`):
+`ibd_consolidated/functional_elements/ccres/catlas.py:230` (`load_tss_rdf()`),
+`gene_linked_elements_script.py:42`,
+`ibd_analysis/immune_signaling/build_immune_signaling_elements.py:158,212,218,370,460`,
+`methylation_assay_dev/strand_asymmetry_work/data.py:5`, the notebook
+`projects/fragmentomics/DC5/RNA_test.ipynb` (`load_exons_rdf()`,
+`HematopoieticGeneExpression.load()`), two `fucntional_element_enrichment`
+notebooks, and the archived `ibd_consolidated` notebooks. No code change is
+needed in any of them, but results that depend on gene spans or TSS
+positions change.
+
+**B51. `HematopoieticGeneExpression.load(gencode_path=...)`; the v39
+default is gone.** `load` and `load_all` take `gencode_path`, passed to
+`load_gencode_genes_rdf(path=...)`. `DEFAULT_GENCODE_V39_GFF3` is removed: it
+named a `/scratch/nboley/...` file that does not exist, and no v39 GFF3 was
+found on `/efs/analytics` or in this repo. `load_tss_rdf` and
+`load_exons_rdf` now default to `DEFAULT_GENCODE_V49_GFF3`; before, a call
+without `gencode_path` raised `FileNotFoundError` -- except in two
+`biomarker-projects` scripts, `functional_elements/gene_linked_elements_script.py:152`
+and `ibd_analysis/immune_signaling/build_immune_signaling_elements.py:35`,
+which monkey-patch `gencode.DEFAULT_GENCODE_V39_GFF3` to a v49 path before
+calling. `load_gencode_genes_rdf` no longer reads that name, so the
+assignment is now a silent no-op; both scripts still land on a v49 path
+(now the default), so results do not change, but the assignment should be
+deleted. [Verified: `test_gene_expression_load_uses_gencode_path`; `git grep`
+of `biomarker-projects`]
+
+**B55. `load_gencode_gtf`, `build_transcript_bed_from_gencode_gtf` and
+`build_bed_line` removed.** `load_gencode_gtf` built `rdf` and dropped it
+without a `return`; `build_transcript_bed_from_gencode_gtf` referenced an
+undefined `rdf` and an unimported `tqdm`; `build_bed_line` was dead once
+`build_transcript_bed_from_gencode_gtf`, its only caller, was removed above.
+None of the three had a caller in this repo or in `biomarker-projects`. No
+replacement; no migration needed. [Verified: `git grep` of this repo and of
+`biomarker-projects`]
+
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
 ---
@@ -801,6 +866,29 @@ it returned two. Behaviour is unchanged.
   arrays and keeps its own (start, stop) key.
   [Verified: `test/fragment_array/test_strand_orientation.py`,
   `tests/test_simulator_measure.py`]
+- `RegionDataFrame.five_prime_ends()` and `three_prime_ends()`. Each returns
+  one-base regions at the strand-aware 5' or 3' end of every row, built with
+  `truncate_regions(..., strand_aware=True)`; `.` counts as +.
+  `rdf.five_prime_ends().resize_regions(N)` puts the end at oriented index
+  `N // 2` on both strands (D14). Replaces
+  `rdf.truncate_regions(right_amt=rdf.region_lengths - 1, strand_aware=True)`.
+  [Verified: `test/test_strand_ends.py`, N in {1, 2, 15, 16, 32768, 32769}]
+- `SampleAndRegionDataFrame.map_fragment_arrays(fn, n_workers=...)`. Returns a
+  new frame with `fn(fa) -> fa` applied to every attached fragment array, in
+  worker processes, like `fragment_array_callback` at load time. The input
+  frame is not modified. `load_fragment_arrays` and `attach_fragment_arrays`
+  now have docstrings that describe `fragment_array_callback` and how
+  `frag_h5` paths are opened. [Verified:
+  `test/fragment_array/test_map_fragment_arrays.py`]
+- `SampleDataFrame.from_tsv(path, sample_ids=None)`. Reads a tab-separated
+  sample sheet with `sample_id` and one of `frag_h5` or `h5_path` (renamed to
+  `frag_h5`, the layout of the lupus frag-h5 sheet). Other columns are kept,
+  in the file's column order; `sample_id` is read as a string, and a
+  missing/NA/duplicate `sample_id` raises. `sample_ids` selects and orders
+  rows, raises `KeyError` on an unknown id, and rejects a bare string or
+  duplicate ids. The `SampleDataFrame` docstring now says that `frag_h5`
+  paths are opened once per worker process by `load_fragment_arrays`.
+  [Verified: `test/test_sdf_from_tsv.py`]
 
 ## Known limits (not fixed in 2.0.0)
 

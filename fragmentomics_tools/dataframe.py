@@ -1,6 +1,7 @@
 import os
 import logging
 import warnings
+from collections import Counter
 from itertools import chain
 from typing import List, Union, Optional, Sequence, Iterable
 from zlib import crc32
@@ -1015,6 +1016,28 @@ class RegionDataFrame(DataFrameBase):
             discard_buffer_bp,
         )
 
+    def five_prime_ends(self):
+        """One-base regions at each row's 5' end; other columns are kept.
+
+        The 5' base of ``[start, stop)`` is ``start`` on + and ``stop - 1``
+        on -. A ``.`` strand counts as +. To centre a window on the end, chain
+        ``resize_regions(N)``: the end base lands at oriented index ``N // 2``
+        on both strands (D14).
+        """
+        return self.truncate_regions(
+            right_amt=self.region_lengths - 1, strand_aware=True
+        )
+
+    def three_prime_ends(self):
+        """One-base regions at each row's 3' end; other columns are kept.
+
+        The 3' base of ``[start, stop)`` is ``stop - 1`` on + and ``start``
+        on -. A ``.`` strand counts as +. See ``five_prime_ends``.
+        """
+        return self.truncate_regions(
+            left_amt=self.region_lengths - 1, strand_aware=True
+        )
+
     def bin_regions_into_windows(self, window_size, stride=None):
         from fragmentomics_tools.geometry import bin_regions_into_windows
         return bin_regions_into_windows(self, window_size, stride)
@@ -1257,7 +1280,35 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         fetch_array_kwargs: dict = None,
         min_mapq: int = None,
     ):
-        """ """
+        """Load one ``RegionFragmentArray`` per row from its ``frag_h5``.
+
+        Each row's region (``contig``, ``start``, ``stop``, ``strand``) is
+        read from that row's fragments h5. ``frag_h5`` may hold a path or a
+        live ``FragmentsH5``. A path is opened once per worker process and
+        closed when the load ends; a live handle is used as is and left open.
+        Every h5 is checked against the frame's ``ref`` before its first
+        read. Arrays come back in genomic order (``is_flipped=False``)
+        whatever the strand.
+
+        :param n_workers: worker processes; None uses every CPU, 1 runs
+            in-process (useful for debugging callbacks).
+        :param verbose: show a progress bar when > 0.
+        :param max_frag_len: drop fragments longer than this.
+        :param generate_weights_callback: passed to
+            ``RegionFragmentArray.from_fragments_h5``; computes per-fragment
+            weights at load time.
+        :param fragment_array_callback: ``fn(fa) -> fa`` applied to each
+            array in the worker, after loading; its return value is stored.
+            Use it to filter while loading, e.g.
+            ``lambda fa: fa.drop_duplicate_fragments()``. To transform
+            arrays that are already attached, use ``map_fragment_arrays``.
+        :param fetch_array_kwargs: extra keyword arguments for the h5 fetch.
+        :param min_mapq: drop fragments below this mapping quality.
+        :return: a Series named ``fragment_array`` on this frame's index.
+
+        ``attach_fragment_arrays(**kwargs)`` takes the same arguments and
+        stores the result in a ``fragment_array`` column.
+        """
         assert self.index.is_unique
         # reset the progress bar
         tqdm._instances.clear()
@@ -1336,7 +1387,7 @@ class SampleAndRegionDataFrame(RegionDataFrame):
                 field_subset = ["contig", "start", "stop", "strand", "sample_id", "frag_h5"]
                 rv = self[field_subset].parallel_apply(get_fa, n_workers=n_workers, verbose=verbose)
                 rv.columns = ['fragment_array']
-                return rv
+                return rv["fragment_array"]
         finally:
             # Handles a WORKER opened die with the worker: parallel_apply uses
             # ProcessPoolExecutor as a context manager, so every child is
@@ -1352,13 +1403,61 @@ class SampleAndRegionDataFrame(RegionDataFrame):
 
 
     def attach_fragment_arrays(self, *args, rebuild_fragment_arrays=False, **kwargs):
-        # If we've already attached
+        """Set the ``fragment_array`` column from ``load_fragment_arrays``.
+
+        Takes every ``load_fragment_arrays`` argument, including
+        ``fragment_array_callback``. Modifies this frame and returns it. If
+        the column already exists nothing is loaded, unless
+        ``rebuild_fragment_arrays=True``.
+        """
         if not rebuild_fragment_arrays and "fragment_array" in self.columns:
             return self
 
         fas = self.load_fragment_arrays(*args, **kwargs)
         self["fragment_array"] = fas
         return self
+
+    def map_fragment_arrays(self, fn, n_workers=None, verbose=True):
+        """Return a new frame with ``fn`` applied to every fragment array.
+
+        ``fn(fa) -> fa`` runs in worker processes, as
+        ``fragment_array_callback`` does in ``load_fragment_arrays``, and
+        must return a fragment array. ``fn`` must not modify its argument;
+        with ``n_workers=1`` it receives this frame's own arrays, so an
+        in-place ``fn`` would modify them anyway. For example::
+
+            dedup = srdf.map_fragment_arrays(lambda fa: fa.drop_duplicate_fragments())
+
+        :param n_workers: worker processes; None uses every CPU, 1 runs
+            in-process.
+        :param verbose: show a progress bar.
+        """
+        self._check_has_fragment_array()
+
+        if len(self) == 0:
+            return self.copy()
+
+        from fragmentomics_tools.fragment_array.fragment_array import FragmentArray
+
+        # Wrapped in a dict so parallel_apply keeps each array in one cell;
+        # that wrapper also hides a None return from parallel_apply's own
+        # None guard, so it is checked explicitly here instead.
+        def _apply(record):
+            fa = fn(record.fragment_array)
+            if not isinstance(fa, FragmentArray):
+                raise ValueError(
+                    f"fn must return a fragment array, but returned "
+                    f"{fa!r} for row {record.name!r}"
+                )
+            return {"fragment_array": fa}
+
+        mapped = self.parallel_apply(_apply, n_workers=n_workers, verbose=verbose)
+        rv = self.copy()
+        # parallel_apply preserves input order, so assign positionally.
+        rv["fragment_array"] = pd.Series(
+            mapped["fragment_array"].to_numpy(), index=rv.index
+        )
+        return rv
 
     def get_sample_count_bounds(self, num_sd):
         res = []
@@ -1470,6 +1569,13 @@ class SampleAndRegionDataFrame(RegionDataFrame):
 
 
 class SampleDataFrame(DataFrameBase):
+    """One row per sample: ``sample_id`` and ``frag_h5``, plus any metadata.
+
+    ``frag_h5`` holds fragments-h5 paths (or live ``FragmentsH5`` handles).
+    Paths are not opened here: ``load_fragment_arrays`` opens each one once
+    per worker process when fragments are loaded.
+    """
+
     # Must stay a LIST, even though it is empty. The base class uses a tuple
     # to avoid a shared mutable default, but pandas concatenates _metadata
     # with a list during propagation, and `tuple + list` is a TypeError.
@@ -1482,6 +1588,53 @@ class SampleDataFrame(DataFrameBase):
     # whether to build inspected only `iloc[0]`, so a mixed frag_h5 column
     # either crashed inside FlDist or silently dropped the distribution for
     # every sample.
+
+    @classmethod
+    def from_tsv(cls, path, sample_ids=None):
+        """Read a sample sheet with a ``sample_id`` column and an h5 path column.
+
+        The path column is ``frag_h5`` or ``h5_path``; ``h5_path`` is renamed
+        to ``frag_h5``. Other columns are kept, in the file's column order.
+        ``sample_id`` is read as a string; a missing, empty, ``NA`` or
+        ``null`` cell raises ``ValueError`` rather than becoming NaN, and so
+        does a duplicate ``sample_id`` row. Paths are stored as strings and
+        opened later, once per worker process, by ``load_fragment_arrays``.
+
+        :param sample_ids: a list of ids to keep, in this order -- not a
+            bare string, and without duplicates. Raises ``KeyError`` naming
+            any id not in the file.
+        """
+        if isinstance(sample_ids, str):
+            raise TypeError(
+                f"sample_ids must be a list of ids, not a string: {sample_ids!r}"
+            )
+
+        df = pd.read_table(path, dtype={"sample_id": str})
+        path_columns = [c for c in ("frag_h5", "h5_path") if c in df.columns]
+        if "sample_id" not in df.columns or len(path_columns) != 1:
+            raise ValueError(
+                f"{path} needs a sample_id column and exactly one of frag_h5 "
+                f"or h5_path; it has {list(df.columns)}"
+            )
+        df = df.rename(columns={"h5_path": "frag_h5"})
+
+        if df["sample_id"].isna().any():
+            raise ValueError(f"{path} has a missing, empty, NA or null sample_id")
+        dup_rows = sorted(df["sample_id"][df["sample_id"].duplicated()].unique())
+        if dup_rows:
+            raise ValueError(f"{path} has duplicate sample_id rows: {dup_rows}")
+
+        columns = df.columns
+        if sample_ids is not None:
+            sample_ids = list(sample_ids)
+            dup_ids = sorted(i for i, n in Counter(sample_ids).items() if n > 1)
+            if dup_ids:
+                raise ValueError(f"sample_ids has duplicates: {dup_ids}")
+            missing = sorted(set(sample_ids) - set(df["sample_id"]))
+            if missing:
+                raise KeyError(f"sample_ids not in {path}: {missing}")
+            df = df.set_index("sample_id").loc[sample_ids].reset_index()[columns]
+        return cls(df)
 
     def detach_h5(self):
         """Replace live FragmentsH5 handles with their file paths.

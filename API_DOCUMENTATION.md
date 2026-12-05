@@ -7,6 +7,7 @@
 - [Interval Algebra & Geometry](#interval-algebra-&-geometry)
 - [Fragment Arrays](#fragment-arrays)
 - [Plotting](#plotting)
+- [Public Data Resources](#public-data-resources)
 
 ---
 
@@ -203,6 +204,8 @@
     Was `__eq__`, which broke pandas element-wise `==`.
 - `expand_regions(left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
   - Raises `ValueError` on a negative amount.
+- `five_prime_ends(self)`
+  - One-base regions at each row's strand-aware 5' end (`.` counts as +). Chain `resize_regions(N)` to put the end at oriented index `N // 2` on both strands.
 - `from_bed(cls, in_bed_file, ref)`
   - Convenience function to load from a bed file.
 - `from_beds_merged(cls, in_bed_files, ref, chroms)`
@@ -230,6 +233,8 @@
   - Sorts dataframe by contig, start, and stop
 - `split_on_column(self, column_name, value_groups)`
 - `split_on_contig(self, contig_groups)`
+- `three_prime_ends(self)`
+  - One-base regions at each row's strand-aware 3' end (`.` counts as +).
 - `truncate_regions(left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
   - Raises `ValueError` on a negative amount, or when a truncation would consume a whole region.
 - `unique_regions(self, by, best_by, ascending_best: bool)`
@@ -246,6 +251,7 @@
 - `_check_has_fragment_array(self)`
 - `_resize_region_boundaries(self, left: int, right: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
 - `attach_fragment_arrays(self, *args, rebuild_fragment_arrays, **kwargs)`
+  - Set the `fragment_array` column from `load_fragment_arrays`, which takes the same arguments. A no-op if the column exists, unless `rebuild_fragment_arrays=True`.
 - `bin_regions_into_windows(self, window_size, stride)`
   - Subsets attached fragment arrays to follow each window.
 - `close_handles(self)`
@@ -261,7 +267,9 @@
 - `lift_over(self)`
   - Refuse to lift over an SRDF that still has fragment arrays attached.
 - `load_fragment_arrays(self, n_workers, verbose, max_frag_len: int, generate_weights_callback, fragment_array_callback, fetch_array_kwargs: dict, min_mapq: int)`
-  - Checks each fragments h5's contig lengths against the frame's `ref`, once per h5 per process, and raises `ValueError` on a mismatch.
+  - One `RegionFragmentArray` per row, read from the row's `frag_h5` (a path, opened once per worker process, or a live handle, left open). `fragment_array_callback(fa) -> fa` runs on each array in the worker after loading. Checks each fragments h5's contig lengths against the frame's `ref`, once per h5 per process, and raises `ValueError` on a mismatch.
+- `map_fragment_arrays(self, fn, n_workers, verbose)`
+  - Return a new frame with `fn(fa) -> fa` applied to every attached fragment array in worker processes. `fn` must not modify its argument. Raises `ValueError` if no arrays are attached, or if `fn` returns anything other than a fragment array. An empty frame returns an empty copy.
 - `reorder_columns(self)`
   - Return a frame with `contig`, `start`, `stop`, `sample_id`, `frag_h5` and (if present) `fragment_array` first.
 - `resize_regions(self, new_size)`
@@ -284,7 +292,12 @@
 
 **Location**: dataframe.py
 
+**Description**: One row per sample: `sample_id`, `frag_h5` and any metadata. `frag_h5` holds fragments-h5 paths (or live handles); `load_fragment_arrays` opens each path once per worker process.
+
 **Methods**:
+
+- `from_tsv(cls, path, sample_ids)`
+  - Read a sample sheet with `sample_id` and one of `frag_h5` or `h5_path` (renamed to `frag_h5`), keeping the file's column order. Raises `ValueError` on a missing/NA or duplicate `sample_id`. `sample_ids` selects and orders rows, raises `KeyError` on an unknown id, and must be a list without duplicates, not a bare string.
 
 - `close_handles(self)`
   - Close all live HDF5 handles and replace them with file paths.
@@ -1059,3 +1072,32 @@ fig, axes = Tracks([track]).plot(
 )
 ```
 
+## Public Data Resources
+
+### public_data_resources/gencode.py
+
+All loaders return 0-based half-open coordinates.
+
+- `DEFAULT_GENCODE_V49_GFF3`
+  - The default GENCODE v49 basic GFF3 on `/efs/analytics`.
+- `read_gff3(path)`
+  - Read a GFF3 into columns `contig`, `element`, `start`, `stop`, `strand`, `meta`, converting the 1-based closed start to 0-based (`start - 1`; `stop` unchanged).
+- `representative_transcript_ids(transcripts)`
+  - Map each gene_id to its `MANE_Select` transcript row, else its `Ensembl_canonical` row. Genes with neither are absent. Raises if a gene has two transcripts with the same tag.
+- `load_gencode_genes_rdf(ref, path)`
+  - One region per gene, spanning its representative transcript. Genes are those with a 5' and a 3' UTR, off chrM/chrY; genes without a MANE or canonical transcript are dropped. `tss`/`tes` are the region boundaries at the 5'/3' end. `ref` must be `"hg38"`.
+- `load_tss_rdf(gencode_path)`
+  - 16 bp windows with each transcript's 5' base at oriented index 8, grouped by position. `representative` is True on the window of the gene's representative transcript.
+- `load_exons_rdf(gencode_path)`
+  - Protein-coding exons.
+
+### public_data_resources/expression.py
+
+#### `HematopoieticGeneExpression`
+
+**Methods**:
+
+- `load(cls, counts_path, weights_preset, gencode_path)`
+  - Weighted gene expression on gene coordinates from `load_gencode_genes_rdf(path=gencode_path)`, so each gene spans its MANE (else canonical) transcript.
+- `load_all(cls, counts_path, weights_preset, gencode_path)`
+  - Per-cluster TPMs joined to the same gene coordinates.
