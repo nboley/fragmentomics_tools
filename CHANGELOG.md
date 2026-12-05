@@ -808,20 +808,10 @@ methylation analysis API.**
   uses a definition local to the notebook and is not affected.
   [Verified: `test/fragment_array/test_strand_orientation.py`]
 
-**B48. `build_coverage_counts` takes `positions=`.** It selects which of
-`"first"`, `"last"` and `"midpoint"` arrays to build; the default builds all
-three, as before. An unknown name raises `ValueError`. A bare `str` (e.g.
-`positions="midpoint"`) raises `TypeError` instead of iterating its
-characters as position names; an empty selection (`positions=[]`) raises
-`ValueError` instead of returning an empty, silently-useless result. The
-method now has a docstring for its return value: a Series with a
-`(strand, fl_band, position)` `MultiIndex`. Results with the default are
-unchanged.
-  [Verified: `test/fragment_array/test_strand_orientation.py`]
+**B48.** Moved to New: see `build_coverage_counts(positions=...)`, below.
 
-**B49. `subset_by_fragment_strand` documentation.** It returns one array, the
-fragments on the given strand. Its docstring and `API_DOCUMENTATION.md` said
-it returned two. Behaviour is unchanged.
+**B49.** Moved to Internal: see `subset_by_fragment_strand` documentation,
+below.
 
 **Count: 44 breaking or result-changing entries (B1–B44).**
 
@@ -856,9 +846,9 @@ it returned two. Behaviour is unchanged.
 - `RegionDataFrame.concat` and `&` accept a plain DataFrame in any position.
   (`7e54720`)
 - **`drop_duplicate_fragments(include_strand=False)`: new optional
-  parameter.** The default stays (start, stop), unchanged from before this
-  branch. `include_strand=True` opts in to keying on (start, stop, fragment
-  strand) too, so same-coordinate fragments on opposite strands both survive;
+  parameter.** The default key is (start, stop), as on `main`.
+  `include_strand=True` opts in to keying on (start, stop, fragment strand)
+  too, so same-coordinate fragments on opposite strands both survive;
   same-strand duplicates still collapse to one. Arrays without fragment
   strands are unchanged either way.
   `background_model.band_model.preprocess` (with `dedup=True`),
@@ -868,6 +858,13 @@ it returned two. Behaviour is unchanged.
   arrays and keeps its own (start, stop) key.
   [Verified: `test/fragment_array/test_strand_orientation.py`,
   `tests/test_simulator_measure.py`]
+- **`FragmentArray.build_coverage_counts(positions=None)`: new optional
+  parameter.** It selects which of `"first"`, `"last"` and `"midpoint"`
+  arrays to build; the default builds all three. An unknown name or an
+  empty selection raises `ValueError`; a bare `str` raises `TypeError`.
+  The return value is a Series with a `(strand, fl_band, position)`
+  `MultiIndex`. [Verified: signature at HEAD and on `main`;
+  `test/fragment_array/test_strand_orientation.py`]
 
 ## Known limits (not fixed in 2.0.0)
 
@@ -881,6 +878,9 @@ it returned two. Behaviour is unchanged.
 
 ## Internal
 
+- `subset_by_fragment_strand` returns one array, the fragments on the given
+  strand; its docstring and `API_DOCUMENTATION.md` said two. Behaviour is
+  unchanged. [Verified: docstring at HEAD]
 - The relabelled `hg19` real-data test dataset was retired; the frozen SRDF
   manifest went from 919 to 911 rows (`60d4640`).
 - New test target `make test-equivalence` (bedtools differential; fails if
