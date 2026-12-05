@@ -210,13 +210,17 @@ order.**
 - Example, unflipped, `chr1:100-110` strand `-`: 5 on `main`, 4 on HEAD.
   (`615adc3`, `a85f268`) [Verified]
 
-**B17. `intersect_region_dataframes` returns a subset, not a join.**
-- Old: one row per A/B overlap pair from `join_on_overlap`, with B's columns
-  suffixed `_other`.
-- New: the rows of the first frame that overlap every later frame, once each,
-  with the first frame's columns only.
-- [Verified: same inputs gave 3 rows / 10 columns on `main`, 2 rows / 6
-  columns on HEAD]
+**B17. `intersect_region_dataframes` is removed.**
+- Migration: `intersect_region_dataframes([a, b, c])` becomes
+  `a.intervals.overlapping(b, c)`.
+- The result is a subset, not a join: the rows of `a` that overlap every
+  other frame, once each, with `a`'s type, columns, index and row order.
+  On `main` the function returned one row per A/B overlap pair from
+  `join_on_overlap`, with B's columns suffixed `_other`.
+- `sort=` is gone. Sort `a` first if you need sorted output.
+- A bare frame or a one-frame list returned the frame itself;
+  `a.intervals.overlapping()` returns a copy. An empty list raised
+  `ValueError`; the accessor always has a frame, so that case cannot occur.
 
 **B18. `bed_df` / `save_as_bed` write BED6 for `RegionDataFrame` and
 `SampleAndRegionDataFrame`.**
@@ -623,6 +627,13 @@ entries.
 
 ## New
 
+- The `df.intervals` accessor on every `pandas.DataFrame`, plain or
+  `RegionDataFrame`. `df.intervals.overlaps(b)` is `intervals.overlaps(df, b)`,
+  and likewise for `overlap_indices`, `nearest`, `merge` and `cluster`, with
+  the same signatures and docstrings. `df.intervals.overlapping(*others,
+  **kwargs)` returns the rows of `df` that overlap every frame in `others`;
+  `kwargs` go to `overlaps` (`pad`, `same_strand`). Registered on
+  `import fragmentomics_tools.intervals` or `fragmentomics_tools.dataframe`.
 - `fragmentomics_tools.intervals`: `overlap_indices`, `overlaps`, `nearest`,
   `cluster`, `merge`. Pair results are sorted by `(a_pos, b_pos)` so order is
   stable across processes. `nearest` follows `bedtools closest -d` (0 for

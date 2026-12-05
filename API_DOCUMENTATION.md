@@ -291,11 +291,6 @@
 - `detach_h5(self)`
   - Replace live FragmentsH5 handles with their file paths.
 
-#### Module functions
-
-- `intersect_region_dataframes(region_dataframes, sort)`
-  - Return regions from the first frame that overlap every subsequent frame: a subset of the first frame's rows, with its columns only.
-
 ## Interval Algebra & Geometry
 
 ### intervals.py
@@ -314,6 +309,20 @@ Five free functions over `RegionDataFrame`, backed by `bioframe`. Every two-fram
   - Label connected components among overlapping intervals. Returns `Series[int]` aligned to *a*; nullable `Int64` when `same_strand=True`.
 - `merge(a, *, min_dist, same_strand)`
   - Merge overlapping (or within-distance) intervals.
+
+### The `.intervals` accessor
+
+Registered on every `pandas.DataFrame` (plain or `RegionDataFrame`) when `fragmentomics_tools.intervals` or `fragmentomics_tools.dataframe` is imported. Each bound method calls the free function with the frame as its first argument; `help()` shows the free function's signature and docstring.
+
+**Methods**:
+
+- `df.intervals.overlap_indices(b, *, how, pad, min_frac_a, min_frac_b, reciprocal, same_strand)`
+- `df.intervals.overlaps(b, *, pad, same_strand)`
+- `df.intervals.nearest(b, *, k, ignore_overlaps, direction, same_strand)`
+- `df.intervals.cluster(b, *, min_dist, same_strand)`
+- `df.intervals.merge(*, min_dist, same_strand)`
+- `df.intervals.overlapping(*others, **kwargs)`
+  - The rows of `df` that overlap every frame in `others`, once each, with `df`'s type, columns, index and row order. Rows are whole, not clipped (not `bedtools intersect`). `kwargs` go to `overlaps`. With no `others`, a copy of `df`.
 
 ### geometry.py
 
