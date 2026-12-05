@@ -174,29 +174,23 @@ class TestLiftOverWithoutAnnotations:
     def _srdf():
         cols = {
             "contig": ["chr1", "chr1"],
-            "start": [1000, 2000],
-            "stop": [2000, 3000],
+            # hg19 chr1 near 10 Mb has a liftover chain to hg38; the first
+            # few kb do not, and would lift to an empty frame.
+            "start": [10_001_000, 10_002_000],
+            "stop": [10_002_000, 10_003_000],
             "sample_id": ["s1", "s1"],
             "frag_h5": ["/data/s1.h5", "/data/s1.h5"],
         }
         return SampleAndRegionDataFrame(pd.DataFrame(cols), ref="hg19")
 
-    def test_guard_does_not_fire_without_fragment_arrays(self):
-        """The guard must not break the legitimate path.
-
-        Without fragment arrays the call has to get PAST the guard. It may
-        still fail downstream for want of a liftover chain in the test env --
-        that is fine and distinguishable, because only the guard mentions
-        fragment arrays.
-        """
+    def test_frame_without_annotations_lifts(self):
+        """With no positional annotation attached, lift_over must not
+        refuse: the frame lifts to the new ref with both rows."""
         srdf = self._srdf()
         assert not srdf.has_fragment_array
-        try:
-            srdf.lift_over("hg38")
-        except Exception as e:
-            assert "fragment array" not in str(e), (
-                f"guard fired on a frame with no fragment arrays: {e}"
-            )
+        out = srdf.lift_over("hg38")
+        assert out.ref == "hg38"
+        assert len(out) == 2
 
 
 class TestSampleDataFrameDropna:

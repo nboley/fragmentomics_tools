@@ -392,3 +392,20 @@ class TestSrdfFrozenReference:
         diff = self._diff(got, want)
         if diff is not None:
             self._fail(path, diff)
+
+    def test_inputs_match_frozen_reference(self, request):
+        """The h5 and BED the reference was captured from. Kept apart from
+        the digest comparison so a changed input reads as one, not as a
+        transform that moved."""
+        _require_real_data(request)
+        want = _srdf_manifest()
+        want = want[want["op"] == "input"]
+        assert sorted(want["dataset"]) == ["ctcf_source", "h5"]
+        got = pd.DataFrame(_load_capture_module().input_provenance())
+        keys = ["dataset", "n", "sha256_16", "note"]
+        g = got[keys].sort_values("dataset").reset_index(drop=True)
+        w = want[keys].sort_values("dataset").reset_index(drop=True)
+        assert g.astype(str).equals(w.astype(str)), (
+            "An input of the frozen SRDF reference changed; the reference no "
+            "longer describes these files.\n"
+            + w.merge(g, on="dataset", suffixes=("_frozen", "_now")).to_string())
