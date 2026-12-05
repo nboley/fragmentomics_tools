@@ -17,8 +17,8 @@ and geometry) code must be able to import it without pulling in pysam, h5py or
 the fragment-array stack.
 
 Layer 2 (``geometry.py``) applies the protocol in every geometry operation:
-snapshot -> compute -> discover -> containment check -> refuse -> hook. See
-``docs/pending/dataframe_layering_design.md``, section
+discover -> snapshot -> compute -> containment check -> refuse -> hook. See
+``docs/architecture/dataframe_layering_design.md``, section
 "`SampleAndRegionDataFrame` — the hardest problem".
 """
 

@@ -4,7 +4,7 @@ Free functions for resizing, expanding, truncating, and binning regions.
 Layer 2 alongside ``intervals.py``.  Takes and returns frames; does **not**
 import ``dataframe.py``.
 
-See ``docs/pending/dataframe_layering_design.md``, Phase 3.
+See ``docs/architecture/dataframe_layering_design.md``, section "Layers".
 """
 
 from __future__ import annotations

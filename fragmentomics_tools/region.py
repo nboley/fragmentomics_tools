@@ -199,12 +199,10 @@ class Region(DataClassMixin):
 
         # `strand`, not `self.strand` -- the branching above exists precisely
         # to decide which operand's strand survives, and passing self.strand
-        # discarded that answer. Only reachable case that differs is
-        # strandless.intersect(stranded), which raised TypeError before the
-        # `in ("+", "-")` fix, so no previously-working result changes.
+        # discards that answer.
         # `ref=self.ref`: the two refs are equal (checked above). Omitting it
-        # defaulted the result to hg38, so an hg19 region past the hg38
-        # contig end raised here -- and through intersects()/is_subregion().
+        # defaults the result to hg38, so an hg19 region past the hg38
+        # contig end would raise here -- and through intersects()/is_subregion().
         return type(self)(
             chrom=self.chrom, start=start, stop=stop, strand=strand, ref=self.ref
         )

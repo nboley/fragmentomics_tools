@@ -1,18 +1,13 @@
 # The interval API
 
-> **Status: IMPLEMENTED.** Phases 0-2 are complete and shipped on branch
-> `version_2`. Archived from `docs/pending/` on 2026-10-07; this document now
-> describes what the code *is*, not what was proposed. The five functions live
-> in `fragmentomics_tools/intervals.py`. Gates: design review r1-r4, impl
-> review r1-r5 (A-/A-/A/A/A), test audit with zero wrong assertions, and
-> `merge` byte-identical to `bedtools` on 964,593 real regions.
+> The five functions live in `fragmentomics_tools/intervals.py`. `merge` is
+> byte-identical to `bedtools` on 964,593 real regions (see
+> [`bedtools_equivalence.md`](bedtools_equivalence.md)).
 >
 > The parent design is
-> [`dataframe_layering_design.md`](../pending/dataframe_layering_design.md),
-> still in `docs/pending/`. Its Phase 3 (geometry in
-> `fragmentomics_tools/geometry.py`, `FlDist` in `fldist.py`) is done; Phase 4
-> (the annotation protocol) is in progress — see
-> [`HANDOFF_NEXT.md`](../pending/HANDOFF_NEXT.md).
+> [`dataframe_layering_design.md`](dataframe_layering_design.md).
+> Its geometry layer is `fragmentomics_tools/geometry.py` and its annotation
+> protocol is `fragmentomics_tools/annotation.py`.
 
 Design for the interval-algebra layer of `fragmentomics_tools`: five free
 functions over region frames, backed by `bioframe`, replacing the thirteen
@@ -20,7 +15,7 @@ functions over region frames, backed by `bioframe`, replacing the thirteen
 dependency and the `bedtools` binary along with them.
 
 Self-contained and implementable on its own. It is a prerequisite for
-[`dataframe_layering_design.md`](../pending/dataframe_layering_design.md), which
+[`dataframe_layering_design.md`](dataframe_layering_design.md), which
 covers the layering, the annotation protocol and the later phases.
 
 ## Requirements
@@ -221,8 +216,8 @@ which forces `intervals` to import `dataframe.py`. Measured:
 | `pandas` + `bioframe` alone | 2.01 s | 822 | matplotlib |
 
 So the extracted module would have reproduced, exactly, the problem the
-layering document opens by describing. Four review rounds missed it because
-they checked the API surface rather than the import graph.
+layering document opens by describing. Checking the API surface rather than
+the import graph misses it.
 
 **The types do not change** — layer 2 keeps taking and returning
 `RegionDataFrame`. The fix is that the heavy imports become *lazy*.
@@ -471,15 +466,12 @@ out of the join result (`contig_{rsuff}`, `start_{rsuff}`, `stop_{rsuff}`) to
 build a `Region` per overlapping blacklist interval. `overlap_indices` returns
 index pairs, not columns, so this is a genuine rewrite: take the pairs, use
 `b_pos` to look the coordinates up in `b`, then group. Roughly thirty lines,
-and it must be called out because an earlier version of this table listed it as
-unchanged.
+and the table above must not list it as unchanged.
 
-It also had a latent defect, fixed in the rewrite: it **mutated the caller's
-frame** on the empty-overlap path (`self["blacklist_regions"] = ""; return
-self`) but returned a new frame otherwise — two aliasing contracts from one
-call, selected by the data. It now always returns a new frame, and assigns
-the annotation by row position, so windows that share a parent's index label
-are no longer annotated together. Its `rsuff` parameter is gone.
+It returns a new frame on every path, including the empty-overlap path, and
+never mutates the caller's frame. It assigns the annotation by row position,
+so windows that share a parent's index label are annotated separately. It
+takes no `rsuff` parameter.
 
 ### Mapping onto `bioframe`
 
@@ -685,9 +677,8 @@ Version bump plus git tag only — no conda publish, no container rebuild.
 a clean break with a migration list. There is no CI in this repo; it is
 manual.
 
-**`2.0.0b1`** after Phase 1 was the plan; no such tag was cut (the repo's
-tags are `v1.4.0` and `v1.5.0`). The release is **`2.0.0`**, tagged when
-`version_2` merges to `main` — see the handoff. If a pre-release is ever cut,
+The release is **`2.0.0`**, tagged when `version_2` merges to `main`. If a
+pre-release is ever cut,
 write it without a hyphen, as `2.0.0b1`. `2.0.0-b1`
 is valid PEP 440 but normalises to `2.0.0b1`, while conda treats `-` as the
 version/build separator and rejects it inside a version — so the hyphenated
@@ -699,11 +690,8 @@ compatibility shim and no deprecation period. **Downstream breaks loudly and is
 not updated** — the same call made for `join_on_overlap`. `overlaps_rdf` →
 `overlaps` alone breaks 22 call sites across 11 `biomarker-projects` notebooks.
 
-A pre-existing hazard this section used to name — `main` 198 commits ahead of
-`v1.4.0` while `pyproject.toml` still declared `1.4.0` — was closed separately
-by the `1.5.0` declaration and tag. `pyproject.toml` on `version_2` still
-declares `1.5.0`, so the same hazard returns for anything installed from
-`version_2` until the `2.0.0` bump.
+`pyproject.toml` on `version_2` declares `1.5.0` until the `2.0.0` bump, so
+anything installed from `version_2` before then reports the wrong version.
 
 ## Distance parameter semantics — DECIDED
 

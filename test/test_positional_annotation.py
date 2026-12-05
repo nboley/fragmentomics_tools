@@ -1,7 +1,6 @@
 """`PositionalAnnotation` protocol and `RegionFragmentArray`'s conformance.
 
-Phase 4a-ii of the dataframe layering refactor: layer 2 discovers values
-satisfying the protocol and calls `on_resize`. How the geometry entry points
+Layer 2 discovers values satisfying the protocol and calls `on_resize`. How the geometry entry points
 apply it is tested in `test_region_dataframe_ops.py`; the frozen real-data
 reference lives in `test_orientation_real_data.py`. These tests need no
 data.
@@ -90,7 +89,7 @@ class TestDiscovery:
 
     def test_issubclass_is_refused(self):
         # A protocol with a non-method member cannot be used with issubclass.
-        # Pinned so 4a-ii's discovery uses isinstance on values, as designed.
+        # Pinned so discovery uses isinstance on values, as designed.
         with pytest.raises(TypeError):
             issubclass(RegionFragmentArray, PositionalAnnotation)
 
@@ -245,10 +244,10 @@ class TestSubsetStrand:
 
 
 class TestFlippedInputIsRefused:
-    """Owner ruling (Phase 4a-i, P1): `subset_by_region` refuses
-    `is_flipped=True`. Its trims are genomic but `truncate` applies them in
-    local data order, so a flipped array was silently cut from the wrong
-    ends. Only the refusal is pinned; the arithmetic is deliberately unfixed.
+    """`subset_by_region` refuses `is_flipped=True`. Its trims are
+    genomic but `truncate` applies them in local data order, so a flipped
+    array would be cut from the wrong ends. Only the refusal is pinned; the
+    arithmetic is deliberately unfixed.
     """
 
     @staticmethod

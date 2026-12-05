@@ -1,6 +1,7 @@
 """Assert the committed interval manifest still describes reality.
 
-Phase 0 captured digests of every interval operation on real data —
+``scripts/capture_interval_fixtures.py`` captures digests of every interval
+operation on real data —
 964,593 CTCF sites and the hg38 blacklist — and committed them to
 ``test/fixtures/interval_manifest.tsv``. **Nothing read that file.** It was
 checked only when someone remembered to regenerate it and eyeball a diff,
@@ -9,8 +10,7 @@ which is a ritual rather than a test.
 Two real regressions lived in the repo as a direct consequence:
 
 * The bioframe migration changed ``merge`` output by **592 intervals** on the
-  CTCF set. It survived multiple commits and two implementation reviews, and
-  was recorded in the design doc as a *deliberate* fixture movement.
+  CTCF set. It survived multiple commits and was recorded in the design doc as a *deliberate* fixture movement.
 * Pair ordering was non-deterministic across processes. It was stable *within*
   a process, so no in-process test could see it.
 

@@ -164,11 +164,6 @@ class DataFrameBase(pandas.DataFrame):
         (BED columns, sample identity, then `fragment_array`). This returns a
         new frame rather than `self` so the aliasing contract matches those
         overrides, which is the only reason the reconstruction is here.
-
-        This used to read `self[self._required_columns + ...]`, which raised
-        `TypeError` on any plain `DataFrameBase` because the base attribute
-        was a tuple and the method concatenated a list to it. It had therefore
-        never worked on this class.
         """
         return self[list(self.columns)]
 
@@ -327,10 +322,10 @@ class DataFrameBase(pandas.DataFrame):
         # the row.
         #
         # The kind tally distinguishes Series from plain rows as well as from
-        # DataFrames. An earlier version only counted DataFrames, so a fn
-        # returning a Series for some rows and a dict for others slipped past
-        # and died in pandas with "'dict' object has no attribute 'dtype'" --
-        # which names neither fn nor the contract it broke.
+        # DataFrames. Counting only DataFrames would let a fn returning a
+        # Series for some rows and a dict for others slip past and die in
+        # pandas with "'dict' object has no attribute 'dtype'", which names
+        # neither fn nor the contract it broke.
         n_none = 0
         kinds = set()
         for x in records:
@@ -360,8 +355,7 @@ class DataFrameBase(pandas.DataFrame):
             # concatanate all records into a dataframe
             index_col = "original_index"
             if any(index_col in x.columns for x in records):
-                # previously a bare `assert`, which both crashed the caller and
-                # vanishes under `python -O`
+                # A raise, not an assert, so `python -O` cannot strip it.
                 raise ValueError(
                     f"records returned by fn must not contain a "
                     f"'{index_col}' column; it is added here to restore the "
@@ -412,7 +406,7 @@ class RegionDataFrame(DataFrameBase):
     """A DataFrame of genomic regions on one reference, ``ref``.
 
     Operations between objects with different refs are not allowed, and only
-    ``lift_over`` changes the ref (owner rule, 2026-12-04). A plain DataFrame
+    ``lift_over`` changes the ref. A plain DataFrame
     carries no ref and so never conflicts. Known limits, deferred: the
     cross-ref check lives in ``__finalize__`` for ``method="concat"``, so it
     runs only where pandas builds a result through concat. On pandas 2.3,
@@ -485,7 +479,7 @@ class RegionDataFrame(DataFrameBase):
             self["strand"] = "."
 
     def __and__(self, other):
-        # A plain DataFrame carries no ref and is accepted (owner rule).
+        # A plain DataFrame carries no ref and is accepted.
         _raise_if_mixed_refs([self, other])
         return type(self)(pandas.concat([self, other]), ref=self.ref)
 
@@ -504,8 +498,8 @@ class RegionDataFrame(DataFrameBase):
     def equals_rdf(self, other):
         """Check if two region dataframes have identical regions, in the same order.
 
-        This was previously ``__eq__``, which broke the pandas contract
-        (element-wise comparison) and made instances unhashable.
+        Not ``__eq__``: overriding it would break the pandas contract
+        (element-wise comparison) and make instances unhashable.
         """
         if len(self) != len(other):
             return False

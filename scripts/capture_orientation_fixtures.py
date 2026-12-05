@@ -3,8 +3,8 @@
 
 Pins the no-autoflip behaviour of ``RegionFragmentArray.from_fragments_h5``
 and the fragment-array coupling in ``SampleAndRegionDataFrame``'s geometry
-(``resize_regions``, ``bin_regions_into_windows``), which since Phase 4a-ii
-runs through the layer-2 annotation hook rather than SRDF overrides.
+(``resize_regions``, ``bin_regions_into_windows``), which runs through the
+layer-2 annotation hook.
 
 What is committed:
   - The manifest (counts + digests), in test/fixtures/orientation_manifest.tsv.
@@ -14,8 +14,8 @@ Why this exists:
   the region's strand.  Orientation is deferred to the consumer layer via
   ``reverse_strand()`` or ``make_data_direction_match_strand()``.
 
-  This manifest detects coupling breaks on real data, where the synthetic
-  in-process tests have already failed to catch seven defects.
+  This manifest detects coupling breaks on real data, which the synthetic
+  in-process tests do not reach.
 
 Captured facts:
   Per region (20 regions, all from CTCF sites):
@@ -28,12 +28,12 @@ Captured facts:
     - bin_regions_into_windows — fragment arrays must subset correctly
 
 Usage:
-  PYTHONPATH=/home/nathanboley/src/fragmentomics_tools/.claude/worktrees/f10-test-fix \\
+  PYTHONPATH=<repo root> \\
     /home/nathanboley/miniconda3/envs/biomarker_env/bin/python \\
     scripts/capture_orientation_fixtures.py \\
       --out test/fixtures/orientation_manifest.tsv
 
-  The frozen SRDF differential reference (Phase 4a-i) is a separate file:
+  The frozen SRDF differential reference is a separate file:
     ... scripts/capture_orientation_fixtures.py \\
       --srdf-out test/fixtures/srdf_differential_manifest.tsv
   Regenerate it only for a movement you have investigated and can explain.
@@ -267,7 +267,7 @@ def capture():
 
     # Bin into windows (512bp), centre-trimmed to a multiple of 512 first.
     # This replaces the deleted mode="valid" but is not identical to it: the
-    # trim is strand-aware (owner ruling D14). Rows here are 2048 bp, so the
+    # trim is strand-aware (D14). Rows here are 2048 bp, so the
     # trim is a no-op.
     srdf_binned = srdf.resize_regions(
         512 * (srdf.region_lengths // 512)
@@ -359,12 +359,11 @@ def capture():
     return pd.DataFrame(rows)
 
 
-# ── Frozen SRDF differential reference (Phase 4a-i, F3) ──────────────────
+# ── Frozen SRDF differential reference ───────────────────────────────────
 #
-# The manifest froze the SRDF override output as DATA, before 4a-ii deleted
-# the overrides: every transform, on every dataset, digesting every
-# RegionFragmentArray.__init__ field. The single layer-2 path is checked
-# against the manifest, not against code that no longer exists.
+# The manifest is frozen DATA: every transform, on every dataset, digesting
+# every RegionFragmentArray.__init__ field. The single layer-2 path is checked
+# against the manifest.
 #
 # The datasets, the ops and the field list live here, and the test imports
 # them, so the frozen artifact and the live test cannot drift apart.
@@ -504,9 +503,8 @@ def build_differential_srdfs(h5):
 def run_srdf_path(path, method, free, srdf):
     """Apply one transform through the SRDF method (`path="method"`) or the
     geometry free function (`path="free"`); return the resulting frame and
-    its arrays. Since 4a-ii both are the one layer-2 path, which moves the
-    attached arrays itself. The committed manifest was captured from the
-    since-deleted SRDF overrides."""
+    its arrays. Both are the one layer-2 path, which moves the attached arrays
+    itself."""
     from fragmentomics_tools import geometry
     if path == "method":
         out = method(srdf.copy())
@@ -553,9 +551,8 @@ def srdf_rows(path, label, method, free, dataset, srdf):
 
 
 def capture_srdf_differential(path="method"):
-    """All SRDF differential rows by one path. The committed manifest was
-    captured from the SRDF overrides, which 4a-ii deleted; never regenerate
-    it to clear a diff."""
+    """All SRDF differential rows by one path. The committed manifest is a
+    frozen reference; never regenerate it to clear a diff."""
     from fragments_h5 import FragmentsH5
     h5 = FragmentsH5(str(H5_PATH), cache_pointers=False)
     try:

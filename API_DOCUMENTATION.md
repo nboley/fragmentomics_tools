@@ -149,7 +149,7 @@
 
 ### dataframe.py
 
-**Reference rule** (owner, 2026-12-04): operations between objects with different refs are not allowed, and only `lift_over` changes the ref. `pd.concat`, `merge`, `join`, `pd.merge`, `RegionDataFrame.concat` and `&` raise `ValueError` across refs. A plain DataFrame carries no ref and never conflicts. Known gaps: `combine_first` silently takes the left frame's ref, and a `pd.concat` whose first object is a plain DataFrame does not raise. See the `RegionDataFrame` class docstring.
+**Reference rule**: operations between objects with different refs are not allowed, and only `lift_over` changes the ref. `pd.concat`, `merge`, `join`, `pd.merge`, `RegionDataFrame.concat` and `&` raise `ValueError` across refs. A plain DataFrame carries no ref and never conflicts. Known gaps: `combine_first` silently takes the left frame's ref, and a `pd.concat` whose first object is a plain DataFrame does not raise. See the `RegionDataFrame` class docstring.
 
 #### `DataFrameBase`
 
@@ -181,7 +181,8 @@
 - `__finalize__(self, other, method, **kwargs)`
   - Refuse a `pd.concat` that combines different refs. `merge` and `join` build their result through concat, so they raise too.
 - `__init__(self, data)`
-- `_resize_region_boundaries(self, left: int, right: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
+- `_resize_region_boundaries(self, left: int, right: int, strand_aware: bool, discard_invalid_resizes: bool)`
+  - With a positional annotation attached (e.g. fragment arrays), applies `on_resize` to each row, or raises `AnnotationCannotFollowError` if a row would move outside its original span.
 - `attach_blacklist_regions(self, bed_fname)`
   - Attach a list of overlapping blacklist regions to each row. Always returns a new frame.
 - `attach_sequence(self, fasta_path, *, one_hot, rebuild, **kwargs)`
@@ -192,18 +193,19 @@
 - `bed_df(self)`
   - BED6 columns `contig`, `start`, `stop`, `name`, `score`, `strand`. `name` and `score` come from the frame's own columns when present, else `.` and `0`; a missing strand is `.`. No other column is included, so an SRDF drops `sample_id` and `frag_h5`.
 - `bin_regions_into_windows(self, window_size, stride)`
-  - Tile fixed-width windows across each region, inside it. There is no `mode`. Raises `ValueError` unless every region length is a multiple of `stride` and at least `window_size`; trim first with `resize_regions(stride * (region_lengths // stride))`.
-- `center_on_summit(self, inplace)`
-  - Move each region, keeping its length, so it is centred on its summit. Strand-aware: the summit lands at 5'->3' index `L // 2` on every strand.
-- `center_regions_on_tf_motif(self, target_tfs, target_len: int, tf_search_width, num_workers: int, batch_size: int, cuda: bool, verify_motif_scores: bool, inplace: bool, unique_regions: bool, shuffle_tf_motif: bool, default_jaspar: bool, shuffle_tf_seed: int, quiet: bool, ref_path, pfms)`
+  - Tile fixed-width windows across each region, inside it. There is no `mode`. Raises `ValueError` unless every region length is a multiple of `stride` and at least `window_size`; trim first with `resize_regions(stride * (region_lengths // stride))`. With a positional annotation attached, applies `on_resize` to each window; this never refuses, because every window lies inside its parent.
+- `center_on_summit(self)`
+  - Move each region, keeping its length, so it is centred on its summit. Strand-aware: the summit lands at 5'->3' index `L // 2` on every strand. With a positional annotation attached, a same-length move stays inside its own span only when it moves nothing, so this raises `AnnotationCannotFollowError` for any summit that is not already centred; a frame whose summits are already centred is a no-op and never refuses.
+- `center_regions_on_tf_motif(self, target_tfs, target_len: int, tf_search_width, num_workers: int, batch_size: int, cuda: bool, verify_motif_scores: bool, unique_regions: bool, shuffle_tf_motif: bool, default_jaspar: bool, shuffle_tf_seed: int, quiet: bool, ref_path, pfms)`
   - Add TF related columns and set start/stop to be the start/stop of the tf. Each region in the output will be
+    `target_len` long. With a positional annotation attached, raises `AnnotationCannotFollowError` if the recentred region falls outside its original row's span.
 - `concat(rdfs)`
   - Concatenate in order; the result takes the type and ref of the first ref-carrying object. Plain DataFrames may sit anywhere. Raises `ValueError` across refs.
 - `equals_rdf(self, other)`
   - Checks if two region dataframes have identical regions, in the same order.
-    Was `__eq__`, which broke pandas element-wise `==`.
-- `expand_regions(left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
-  - Raises `ValueError` on a negative amount.
+    Not `__eq__`, which must stay pandas element-wise `==`.
+- `expand_regions(left_amt: int, right_amt: int, strand_aware: bool, discard_invalid_resizes: bool)`
+  - Raises `ValueError` on a negative amount. `expand_regions(0, 0)` is a no-op. With a positional annotation attached, raises `AnnotationCannotFollowError` if any row would actually widen (any positive amount, since widening always leaves the row's original span).
 - `five_prime_ends(self)`
   - One-base regions at each row's strand-aware 5' end (`.` counts as +). Chain `resize_regions(N)` to put the end at oriented index `N // 2` on both strands.
 - `from_bed(cls, in_bed_file, ref)`
@@ -220,13 +222,13 @@
     returns a 4 x length int8 one-hot array per region instead of bytes.
 - `iter_regions(self)`
 - `lift_over(self, new_ref, transfer_columns, remove_non_liftoverable_regions)`
-  - Lifts over RegionDataFrame to a new reference. The only operation that changes `ref`.
+  - Lifts over RegionDataFrame to a new reference. The only operation that changes `ref`. Raises `AnnotationCannotFollowError` if any column holds a positional annotation (e.g. fragment arrays): its values were built against the current reference. Detach, lift, then re-attach against the new reference.
 - `nrow(self)`
 - `region_lengths(self)`
 - `reorder_columns(self)`
   - Return a frame with `contig`, `start`, `stop` first.
-- `resize_regions(self, new_size, inplace: bool, discard_invalid_resizes: bool, discard_buffer_bp: int)`
-  - Strand-aware centred resize. `new_size` is a scalar or one entry per row; a Series must carry the frame's exact index. Raises `ValueError` on `new_size < 1`, a wrong-length sequence, or a misaligned Series.
+- `resize_regions(self, new_size, discard_invalid_resizes: bool, discard_buffer_bp: int)`
+  - Strand-aware centred resize. `new_size` is a scalar or one entry per row; a Series must carry the frame's exact index. Raises `ValueError` on `new_size < 1`, a wrong-length sequence, or a misaligned Series. With a positional annotation attached, raises `AnnotationCannotFollowError` if any row's `new_size` is larger than its current length.
 - `save_as_bed(self, path)`
   - Write `bed_df` as tab-separated BED6, no header. `from_bed` and `bedtools` read the strand back.
 - `sort(self, inplace)`
@@ -235,8 +237,8 @@
 - `split_on_contig(self, contig_groups)`
 - `three_prime_ends(self)`
   - One-base regions at each row's strand-aware 3' end (`.` counts as +).
-- `truncate_regions(left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
-  - Raises `ValueError` on a negative amount, or when a truncation would consume a whole region.
+- `truncate_regions(left_amt: int, right_amt: int, strand_aware: bool, discard_invalid_resizes: bool)`
+  - Raises `ValueError` on a negative amount, or when a truncation would consume a whole region. With a positional annotation attached, applies `on_resize` to narrow it onto the new span; narrowing never refuses.
 - `unique_regions(self, by, best_by, ascending_best: bool)`
   - Remove
 
@@ -244,36 +246,27 @@
 
 **Location**: dataframe.py
 
-**Description**: A `RegionDataFrame` with `sample_id` and `frag_h5` columns and, once attached, a `fragment_array` column. The geometry overrides keep attached fragment arrays in step with the regions; call the methods, not the `geometry` free functions, on a frame that may carry arrays. Exceptions: `center_on_summit` and `center_regions_on_tf_motif` have no SRDF override, so on a frame with arrays they move the regions and leave the arrays at their old extent, with no error.
+**Description**: A `RegionDataFrame` with `sample_id` and `frag_h5` columns and, once attached, a `fragment_array` column. It has no geometry overrides of its own: `fragment_array` is discovered by the same structural protocol as any other positional annotation (see `annotation.py` below), on every `RegionDataFrame` geometry entry point and on `lift_over`. Calling the `geometry` free function directly has the same effect as calling the method.
 
 **Methods**:
 
 - `_check_has_fragment_array(self)`
-- `_resize_region_boundaries(self, left: int, right: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
 - `attach_fragment_arrays(self, *args, rebuild_fragment_arrays, **kwargs)`
   - Set the `fragment_array` column from `load_fragment_arrays`, which takes the same arguments. A no-op if the column exists, unless `rebuild_fragment_arrays=True`.
-- `bin_regions_into_windows(self, window_size, stride)`
-  - Subsets attached fragment arrays to follow each window.
 - `close_handles(self)`
   - Close all live HDF5 handles and replace them with file paths.
 - `detach_h5(self)`
   - Replace live FragmentsH5 handles with their file paths.
-- `expand_regions(self)`
-  - Raises `ValueError` if fragment arrays are attached.
 - `filter_outlier_counts(self, min_frags, num_sd, return_stat_columns)`
 - `get_sample_count_bounds(self, num_sd)`
 - `has_fragment_array(self)`
 - `init_from_rdf_and_sdf(cls, rdf, sdf)`
-- `lift_over(self)`
-  - Refuse to lift over an SRDF that still has fragment arrays attached.
 - `load_fragment_arrays(self, n_workers, verbose, max_frag_len: int, generate_weights_callback, fragment_array_callback, fetch_array_kwargs: dict, min_mapq: int)`
   - One `RegionFragmentArray` per row, read from the row's `frag_h5` (a path, opened once per worker process, or a live handle, left open). `fragment_array_callback(fa) -> fa` runs on each array in the worker after loading. Checks each fragments h5's contig lengths against the frame's `ref`, once per h5 per process, and raises `ValueError` on a mismatch.
 - `map_fragment_arrays(self, fn, n_workers, verbose)`
   - Return a new frame with `fn(fa) -> fa` applied to every attached fragment array in worker processes. `fn` must not modify its argument. Raises `ValueError` if no arrays are attached, or if `fn` returns anything other than a fragment array. An empty frame returns an empty copy.
 - `reorder_columns(self)`
   - Return a frame with `contig`, `start`, `stop`, `sample_id`, `frag_h5` and (if present) `fragment_array` first.
-- `resize_regions(self, new_size)`
-  - Raises `ValueError` if any `new_size` exceeds its region's length while fragment arrays are attached; otherwise subsets the arrays.
 - `set_fragment_array_weights(self, weight_fn, n_workers, verbose)`
   - Apply a weight callback to all fragment arrays in place.
 
@@ -339,19 +332,19 @@ Registered on every `pandas.DataFrame` (plain or `RegionDataFrame`) when `fragme
 
 ### geometry.py
 
-Free functions behind the `RegionDataFrame` geometry methods. Called directly on a `SampleAndRegionDataFrame`, they do **not** update attached fragment arrays; use the methods there.
+Free functions behind the `RegionDataFrame` geometry methods; the methods call these directly, so a call here on a `SampleAndRegionDataFrame` has the same effect as the method: every decorated function runs one path (`discover -> snapshot -> compute -> containment check -> refuse -> hook`). It discovers any attached positional annotation (e.g. fragment arrays) and applies `on_resize` to each row. If the transform moves a row outside its original span, it raises `AnnotationCannotFollowError` before any annotation is touched. The input frame is never modified.
 
 **Functions**:
 
 - `bin_regions_into_windows(rdf, window_size, stride)`
   - Tile fixed-width windows across each region, inside it.
-- `center_on_summit(rdf, inplace)`
+- `center_on_summit(rdf)`
   - Move each region, keeping its length `L`, so it is centred on its summit.
-- `expand_regions(rdf, /, left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
+- `expand_regions(rdf, /, left_amt: int, right_amt: int, strand_aware: bool, discard_invalid_resizes: bool)`
   - Grow each region by `left_amt` and `right_amt`.
 - `region_lengths(rdf)`
-- `resize_regions(rdf, new_size, inplace: bool, discard_invalid_resizes: bool, discard_buffer_bp: int)`
-- `truncate_regions(rdf, /, left_amt: int, right_amt: int, inplace: bool, strand_aware: bool, discard_invalid_resizes: bool)`
+- `resize_regions(rdf, new_size, discard_invalid_resizes: bool, discard_buffer_bp: int)`
+- `truncate_regions(rdf, /, left_amt: int, right_amt: int, strand_aware: bool, discard_invalid_resizes: bool)`
   - Shrink each region by `left_amt` and `right_amt`.
 - `windowed_range(start, stop, window_size)`
 
@@ -361,14 +354,20 @@ Free functions behind the `RegionDataFrame` geometry methods. Called directly on
 
 **Location**: annotation.py
 
-**Description**: A `runtime_checkable` Protocol for a per-row annotation that must follow its row's region when it moves. `RegionFragmentArray` satisfies it structurally. Nothing in the geometry layer applies it yet.
+**Description**: A `runtime_checkable` Protocol for a per-row annotation that must follow its row's region when it moves. `RegionFragmentArray` satisfies it structurally. Every entry point in `geometry.py`, plus the `RegionDataFrame`/`SampleAndRegionDataFrame` methods and `lift_over`, applies it: they discover the columns holding an annotation and either run `on_resize` on each row or refuse, before any annotation is touched, with `AnnotationCannotFollowError`.
 
 **Members**:
 
-- `shrink_only: ClassVar[bool]`
-  - True means the annotation can only narrow onto a sub-region of its current one.
+- `can_widen: ClassVar[bool]`
+  - False (the default) means the annotation can only narrow onto a sub-region of its current one; a transform that would move a row outside its parent's span raises `AnnotationCannotFollowError`.
 - `on_resize(self, region: Region)`
   - Return this annotation transformed onto `region`.
+
+#### `AnnotationCannotFollowError`
+
+**Location**: annotation.py
+
+**Description**: A `ValueError` subclass raised before any annotation is transformed, when a geometry operation (or `lift_over`) would move a row where its positional annotation (e.g. a fragment array) cannot go. Names the column and the method; picklable, so it survives a `parallel_apply`/`ProcessPoolExecutor` worker.
 
 ## Fragment Arrays
 
@@ -541,7 +540,7 @@ FragmentArray(n_frags=6, length=5, starts_0=[-1, 2, 3, -1, 2, 3], stops_0=[3, 4,
 
 **Class attributes**:
 
-- `shrink_only = True`
+- `can_widen = False`
   - `subset_by_region` can only narrow; widening needs the fragments h5.
 
 **Methods**:

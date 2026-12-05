@@ -60,6 +60,8 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   static pass had all missed, so treat a failing doctest as a real signal
   rather than doc drift. Two packages are excluded because they import
   optional deps (`datamanifest`, `fbio`) missing from the test env.
+- **`make test` collects no skipped tests.** A skip in its summary is new;
+  find what made a test skip before you accept it.
 - **Do not pin a `np.random.default_rng` draw in a doctest.** NumPy only
   guarantees stream stability for the legacy `RandomState`; `Generator`
   streams may change between releases, and one doctest already broke that
@@ -89,14 +91,15 @@ Sanctioned entry points:
 | Merge overlapping intervals | `rdf.intervals.merge()` / `intervals.merge(rdf)` |
 | Nearest neighbours | `a.intervals.nearest(b)` / `intervals.nearest(a, b)` |
 | Connected components | `a.intervals.cluster()` / `intervals.cluster(a)`, or with `b` |
-| Resize / pad regions | `.expand_regions(...)`, `.resize_regions(...)`, `.truncate_regions(...)` — the *methods*; on an SRDF the `geometry` free functions skip the fragment-array coupling |
+| Resize / pad regions | `.expand_regions(...)`, `.resize_regions(...)`, `.truncate_regions(...)`, or the same-named `geometry` free functions — both take one path that follows (or refuses) any attached positional annotation, e.g. fragment arrays |
 | Tile regions into windows | `.bin_regions_into_windows(window_size, stride=...)` — no `mode`; regions must already fit |
 | Attach fragments to regions | `SampleAndRegionDataFrame.attach_fragment_arrays(...)` |
 | Per-region fragment loading | `RegionFragmentArray.from_fragments_h5(...)` |
+| Sequence per region | `rdf.get_sequence(fasta_path, ...)`; `one_hot=True` returns a 4 x length int8 array per region |
 
 The interval algebra lives in `fragmentomics_tools.intervals`, backed by
 `bioframe`; resizing and binning live in `fragmentomics_tools.geometry`, and
-the `RegionDataFrame` methods delegate to it. The library no longer imports
+the `RegionDataFrame` methods delegate to it. The library does not import
 `pybedtools` — it is kept only in `environment.yml` and `requirements.in` for
 `scripts/band_model/build_inactive_regions.py`, which uses it directly and handles the
 `bedtools`-on-`PATH` hazard itself.
@@ -112,7 +115,7 @@ paths that no longer exist.
 
 The live replacement is `background_model_core.py` plus the `background_model/`
 package, developed on branch `background-model-v2` with designs in `docs/`.
-Layout (owner decisions 195-197): shared definitions stay top-level
+Layout: shared definitions stay top-level
 (`constants`, `hexamers`, `tracks`, and `fragment_lengths`, which holds
 `FragmentLengthDist`/`fl_end_weight` so model code never has to import
 `simulator/`); the 12-track band model is
@@ -175,20 +178,32 @@ forward.
   genomic, so on a flipped array local index 0 is the genomic *right* edge and
   the trims land on the wrong ends. Before the guard this was silent: region
   `1100-3011` returned **6 fragments from the wrong side** where 5 is correct,
-  with a differing `dense_array`, through every SRDF geometry override.
-  **Subset first, orient afterwards** — never the reverse. Owner ruling,
-  2026-11-12: refuse rather than convert, because `truncate` is correct in its
+  with a differing `dense_array`. Every geometry op reaches this guard,
+  because each one's `on_resize` hook delegates to `subset_by_region`.
+  **Subset first, orient afterwards** — never the reverse. It refuses rather
+  than converts, because `truncate` is correct in its
   own frame and is shared by `left_resize`/`right_resize`/`jitter`. It is a
   `raise`, not an `assert`, so `python -O` cannot strip it; do not "tidy" it
   into an assert.
+- **`subset_by_region` relabels strand but does NOT reverse data.** A
+  strandless array subset onto a stranded subregion takes the subregion's
+  strand, but its data stays in genomic order with `is_flipped=False`. Orient
+  it afterwards with `reverse_strand()` or `make_data_direction_match_strand()`.
+- **`drop_duplicate_fragments()` keys on (start, stop) by default.**
+  `include_strand=False` is the default, so same-coordinate fragments on
+  opposite strands collapse to one. Strand-asymmetry work must pass
+  `include_strand=True`.
+- **`bed_df` / `save_as_bed` write BED6**: `contig, start, stop, name, score,
+  strand`, no header. Missing `name`/`score` become `.`/`0`. A fractional
+  `score` is written unchanged, and UCSC tools reject it; only a float column
+  whose values are all integral is written as integers.
 - **`test/fixtures/srdf_differential_manifest.tsv` is a frozen reference, not a
   fixture to regenerate.** 911 rows digesting **every**
   `RegionFragmentArray.__init__` field (list derived from the signature) for 8
   SRDF geometry transforms × 4 datasets (`plain`, `weighted`, `reindexed`,
-  `oriented`), captured from the override path, including 8 refusal rows. The
-  relabelled `hg19` dataset was retired on 2026-12-04 by an owner-approved,
-  diff-verified removal of exactly 8 rows. It exists because the layering refactor deletes the override
-  code that is currently the only reference for that behaviour. `status` is part
+  `oriented`), including 8 refusal rows. It is the only reference for SRDF
+  geometry behaviour, and `TestSrdfFrozenReference` checks both the method
+  and the free-function paths against it. `status` is part
   of the comparison keys and `TestSrdfManifestIntegrity` guards coverage and the
   field list, so adding a constructor field fails until someone re-captures
   deliberately. **Never regenerate it to clear a diff** — a `bioframe` change
@@ -225,8 +240,7 @@ forward.
   process state) or stray `*.csi` index files.
 - Large artifacts (stores, checkpoints, pileup arrays) live on EFS or S3 and
   are never committed.
-- **Analysis figures ARE committed** (owner decision, 2026-09-24), narrowing
-  the rule above, which previously listed plots as never-committed.
+- **Analysis figures ARE committed**, narrowing the rule above.
   `docs/pending/*.md` embed their figures by relative path, and an uncommitted
   figure means every one of those image references is broken for anyone who
   has only the repo — the analysis doc alone carries 11. Scale is modest:

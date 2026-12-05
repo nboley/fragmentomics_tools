@@ -578,9 +578,8 @@ def test_data_validation():
 
 def test_from_fragments_h5(small_h5_path):
     region = Region("chr6", 99118615, 99121634).resize(2048)
-    # `include_fragment_strand` is no longer a parameter — from_fragments_h5
-    # now derives it internally as `fragments_h5.has_strand`. The fixture h5 is
-    # built with read_strand=True, so strand is still included here.
+    # from_fragments_h5 derives fragment strand from `fragments_h5.has_strand`.
+    # The fixture h5 is built with read_strand=True, so strand is included.
     rfa = RegionFragmentArray.from_fragments_h5(small_h5_path, region)
     assert rfa.n_frags == 12
 
