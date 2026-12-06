@@ -24,9 +24,15 @@ those, but treat the *rules* as binding unless the owner says otherwise.
 
   | target | commit, date | result |
   |---|---|---|
-  | `make test` | `1a2f353` (`version_2-api`), 2026-12-04 | **2 failed / 1764 passed**, total **1766** (642 s) |
-  | `make test-realdata` | `734b267` (`version_2`), 2026-12-04 | **62 passed** (228 s) |
-  | `make test-equivalence` | `b7ed13b`, 2026-11-12 | **42 passed** |
+  | `make test` | `087d255` (`version_2`), 2026-12-06 | **2 failed / 2185 passed / 0 skipped**, total **2187** (1009 s) |
+  | `make test-realdata` | `087d255`, 2026-12-06 | **21 passed** (149 s) |
+  | `make test-equivalence` | `087d255`, 2026-12-06 | **67 passed** (677 s) |
+
+  `make test-realdata` was 62 before 2.0.0 and is 21 now. 43 of those tests
+  compared the SRDF geometry overrides against the one annotation path; the
+  overrides are gone, so the comparison has nothing to compare. What replaced
+  them is `TestSrdfFrozenReference`, which checks both the method and the
+  free-function path against the frozen manifest.
 
   `make test` exits nonzero at baseline because of the two missing-data
   failures below; that is expected, not a regression. No test is marked
