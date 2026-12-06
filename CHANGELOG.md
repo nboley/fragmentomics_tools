@@ -1,17 +1,14 @@
-# fragmentomics_tools 2.0.0 — release notes (DRAFT)
+# fragmentomics_tools 2.0.0 — release notes
 
-Compared with `main` / 1.5.0 (`d54fb59`). Drafted from `version_2` at
-`734b267`. Not yet released: `pyproject.toml` still declares `1.5.0`.
+Compared with 1.5.0 (`d54fb59`).
 
 2.0.0 is a clean break. Removed methods are gone, with no deprecation period
 and no compatibility shim. Everything that moved must be imported from its
 new home (see B30).
 
-Every entry carries an evidence tag. **[Verified]** means it was run on both
-`main` and HEAD (scripts under
-`/efs/analytics/nathanboley/em_evidence/version_2/docs_update/verify/`) or read in the code at
-HEAD. **[Inferred]** means it follows from reading the code but was not run.
-Strip the tags before publishing if you want.
+Every entry carries an evidence tag. **[Verified]** means the claim was run on
+both 1.5.0 and this release, or read in the code. **[Inferred]** means it
+follows from reading the code but was not run.
 
 ---
 
