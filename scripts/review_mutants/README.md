@@ -21,12 +21,16 @@ mutant at a time to the worker's copy, runs that mutant's harness's own test
 selection with the pinned interpreter
 (`/home/nathanboley/miniconda3/envs/biomarker_env/bin/python`) under a
 timeout, restores the file from the pristine in-memory copy, and moves on.
-Validation run:
+So a run looks like:
 
 ```
-cd /efs/analytics/nathanboley/em_evidence/version_2/mutants_all
-python run_all.py tree_b3ece21 --tsv results_b3ece21.tsv --workers 4
+git archive <commit> | tar -x -C /tmp/does-not-matter-where/tree
+/home/nathanboley/miniconda3/envs/biomarker_env/bin/python run_all.py \
+    <that dir>/tree --tsv results.tsv --workers 4
 ```
+
+`results_b3ece21.tsv` beside this file is the validation run, on an export of
+`b3ece21`.
 
 ## Why path handling needed a fix, not a mutant change
 
