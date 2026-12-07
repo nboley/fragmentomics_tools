@@ -434,6 +434,15 @@ def main():
         sys.exit(f"refusing to run against a git working tree/worktree: {tree}")
 
     scratch_root = (args.scratch_root or (args.tsv.parent / "_scratch")).resolve()
+    # A scratch root inside the tree makes copytree copy the scratch into
+    # itself, once per nesting level, until the path length fails. The default
+    # puts it beside the TSV, so this fires when both --tsv and --scratch-root
+    # point inside the tree.
+    if scratch_root == tree or tree in scratch_root.parents:
+        sys.exit(
+            f"--scratch-root must be outside the tree; got {scratch_root} "
+            f"inside {tree}"
+        )
     scratch_root.mkdir(parents=True, exist_ok=True)
 
     harness_names = args.harness or list(HARNESSES)
