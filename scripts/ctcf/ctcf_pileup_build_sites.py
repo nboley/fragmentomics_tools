@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from fragmentomics_tools import intervals  # noqa: E402
 from fragmentomics_tools.contig import CONTIG_LENGTHS  # noqa: E402
 from fragmentomics_tools.dataframe import RegionDataFrame  # noqa: E402
 
@@ -46,7 +47,7 @@ STD_CONTIGS = [f"chr{i}" for i in range(1, 23)] + ["chrX"]
 def drop_blacklisted_windows(allsites, half):
     """Drop sites whose +-half aggregation window touches the blacklist.
 
-    Uses the library (RegionDataFrame.from_bed + drop_overlapping_regions) per
+    Uses the library (RegionDataFrame.from_bed + intervals.overlap_indices) per
     CLAUDE.md rather than a hand-rolled interval test, so this script and
     ctcf_pileup_build_sites_noblood.py share ONE blacklist implementation.  Two
     implementations of the same filter can drift apart at boundaries (half-open
@@ -54,8 +55,11 @@ def drop_blacklisted_windows(allsites, half):
     same BED -- a disagreement would silently leave masked positions inside
     "blacklist-clear" sites.
 
-    Requires the bedtools binary on PATH (ships in the biomarker_env conda
-    env's bin/).  There is deliberately NO hand-rolled fallback.
+    Needs no external binary -- the overlap runs through
+    `fragmentomics_tools.intervals` on bioframe.  This previously required the
+    `bedtools` binary on PATH via pybedtools, which was a real operational
+    hazard: that bin is frequently absent from PATH in sandboxes and AWS Batch
+    containers.  There is deliberately NO hand-rolled fallback.
     """
     windows = pd.DataFrame(
         {
@@ -66,8 +70,11 @@ def drop_blacklisted_windows(allsites, half):
     )
     win_rdf = RegionDataFrame(windows, ref="hg38")
     bl_rdf = RegionDataFrame.from_bed(BLACKLIST_BED, ref="hg38")
-    kept = win_rdf.drop_overlapping_regions(bl_rdf)
-    return allsites.loc[allsites.index.isin(kept.index)].reset_index(drop=True)
+    # `a_pos` carries 0-based row positions into win_rdf, which was built
+    # from allsites with matching row order, so iloc selects correctly
+    # regardless of what index allsites happens to carry.
+    kept_pos = intervals.overlap_indices(win_rdf, bl_rdf, how="anti")["a_pos"]
+    return allsites.iloc[kept_pos.values.astype(int)].reset_index(drop=True)
 
 
 def main():

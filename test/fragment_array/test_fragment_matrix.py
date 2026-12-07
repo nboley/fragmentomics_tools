@@ -7,13 +7,9 @@ from fragmentomics_tools import RegionFragmentArray
 
 from conftest import TEST_CHROM, TEST_POS
 
-# These tests previously loaded from a `frag.bed.gz` fixture via
-# RegionFragmentArray.from_frag_bed. That fixture was lost and the frag-bed
-# reader had no callers anywhere in the library or in any dependent repo, so
-# the BED path was removed and these were ported onto the fragments-h5 loader
-# built from the checked-in chr6 BAM. Assertions that had been pinned to values
-# of the old fixture are now written as invariants, so they describe the
-# behaviour under test rather than memorising one dataset.
+# These tests use the fragments-h5 loader built from the checked-in chr6 BAM.
+# Assertions are written as invariants, so they describe the behaviour under
+# test rather than memorising one dataset.
 
 CHROM = TEST_CHROM
 POS = TEST_POS

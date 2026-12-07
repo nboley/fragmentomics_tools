@@ -8,18 +8,19 @@ IMAGE_NAME := karius-$(PACKAGE_NAME)
 IMAGE_TAG := $(ECR_REGISTRY)/$(IMAGE_NAME):$(VERSION)
 IMAGE_LATEST := $(ECR_REGISTRY)/$(IMAGE_NAME):latest
 
-.PHONY: all login conda-login docker-login tag conda conda-build conda-publish docker docker-build docker-push clean help test test-realdata
+.PHONY: all login conda-login docker-login tag conda conda-build conda-publish docker docker-build docker-push clean help test test-realdata test-equivalence
 
-# Pin the interpreter so `make test` uses the correct conda env. Override with
-# `make test PYTHON=/path/to/other/python`.
+# Pin the interpreter so `make test` uses the correct conda env. Override
+# with `make test PYTHON=/path/to/other/python` to test a different env.
 PYTHON ?= /home/nathanboley/miniconda3/envs/biomarker_env/bin/python
 
 # Pinning the interpreter is not sufficient on its own: `test_formats.py`
 # drives the `bedToBigBed`, `tabix` and `bedtools` BINARIES, which live in the
-# same env's bin/ and are not found via the interpreter. Without them on PATH
-# about 40 test_formats tests fail and none of it is a regression. Putting
-# $(PYTHON)'s own bin/ first makes `make test` self-contained rather than
-# PATH-dependent.
+# same env's bin/ and are not found via the interpreter. Measured at 0603def:
+# ambient PATH gives 41 failed / 557 passed, and 40 of those 41 are
+# test_formats.py alone; with the binaries it is 2 failed / 596 passed, the 2
+# being the known missing-data pair. Putting $(PYTHON)'s own bin/ first makes
+# `make test` self-contained instead of PATH-dependent.
 export PATH := $(dir $(PYTHON)):$(PATH)
 
 # Wall-clock bound on a test run. This is a hang detector, not a perf budget:
@@ -81,6 +82,8 @@ help:
 	@echo "  docker-push   Push Docker image to ECR"
 	@echo "  docker        Build and push Docker image"
 	@echo "  tag           Create and push git tag v$$VERSION"
+	@echo "  test-realdata Run the real-data regression checks; FAILS if EFS inputs are absent"
+	@echo "  test-equivalence Run bedtools equivalence checks; FAILS if bedtools is absent"
 	@echo "  all           Build/upload conda, tag repo, build/push docker"
 	@echo "  test          Run the test suite under a $(TEST_TIMEOUT)s timeout"
 	@echo "  clean         Remove build artifacts"
@@ -270,30 +273,6 @@ test:
 	fi; \
 	exit $$rc
 
-# Real-data orientation check. An ordinary `make test` SKIPS it when the EFS
-# h5 inputs are absent, so an off-EFS checkout still has a usable suite. This
-# target passes --realdata, which turns absent inputs into a failure.
-#
-# That distinction is the whole point. On the version_2 branch a committed
-# interval manifest went unread by any test for a whole phase, and two real
-# regressions lived in the repo as a result: a 592-interval `merge` movement
-# recorded as "deliberate", and cross-process non-determinism no in-process
-# test could observe. A regression net that can silently skip is how both
-# survived.
-#
-# Only the orientation test is wired here. The interval and bedtools
-# equivalence suites live on version_2 and do not exist on this branch.
-test-realdata:
-	@timeout --signal=KILL $(TEST_TIMEOUT) $(PYTHON) -m pytest \
-		test/test_orientation_real_data.py -v --realdata; \
-	rc=$$?; \
-	if [ $$rc -eq 137 ]; then \
-		echo ""; \
-		echo "❌ KILLED after $(TEST_TIMEOUT)s. It HUNG -- it did not fail."; \
-		exit 137; \
-	fi; \
-	exit $$rc
-
 # Clean build artifacts
 clean:
 	@echo "Cleaning build artifacts..."
@@ -302,3 +281,38 @@ clean:
 	find . -name "*.pyc" -delete
 	find . -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
 	@echo "✓ Clean complete"
+
+# Real-data regression checks. The ordinary `make test` SKIPS these when the
+# EFS inputs are absent, so that an off-EFS checkout still has a usable suite.
+# This target passes --realdata, which turns absent inputs into a failure.
+#
+# That distinction is the whole point. The committed interval manifest went
+# unread by any test for the entire Phase 0 -> Phase 1 window, and two real
+# regressions lived in the repo as a result: a 592-interval `merge` movement
+# that was recorded as "deliberate", and cross-process non-determinism that no
+# in-process test could observe. A regression net that can silently skip is
+# how both survived.
+test-realdata:
+	@timeout --signal=KILL $(TEST_TIMEOUT) $(PYTHON) -m pytest \
+		test/test_interval_real_data.py test/test_orientation_real_data.py -v --realdata; \
+	rc=$$?; \
+	if [ $$rc -eq 137 ]; then \
+		echo ""; \
+		echo "❌ KILLED after $(TEST_TIMEOUT)s. It HUNG -- it did not fail."; \
+		exit 137; \
+	fi; \
+	exit $$rc
+
+# Bedtools equivalence checks. Runs the real bedtools binary and compares
+# against our intervals module. --bedtools makes absent bedtools/data a failure
+# rather than a skip — the same pattern as test-realdata/--realdata.
+test-equivalence:
+	@timeout --signal=KILL $(TEST_TIMEOUT) $(PYTHON) -m pytest \
+		test/test_bedtools_equivalence.py -v --bedtools; \
+	rc=$$?; \
+	if [ $$rc -eq 137 ]; then \
+		echo ""; \
+		echo "❌ KILLED after $(TEST_TIMEOUT)s. It HUNG -- it did not fail."; \
+		exit 137; \
+	fi; \
+	exit $$rc

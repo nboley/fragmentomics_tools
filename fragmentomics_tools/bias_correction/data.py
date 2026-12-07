@@ -64,7 +64,7 @@ class FragmentEndpointsDataset(torch.utils.data.Dataset):
         output_region_size = sizes[0]
         one_hot_encoded_sequences = rdf.resize_regions(
             input_region_size
-        ).get_one_hot_encoded_sequence(FASTA_PATH)
+        ).get_sequence(FASTA_PATH, one_hot=True)
         return one_hot_encoded_sequences
 
     def __init__(self, rdf, sdf, model, num_workers=24):
@@ -93,7 +93,8 @@ class FragmentEndpointsDataset(torch.utils.data.Dataset):
             .groupby("id")
             .progress_apply(
                 lambda x: merge_fragment_arrays(
-                    [x.drop_duplicate_fragments() for x in x.fragment_array]
+                    [x.drop_duplicate_fragments() for x in x.fragment_array],
+                    make_data_direction_match_strand=False,
                 )
             )
         )
@@ -109,7 +110,7 @@ class FragmentEndpointsDataset(torch.utils.data.Dataset):
         ):
             # TODO -- optimize by building sequence on rdf and then joining
             # note that this subsets the fragment arrays
-            srdf = srdf.bin_regions_into_windows(TILE_REGION_SIZE, mode="exact")
+            srdf = srdf.bin_regions_into_windows(TILE_REGION_SIZE)
 
         srdf["one_hot_encoded_sequence"] = self.build_resized_one_hot_encoded_seq(
             srdf, model.calc_input_region_size(TILE_REGION_SIZE)

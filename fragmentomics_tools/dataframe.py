@@ -1,49 +1,37 @@
 import os
-import math
-import copy
 import logging
 import warnings
-from collections import defaultdict, Counter
-from functools import reduce
+from collections import Counter
 from itertools import chain
-from typing import Dict, List, Union, Optional, Sequence, Iterable, Tuple
+from typing import List, Union, Optional, Sequence, Iterable
 from zlib import crc32
 import pandas.core.internals
 import numpy
 import numpy as np
 import pandas
 import pandas as pd
-import pybedtools
-from intervaltree import IntervalTree
-from sklearn.utils import shuffle as sk_shuffle
 from smart_open import open
 from scipy.stats.mstats import trimmed_std
 
-from tqdm.contrib.concurrent import process_map
 from tqdm import tqdm
 
 tqdm.pandas()
-from joblib import delayed, Parallel
 
 import multiprocessing
 import threading
-import pickle
 from concurrent.futures import ProcessPoolExecutor
-import traceback
 
 # from tqdm.contrib.concurrent import process_map
 # from p_tqdm import p_map
 
-import seaborn as sns
 
 import pysam
-import logging
 
 from fragments_h5 import FragmentsH5
 
-from fragmentomics_tools.region import Region, OutOfBoundsError
-from fragmentomics_tools.formats import BedReader, BigWigReader
-from fragmentomics_tools.contig import CONTIG_LENGTHS
+import fragmentomics_tools.intervals  # noqa: F401  (registers the .intervals accessor)
+from fragmentomics_tools.region import Region
+from fragmentomics_tools.formats import BedReader
 # Pfm import deferred to avoid top-level torch dependency (see motif.py)
 # from fragmentomics_tools.motif import Pfm
 from fragmentomics_tools.util.liftover import RegionLiftOver
@@ -61,15 +49,12 @@ from fragmentomics_tools.util.liftover import RegionLiftOver
 logger = logging.getLogger(__name__)
 
 
-from fragmentomics_tools import (
-    RegionFragmentArray,
-    FragmentArray,
-    merge_fragment_arrays,
-)
+
+# RegionFragmentArray, FragmentArray, merge_fragment_arrays are imported lazily
+# inside the methods that need them, to avoid pulling numba (0.80s) at import
+# time.  See docs/architecture/interval_api_design.md §import-graph.
 
 
-NUM_CORES = -1
-DEFAULT_MIN_MAPQ = 10
 DEFAULT_MAX_FRAG_LEN = 511
 
 
@@ -142,59 +127,6 @@ def _error_if_not_main_thread():
         )
 
 
-def get_indices_of_balanced_labels(labels, random_state=None):
-    """
-    >>> labels = np.array([1, 0, 0, 0, 1])
-    >>> idxs = get_indices_of_balanced_labels(labels, random_state=1)
-    >>> idxs
-    array([0, 1, 3, 4])
-    >>> sorted(Counter(labels[idxs]).values())  # balanced: equal counts
-    [2, 2]
-    >>> get_indices_of_balanced_labels([])
-    array([], dtype=int64)
-    >>> get_indices_of_balanced_labels([1])
-    array([0])
-    >>> get_indices_of_balanced_labels([0,1,2,2], random_state=1)
-    array([0, 1, 2])
-    """
-    if len(labels) == 0:
-        return np.array([], int)
-
-    labels = np.array(labels)
-    counts = Counter(labels)
-    min_count = min(counts.values())
-
-    keep_idxs = []
-    for label in counts.keys():
-        label_idxs = np.where(labels == label)[0]
-        keep_label_idxs = sk_shuffle(label_idxs, random_state=random_state)[:min_count]
-        keep_idxs += keep_label_idxs.tolist()
-
-    # sanity check
-    assert len(set(Counter(labels[keep_idxs]).values())) == 1
-
-    return np.array(sorted(keep_idxs))
-
-
-def windowed_range(start, stop, window_size):
-    """
-    >>> list(windowed_range(0, 5, 2))
-    [(0, 2), (2, 4), (4, 5)]
-    >>> list(windowed_range(0, 1, 2))
-    [(0, 1)]
-    >>> list(windowed_range(0, 11, 3))
-    [(0, 3), (3, 6), (6, 9), (9, 11)]
-    >>> list(windowed_range(-3, 3, 3))
-    [(-3, 0), (0, 3)]
-    """
-    if window_size <= 0:
-        raise ValueError("invalid window size")
-    if stop <= start:
-        raise ValueError("invalid start/stop")
-
-    for start in range(start, stop, window_size):
-        yield start, min(stop, start + window_size)
-
 
 def _bytes_to_float(b):
     return float(crc32(b) & 0xFFFFFFFF) / 2**32
@@ -203,7 +135,6 @@ def _bytes_to_float(b):
 class DataFrameBase(pandas.DataFrame):
     _metadata = ()  # Metadata is optional, you can pass it in
     _required_metadata = ()  # This must be a subset of metadata, but it is required for init
-    _required_columns = ()  # These columns will be checked for existence during init.
     _potentially_confused_columns = {}
 
     @property
@@ -216,27 +147,25 @@ class DataFrameBase(pandas.DataFrame):
         return f
 
     def _repr_html_(self, *args, **kwargs):
+        # Kept deliberately, unlike the `to_string` override that sat beside it
+        # and was deleted with the required-columns assert. That one existed
+        # ONLY to dodge the assert, so it became dead weight. This one is
+        # measured to produce output identical to the inherited path, so it is
+        # defence-in-depth against subclass display quirks rather than a
+        # workaround — and removing it would be a display change, not a
+        # cleanup. Do not "tidy" the two to match.
         return self.df._repr_html_(*args, **kwargs)
 
-    def to_string(self, *args, **kwargs):
-        """When formatting for pandas dfs columns are sometimes dropped and then the
-           constructor can raise an error if those were required columns. This just
-           calls to_string on the base dataframe since it doesn't matter for this type 
-           of printing"""
-        return self.df.to_string(*args, **kwargs)
-
     def reorder_columns(self):
-        return self[self._required_columns + list(filter(lambda x: x not in set(self._required_columns), self.columns))]
+        """No-op by design: the base class has no privileged columns.
 
-    @classmethod
-    def from_fname_s3_or_local(cls, fname, *args, **kwargs):
-        warnings.warn("deprecated, use pd.read_table()", DeprecationWarning)
-        # allow this to be initialized from a path
-        if not isinstance(fname, (str, bytes)):
-            raise TypeError("Expecting a file path, got {}".format(repr(fname)))
-
-        data = pandas.read_table(fname)
-        return cls(data, *args, **kwargs)
+        Subclasses that do override this and hoist their own — see
+        `RegionDataFrame` (BED columns) and `SampleAndRegionDataFrame`
+        (BED columns, sample identity, then `fragment_array`). This returns a
+        new frame rather than `self` so the aliasing contract matches those
+        overrides, which is the only reason the reconstruction is here.
+        """
+        return self[list(self.columns)]
 
     @property
     def df(self):
@@ -278,13 +207,6 @@ class DataFrameBase(pandas.DataFrame):
                             columns={potential_confused_column: needed_column},
                             inplace=True,
                         )
-
-        # Sanity check on whether self.columns has everything needed
-        missing_key_cols = set(self._required_columns) - set(self.columns)
-        assert len(missing_key_cols) == 0, (
-            f"Missing these columns in dataframe: {missing_key_cols}, "
-            f"found {self.columns}."
-        )
 
     def _parallel_apply(self, fn, n_workers, verbose):
         # Use a fork context so the frame is inherited copy-on-write rather
@@ -400,10 +322,10 @@ class DataFrameBase(pandas.DataFrame):
         # the row.
         #
         # The kind tally distinguishes Series from plain rows as well as from
-        # DataFrames. An earlier version only counted DataFrames, so a fn
-        # returning a Series for some rows and a dict for others slipped past
-        # and died in pandas with "'dict' object has no attribute 'dtype'" --
-        # which names neither fn nor the contract it broke.
+        # DataFrames. Counting only DataFrames would let a fn returning a
+        # Series for some rows and a dict for others slip past and die in
+        # pandas with "'dict' object has no attribute 'dtype'", which names
+        # neither fn nor the contract it broke.
         n_none = 0
         kinds = set()
         for x in records:
@@ -433,8 +355,7 @@ class DataFrameBase(pandas.DataFrame):
             # concatanate all records into a dataframe
             index_col = "original_index"
             if any(index_col in x.columns for x in records):
-                # previously a bare `assert`, which both crashed the caller and
-                # vanishes under `python -O`
+                # A raise, not an assert, so `python -O` cannot strip it.
                 raise ValueError(
                     f"records returned by fn must not contain a "
                     f"'{index_col}' column; it is added here to restore the "
@@ -459,7 +380,42 @@ class DataFrameBase(pandas.DataFrame):
         return rv
 
 
+def _raise_if_mixed_refs(objs):
+    """Return the distinct refs among ``objs``; raise if there are two.
+
+    Only objects with ``ref`` in ``_metadata`` carry a ref. A plain
+    DataFrame or Series does not, even one with a ``ref`` COLUMN (a sample
+    sheet, say), so it never conflicts.
+    """
+    refs = []
+    for obj in objs:
+        ref = getattr(obj, "ref", None) if "ref" in getattr(
+            obj, "_metadata", ()) else None
+        if ref is not None and ref not in refs:
+            refs.append(ref)
+    if len(refs) > 1:
+        raise ValueError(
+            "Can not combine objects with different references (pd.concat, "
+            "merge and join all combine through concat): "
+            + " vs ".join(repr(r) for r in refs)
+        )
+    return refs
+
+
 class RegionDataFrame(DataFrameBase):
+    """A DataFrame of genomic regions on one reference, ``ref``.
+
+    Operations between objects with different refs are not allowed, and only
+    ``lift_over`` changes the ref. A plain DataFrame
+    carries no ref and so never conflicts. Known limits, deferred: the
+    cross-ref check lives in ``__finalize__`` for ``method="concat"``, so it
+    runs only where pandas builds a result through concat. On pandas 2.3,
+    ``merge``, ``join`` and ``pd.merge`` do, and raise. ``combine_first`` does not: on two frames with
+    different refs it silently takes the LEFT frame's ref. And a
+    ``pd.concat`` whose FIRST object is a plain DataFrame builds a plain
+    DataFrame, never reaches the check, and does not raise.
+    """
+
     _metadata = ["ref"]
     _required_metadata = ["ref"]
     _critical_bed_columns = ["contig", "start", "stop"]
@@ -470,30 +426,36 @@ class RegionDataFrame(DataFrameBase):
     }
     _optional_bed_columns = ["id", "score", "strand"]
     _standard_bed_columns = _critical_bed_columns + _optional_bed_columns
-    # These MUST stay lists, not tuples. `_required_columns` below concatenates
-    # them with `_critical_bed_columns`, and `reorder_columns` concatenates that
-    # result with another list -- `tuple + list` is a TypeError. Converting them
-    # to tuples "for consistency" with the immutable defaults on DataFrameBase
-    # broke 69 library and 25 background_model tests. The B8 mutable-default
-    # protection applies to the base class only, which has no such concatenation.
-    _additional_required_columns = []
 
-    @property
-    def _required_columns(self):
-        return self._critical_bed_columns + self._additional_required_columns
+    def __finalize__(self, other, method=None, **kwargs):
+        """Refuse a ``pd.concat`` that combines different refs.
+
+        pandas 2.3 builds the concat result with the FIRST object's
+        ``_constructor`` (so it takes that object's ``ref``), then calls
+        ``result.__finalize__(concatenator, method="concat")``, where
+        ``concatenator.objs`` holds every input. This checks all of them.
+
+        Objects without a ``ref`` (a plain DataFrame or Series) cannot
+        conflict, so ``concat([rdf, plain_df])`` keeps the rdf's ref.
+
+        Limit: this runs only when the FIRST object is ref-carrying.
+        ``concat([plain_df, rdf_hg19, rdf_hg38])`` builds a plain
+        DataFrame and never reaches this code, so it does not raise.
+        """
+        if method == "concat":
+            _raise_if_mixed_refs(other.objs)
+        return super().__finalize__(other, method=method, **kwargs)
+
+    def reorder_columns(self):
+        front = list(self._critical_bed_columns)
+        rest = [c for c in self.columns if c not in set(front)]
+        return self[front + rest]
 
     def get_fasta_path(self):
         if self.ref == 'hg38':
             return "/scratch/karius/annotation/GRCh38.p12.genome.fa.gz"
         else:
             raise ValueError(f"No fasta associated with reference '{self.ref}'")
-
-    @classmethod
-    def from_fname_s3_or_local(cls, fname, *args, **kwargs):
-        if fname.endswith(".bed") or fname.endswith(".bed.gz"):
-            return cls.from_bed(fname, *args, **kwargs)
-
-        return super().from_fname_s3_or_local(fname, *args, **kwargs)
 
     def __init__(self, data, *args, **kwargs):
         # hack around pandas not correctly using _constructor internally
@@ -517,29 +479,27 @@ class RegionDataFrame(DataFrameBase):
             self["strand"] = "."
 
     def __and__(self, other):
-        for metadata_key in self._metadata:
-            if not self.__dict__[metadata_key] == other.__dict__[metadata_key]:
-                raise ValueError(
-                    f"{self} and {other} have different metadata for {metadata_key}: "
-                    f"{self.__dict__[metadata_key]} and {other.__dict__[metadata_key]}"
-                )
+        # A plain DataFrame carries no ref and is accepted.
+        _raise_if_mixed_refs([self, other])
         return type(self)(pandas.concat([self, other]), ref=self.ref)
 
     @classmethod
     def concat(cls, rdfs):
+        """Concatenate in order; the result takes the type and ref of the
+        first ref-carrying object. Plain DataFrames may sit anywhere."""
         rdfs = list(rdfs)
-        if len(rdfs) == 0:
+        _raise_if_mixed_refs(rdfs)
+        first = next(
+            (r for r in rdfs if "ref" in getattr(r, "_metadata", ())), None)
+        if first is None:
             raise ValueError("concat requires at least one RegionDataFrame")
-        merged_rdf = rdfs[0].copy()
-        for rdf in rdfs[1:]:
-            merged_rdf = merged_rdf & rdf
-        return merged_rdf
+        return type(first)(pandas.concat(rdfs), ref=first.ref)
 
     def equals_rdf(self, other):
         """Check if two region dataframes have identical regions, in the same order.
 
-        This was previously ``__eq__``, which broke the pandas contract
-        (element-wise comparison) and made instances unhashable.
+        Not ``__eq__``: overriding it would break the pandas contract
+        (element-wise comparison) and make instances unhashable.
         """
         if len(self) != len(other):
             return False
@@ -567,152 +527,50 @@ class RegionDataFrame(DataFrameBase):
         return cls(df, ref=ref)
 
     @classmethod
-    def from_beds_merged(cls, in_bed_files, ref, chroms=None, bed_filter_callback=None):
-        """
-        Reads in multiple beds, concatenates and merges them, safely truncating to get rid of strand
-        :param in_bed_files: a BED file or list of BED files
+    def from_beds_merged(cls, in_bed_files, ref, chroms=None):
+        """Read one or more BED files, concatenate and merge.
+
+        :param in_bed_files: a BED file path or list of BED file paths
         :param ref: reference genome
-        :param chroms: A list of chromosomes to keep, STANDARD_CHROMS by default
-        :param bed_filter_callback: A pybedtools filter function (https://daler.github.io/pybedtools/filtering.html)
-         This is a function that operates on each feature of the bedtool object and returns a True/False
-         For example, to get scores above some threshold:
-            def bed_filter(region):
-                return int(region.score) >= 100
-            RegionDataFrame.from_beds_merged(in_bed_files, bed_filter=bed_filter)
-        :return: a RegionDataframe
+        :param chroms: chromosomes to keep (None = all)
+        :return: a RegionDataFrame with merged intervals
         """
-        if bed_filter_callback is None:
-
-            def filter_func(_):
-                return True
-
-        else:
-            filter_func = bed_filter_callback
-
         if isinstance(in_bed_files, str):
             in_bed_files = [in_bed_files]
 
         assert isinstance(in_bed_files, list) and all(
-            isinstance(in_bed_file, str) for in_bed_file in in_bed_files
+            isinstance(f, str) for f in in_bed_files
         ), "Must pass a peak BED file or a list of BED files"
         assert numpy.all(
             [
-                in_bed_file.lower().endswith(
+                f.lower().endswith(
                     (".bed", ".bed.gz", ".bed.npk.gz", ".narrowpeak")
                 )
-                for in_bed_file in in_bed_files
+                for f in in_bed_files
             ]
         ), "All files must be BED files"
         assert len(in_bed_files) != 0, "Empty list of BED files"
-        if len(in_bed_files) == 1:
-            df = cls.from_bed(in_bed_files[0], ref)
-        else:
-            bedtool_files = [
-                pybedtools.BedTool(in_bed_file).filter(filter_func)
-                for in_bed_file in in_bed_files
-            ]
-            merged_bedtool = bedtool_files[0].cat(
-                *bedtool_files[1:], postmerge=True, force_truncate=True
-            )
-            df = cls(
-                merged_bedtool.to_dataframe(names=["contig", "start", "stop"]), ref=ref
-            )
+
+        rdfs = [cls.from_bed(f, ref) for f in in_bed_files]
+        combined = cls.concat(rdfs)
 
         if chroms is not None:
-            df = df.query("contig == @chroms")
+            combined = combined.query("contig == @chroms")
 
-        return df
+        if len(combined) == 0:
+            return combined
+
+        from fragmentomics_tools.intervals import merge
+        return merge(combined)
 
     @property
     def region_lengths(self):
-        return self.stop - self.start
+        from fragmentomics_tools.geometry import region_lengths
+        return region_lengths(self)
 
-    def get_interval_dict(
-        self,
-        data_cols: Optional[List[str]] = ["id"],
-        expand_upstream: int = 0,
-        expand_downstream: int = 0,
-    ) -> Dict[str, IntervalTree]:
-        """
-        :param data_cols: if None, use dataframe's row index as the return
-            value, otherwise use the columns defined in data_cols.
-        :param expand_upstream: basepairs upstream to expand each interval
-        :param expand_downstream: basepairs downstream to expand each interval
-        :return: per chromosome (dict by chromosome name) IntervalTree
-        """
-        interval_dict = defaultdict(IntervalTree)
-        for idx, row in self.iterrows():
-            if data_cols is None:
-                data = idx
-            else:
-                data = tuple(row.loc[data_cols].tolist())
-            if expand_upstream != 0 or expand_downstream != 0:
-                strand = row["strand"]
-                if strand == "+":
-                    start = row["start"] - expand_upstream
-                    stop = row["stop"] + expand_downstream
-                elif strand == "-":
-                    start = row["start"] - expand_downstream
-                    stop = row["stop"] + expand_upstream
-                else:
-                    # Unstranded: expand symmetrically in both directions
-                    expand = max(expand_upstream, expand_downstream)
-                    start = row["start"] - expand
-                    stop = row["stop"] + expand
-            else:
-                start = row["start"]
-                stop = row["stop"]
-            interval_dict[row["contig"]][start:stop] = data
-        return dict(interval_dict)
-
-    def overlaps_rdf(
-        self, query: "RegionDataFrame", max_distance: int = 0
-    ) -> pd.Series:
-        """Returns a boolean series of which regions overlap the other dataframe
-
-        :param query: the query dataframe
-        :param max_distance: maximum distance (>=0) (edge to edge) to an item in the
-            query dataframe to consider a row an overlap
-        :return: pd.Series[bool] of whether each row overlaps.
-        """
-        assert max_distance >= 0
-
-        query_intervals = query.get_interval_dict(
-            data_cols=None,
-            expand_upstream=max_distance,
-            expand_downstream=max_distance,
-        )
-
-        def is_olap(row: pd.Series) -> bool:
-            contig = row["contig"]
-            start = row["start"]
-            stop = row["stop"]
-            tree = query_intervals.get(contig)
-            if tree is None:
-                return False
-            return len(tree[start:stop]) > 0
-
-        return self.apply(is_olap, axis=1)
-
-    def center_on_summit(self, inplace=False):
-        """Center regions on summit, resize the regions, and then drop the summit column."""
-        if "summit" not in self.columns:
-            raise TypeError("Must contain a 'summit' column to center on the summit.")
-
-        rdf = self if inplace else self.copy()
-        region_lengths = (rdf.stop - rdf.start).copy()
-
-        # check if the summit is within start
-        if ((rdf.summit >= rdf.start) & (rdf.summit < rdf.stop)).all():
-            rdf["start"] = rdf.summit - region_lengths // 2
-        elif (rdf.summit <= rdf.region_lengths).all():
-            rdf["start"] = rdf.start + rdf.summit - region_lengths // 2
-        else:
-            raise ValueError("summits must either be within the region interval or less than the length of the region.")
-
-        rdf["stop"] = rdf.start + region_lengths
-
-        return rdf.drop(columns=["summit"])
+    def center_on_summit(self):
+        from fragmentomics_tools.geometry import center_on_summit
+        return center_on_summit(self)
 
     def center_regions_on_tf_motif(
         self,
@@ -723,7 +581,6 @@ class RegionDataFrame(DataFrameBase):
         batch_size: int = 30,
         cuda: bool = False,
         verify_motif_scores: bool = False,
-        inplace: bool = False,
         unique_regions: bool = False,
         shuffle_tf_motif: bool = False,
         default_jaspar: bool = False,
@@ -740,7 +597,6 @@ class RegionDataFrame(DataFrameBase):
          background, set this to True.
         :param unique_regions: Do you want to drop non-unique regions after the top tfs are found in each
          `tf_search_width` bp window?
-        :param inplace: Should these operations be performed in place?
         :param verify_motif_scores: Do you want a final verification that the coordinates match the tf top scores?
         :param cuda: Run this on cuda. Pretty fast on CPU for regions of size ~500.
         :param tf_search_width: width to search for TFs, regions are temporarily resized to this width.
@@ -766,8 +622,7 @@ class RegionDataFrame(DataFrameBase):
         if isinstance(target_tfs, str):
             target_tfs = [target_tfs]
 
-        if not inplace:
-            self = self.copy()
+        self = self.copy()
 
         if pfms is not None:
             tf_conv = TFConv1D(
@@ -796,11 +651,20 @@ class RegionDataFrame(DataFrameBase):
         if ref_path is None:
             ref_path = self.get_fasta_path()
 
+        from fragmentomics_tools.geometry import (
+            _apply_geometry,
+            _positional_columns,
+        )
+
         with torch.no_grad():
+            # The search window only feeds sequence scanning, so it is cut
+            # from the coordinates alone: positional annotations must not
+            # follow (or refuse) a window that is never returned.
+            search = self.drop(columns=[c for c, _ in _positional_columns(self)])
             sds = SeqDataSet(
-                region_dataframe=self
+                region_dataframe=search
                 if tf_search_width is None
-                else self.resize_regions(tf_search_width),
+                else search.resize_regions(tf_search_width),
                 ref_path=ref_path,
             )
             sdl = torch.utils.data.DataLoader(
@@ -840,10 +704,18 @@ class RegionDataFrame(DataFrameBase):
             self["original_stop"] = self["stop"]
             self["query_start"] = resized_rdf.start
             self["query_stop"] = resized_rdf.stop
-            self["start"] = self["query_start"] + self["tf_top_offset"]
-            self["stop"] = self["start"] + target_len
-            self["strand"] = "+"
-            self.loc[self.tf_on_rev_strand, "strand"] = "-"
+
+        def recentre(frame):
+            # The seventh layer-2 entry point: coordinates AND strand move,
+            # so positional annotations follow, or the move is refused.
+            frame = frame.copy()
+            frame["start"] = frame["query_start"] + frame["tf_top_offset"]
+            frame["stop"] = frame["start"] + target_len
+            frame["strand"] = "+"
+            frame.loc[frame.tf_on_rev_strand, "strand"] = "-"
+            return frame
+
+        self = _apply_geometry(self, recentre, "center_regions_on_tf_motif")
         if verify_motif_scores:
             # `self.verify_motif_scores` has never existed -- it is an orphaned
             # reference to the removed `ravel` package (see the commented-out
@@ -895,16 +767,6 @@ class RegionDataFrame(DataFrameBase):
         )
 
     @classmethod
-    def rdf_from_bed3(cls, fname, ref, nrows, label):
-        df = BedReader.load_dataframe(fname, nrows=nrows).rename(
-            columns=dict(chrom="contig")
-        )
-        df["id"] = [f"{r.contig}:{r.start}-{r.stop}" for _, r in df.iterrows()]
-        df["strand"] = None
-        df["label"] = label
-        return cls(df, ref=ref)
-
-    @classmethod
     def from_regions(cls, regions: List[Region], ref: str) -> "RegionDataFrame":
         """
         Create a RegionDataFrame from a set of regions
@@ -929,134 +791,9 @@ class RegionDataFrame(DataFrameBase):
         )
         return cls(df, ref=ref)
 
-    @classmethod
-    def from_random_regions(
-        cls, size, region_lengths, ref, chroms=None
-    ) -> "RegionDataFrame":
-        """
-        Create a RegionDataFrame from a random set of regions
-        :param size: number of regions
-        :param region_lengths: length of each region
-        :param ref: 'hg38' or 'hg19'
-        :param chroms: chromosomes to use, defaults to STANDARD_CHROMS
-        """
-        return cls.from_regions(
-            [
-                Region.random(region_lengths, assembly=ref, chroms=chroms)
-                for _ in range(size)
-            ],
-            ref=ref,
-        )
-
-    def merge_regions(self, **kwargs):
-        bedtool = pybedtools.BedTool.from_dataframe(self).sort()
-        # bedtools merge emits BED3 (chrom/start/end) unless column aggregation
-        # is requested via -c/-o, so the output column set is decided by
-        # bedtools, not by self.columns. Passing `names=list(self.columns)`
-        # here silently produced an all-NaN column for every field beyond the
-        # first three -- merging a frame with strand/name/score returned those
-        # three columns entirely NaN rather than dropping them.
-        merged_df = bedtool.merge(**kwargs).to_dataframe()
-        merged_df.columns = ["contig", "start", "stop"] + list(merged_df.columns[3:])
-        return type(self)(merged_df, ref=self.ref)
-
-    def join_on_overlap(self, other, sorted=False, rsuff="other", **intersect_kwargs):
-        """Join two RegionDataFrames on genomic overlap, returning whole intervals.
-
-        This is NOT a geometric intersection.  By default (wa=True, wb=True) it
-        returns the entire A interval for each A/B overlap, plus B's columns
-        suffixed with ``rsuff``.  For example, A=[1000,1500) overlapping
-        B=[1300,2100) returns A's full interval chr1:1000-1500, not the
-        geometric clip chr1:1300-1500.
-
-        :param other: other RegionDataFrame
-        :param sorted: RegionDataFrames are both sorted -- use Bedtools chromsweep algorithm
-        :param rsuff: Suffix to append to other dataframe
-        :param intersect_kwargs: Bedtools intersect kwargs, such as wa, wo, etc. For more info, consult
-            https://daler.github.io/pybedtools/autodocs/pybedtools.bedtool.BedTool.intersect.html
-        :return: RegionDataFrame with one row per A/B overlap pair
-        """
-
-        def reordered_columns(rdf):
-            bed_columns = ["contig", "start", "stop", "strand"]
-            return bed_columns + [c for c in rdf.columns if c not in bed_columns]
-
-        # assert isinstance(other, RegionDataFrame)
-        assert (
-            self.ref == other.ref
-        ), f"RegionDataFrames must have the same reference: {self.ref, other.ref}"
-
-        self_index = self.index
-        self = self.reset_index()
-        this_bed_df = self[reordered_columns(self)]
-        this_bed_df["index"] = self_index
-        this_bedtool = pybedtools.BedTool.from_dataframe(this_bed_df)
-        other_bedtool = pybedtools.BedTool.from_dataframe(
-            other[reordered_columns(other)]
-        )
-        other_column_names = [(f"{c}_{rsuff}" if c in this_bed_df.columns else c) for c in reordered_columns(other)]
-
-        # `intersect_kwargs` was documented in the docstring but not accepted,
-        # so any caller using it died with TypeError -- which is why
-        # get_overlapping_base_counts (which passes wao=True) could never run.
-        # -wo/-wao already imply writing both A and B, so only default to
-        # wa/wb when the caller has not chosen its own output mode.
-        bedtools_kwargs = dict(intersect_kwargs)
-        if not any(k in bedtools_kwargs for k in ("wa", "wb", "wo", "wao", "u", "c")):
-            bedtools_kwargs.update(wa=True, wb=True)
-
-        names = this_bed_df.columns.tolist() + other_column_names
-        # -wo/-wao append a trailing column holding the overlap length.
-        if bedtools_kwargs.get("wo") or bedtools_kwargs.get("wao"):
-            names = names + ["overlap"]
-
-        intersection_rdf = pd.DataFrame(
-            this_bedtool.intersect(
-                other_bedtool, sorted=sorted, **bedtools_kwargs
-            ).to_dataframe(names=names),
-        )
-        if len(intersection_rdf) == 0:
-            return type(self)(
-                pd.DataFrame(columns=names).drop(columns=["index"]),
-                ref=self.ref,
-            )
-
-        intersection_rdf = intersection_rdf.set_index("index")
-        return type(self)(intersection_rdf, ref=self.ref)
-
-    def intersect_with_rdf(self, *args, **kwargs):
-        """Removed: this method never returned geometric intersections.
-
-        Use ``join_on_overlap`` instead — it has the same signature and
-        behaviour, but the name accurately reflects what it does: a join
-        of whole A intervals against B, keyed on overlap.
-        """
-        raise AttributeError(
-            "intersect_with_rdf has been renamed to join_on_overlap.  "
-            "The old name was misleading: the method never returned "
-            "geometric intersections.  Update your call site."
-        )
-
-    def intersect_with_bed(
-        self, bed_file_path, sorted=False, rsuff="other", **intersect_kwargs
-    ):
-        """
-        Finds intersection between RegionDataFrame and some bed file
-        :param bed_file_path: A BED file path, for example a blacklist or repeat annotation
-        :param rsuff: Suffix to append to fields of bed file
-        :param sorted: Whether BED is sorted
-        :return: a RegionDataFrame with all intersections, adding addition columns demarcated "_bed"
-        """
-        other_rdf = RegionDataFrame.from_bed(bed_file_path, ref=self.ref)
-        overlap_rdf = self.join_on_overlap(
-            other_rdf, sorted=sorted, rsuff=rsuff, **intersect_kwargs
-        )
-
-        return overlap_rdf
-
     def sort(self, inplace=False):
         """
-        Sorts dataframe by contig, start, and stop (same as pybedtools)
+        Sorts dataframe by contig, start, and stop
         :param inplace: sort in place
         :return: None or sorted RegionDataFrame
         """
@@ -1076,7 +813,22 @@ class RegionDataFrame(DataFrameBase):
                 Was (None, -1, -1, None); -1 is a legal-looking coordinate that
                 silently survives arithmetic, so pd.NA is used instead (I20).
         :return: lifted over RegionDataFrame of the same subclass as self
+
+        Refuses, with `AnnotationCannotFollowError`, while any positional
+        annotation (e.g. fragment arrays) is attached: its values were
+        built against the current reference and cannot move to another one.
+        Detach, lift, then re-attach against the new reference.
         """
+        from fragmentomics_tools.annotation import AnnotationCannotFollowError
+        from fragmentomics_tools.geometry import _positional_columns
+
+        columns = _positional_columns(self)
+        if columns:
+            raise AnnotationCannotFollowError(
+                columns[0][0], "lift_over",
+                f"positional annotations were built against {self.ref} and "
+                f"cannot be lifted to {new_ref}",
+            )
         liftoverer = RegionLiftOver(self.ref, new_ref)
 
         def _liftover(record):
@@ -1108,131 +860,87 @@ class RegionDataFrame(DataFrameBase):
             rv = rv.query("not contig.isnull()")
         return rv
 
-    def get_overlapping_base_counts(self, bed_file, rsuff="bed", sorted=False):
-        """
-        Returning the number of overlapping bases in an intersection between a RDF and bed file
-        :param bed_file: A BED file, for example a blacklist or repeat annotation
-        :param rsuff: suffix to use in bedtools region intersection
-        :param sorted: whether BED file is sorted
-        :return: a dict with "counts" corresponding to the total overlap between the rdf and annotation,
-         "max_counts" corresponding to the longest interval that overlaps rdf
-        """
-        counts = numpy.zeros(len(self), dtype=int)
-        max_counts = numpy.zeros(len(self), dtype=int)
+    def attach_blacklist_regions(self, bed_fname):
+        """Attach a list of overlapping blacklist regions to each row.
 
-        region2idx = {
-            (x.contig, x.start, x.stop): pp for pp, x in enumerate(self.itertuples())
-        }
-        counts_column_key = "overlap"
-        for region, overlaps in self.intersect_with_bed(
-            bed_file,
-            rsuff=rsuff,
-            sorted=sorted,
-            wao=True,
-        ).groupby(["contig", "start", "stop"]):
-            inner_counts = overlaps[counts_column_key]
-            max_counts[region2idx[region]] = inner_counts.max()
-            counts[region2idx[region]] = inner_counts.sum()
-
-        return {"counts": counts, "max_counts": max_counts}
-
-    def overlaps_with_bed(self, bed_file, invert=False, min_size=0):
+        Always returns a new frame (never mutates *self*).
         """
-        Finds intersection between RegionDataFrame and some bed file, returning a True/False array
-        :param bed_file: A BED file, for example a blacklist or repeat annotation
-        :param invert: Whether to invert intersection.
-         If invert==False, regions that overlap bed return True
-         If invert==True, regions that overlap bed return False
-        :param min_size: Minimum size of overlap to mark as overlapping
-        :return: Returns whether or not the rdf overlaps with a bed file with no more than a min_size region
-        """
-        max_counts = self.get_overlapping_base_counts(bed_file)["max_counts"]
-        mask = max_counts > min_size
-        if invert:
-            mask = numpy.logical_not(mask)
-        return mask
+        from fragmentomics_tools.intervals import overlap_indices
 
-    def overlaps_with_beds(self, bed_files, num_cores=1, *args, **kwargs):
-        """
-        Finds intersection between RegionDataFrame and a list of bed files, returning a list of True/False arrays
-        :param bed_files: A list of BED files, for example a blacklist or repeat annotation
-        :param num_cores: Number of threads
-        :return: Returns whether or not the rdf overlaps with a bed file with no more than a min_size region
-        """
-        if isinstance(bed_files, str):
-            bed_files = [bed_files]
-        overlap_per_bed = Parallel(num_cores)(
-            delayed(self.overlaps_with_bed)(bed_file, *args, **kwargs)
-            for bed_file in bed_files
-        )
-        return overlap_per_bed
+        blacklist = RegionDataFrame.from_bed(bed_fname, ref=self.ref)
+        idx = overlap_indices(self, blacklist, how="left")
 
-    def bases_overlap_with_bed(self, bed_file):
-        """
-        Finds intersection between RegionDataFrame and some bed file, returning the number of overlapping bases
-        :param bed_file: A BED file, for example a blacklist or repeat annotation
-        :return: Gets the total number of bases that rdf overlaps with a bed file
-        """
-        return self.get_overlapping_base_counts(bed_file)["counts"]
+        has_match = idx["b_pos"].notna()
+        if not has_match.any():
+            result = self.copy()
+            result["blacklist_regions"] = ""
+            return result
 
-    def bases_overlap_with_beds(self, bed_files, num_cores=1):
-        """
-        Finds intersection between RDF and a list of bed files, returning list of number of overlapping bases
-        :param bed_files: A list of BED files, for example a blacklist or repeat annotation
-        :return: Gets the total number of bases that rdf overlaps with a bed file
-        """
-        if isinstance(bed_files, str):
-            bed_files = [bed_files]
-        bases_overlap_per_bed = Parallel(num_cores)(
-            delayed(self.bases_overlap_with_bed)(bed_file) for bed_file in bed_files
-        )
-        return bases_overlap_per_bed
+        matched = idx[has_match]
+        bl_regions = [
+            Region(
+                blacklist["contig"].iloc[int(bi)],
+                int(blacklist["start"].iloc[int(bi)]),
+                int(blacklist["stop"].iloc[int(bi)]),
+                ref=self.ref,
+            )
+            for bi in matched["b_pos"]
+        ]
 
-    def drop_overlapping_regions(self, other_rdf):
-        """Return a copy with regions that overlap other_rdf removed."""
-        tmp = self.join_on_overlap(other_rdf)
-        return self.loc[self.index.difference(tmp.index), :]
+        pairs = pd.DataFrame({
+            "a_pos": matched["a_pos"].values,
+            "bl_region": bl_regions,
+        })
+        # Assign POSITIONALLY. The previous version mapped `a_pos` back to
+        # `self.index` labels and `join`ed on them, which smears the annotation
+        # across every row sharing a label. Measured on a frame from
+        # `bin_regions_into_windows` -- 8 windows, index [0,0,0,0,1,1,1,1],
+        # exactly one window overlapping -- four rows came back annotated, and
+        # three of those do not touch the blacklist at all. A blacklist
+        # annotation that errs toward "blacklisted" is the worst direction to
+        # be wrong in, so this never goes through labels.
+        column = [""] * len(self)
+        for pos, regions in pairs.groupby("a_pos")["bl_region"]:
+            column[int(pos)] = list(regions)
 
-    def attach_blacklist_regions(self, bed_fname, rsuff="other"):
-        tmp = self.join_on_overlap(
-            RegionDataFrame.from_bed(bed_fname, ref=self.ref), rsuff=rsuff
-        )
-        if len(tmp) == 0:
-            self["blacklist_regions"] = ""
-            return self
-
-        # NOTE: iter_regions() reads the contig/start/stop columns, which on
-        # the intersection result belong to *self*, not to the blacklist. Using
-        # it here attached each query region to itself instead of the
-        # overlapping blacklist interval -- silently, with no error. The
-        # blacklist coordinates live in the `_{rsuff}`-suffixed columns that
-        # join_on_overlap produces.
-        def _blacklist_regions_for(group):
-            return [
-                Region(
-                    row[f"contig_{rsuff}"],
-                    row[f"start_{rsuff}"],
-                    row[f"stop_{rsuff}"],
-                    ref=self.ref,
-                )
-                for _, row in group.iterrows()
-            ]
-
-        blacklist_regions = (
-            tmp.groupby(tmp.index.names)
-            .apply(_blacklist_regions_for)
-            .rename("blacklist_regions")
-        )
-        return self.join(blacklist_regions).fillna("")
+        result = self.copy()
+        result["blacklist_regions"] = column
+        return result
 
     @property
     def bed_df(self):
-        columns = self._required_columns
-        assert all(c in self.columns for c in columns)
-
-        bed_df = self.copy(deep=True)
-
-        return bed_df[columns]
+        # BED6: contig, start, stop, name, score, strand. Strand is column 6,
+        # so every BED reader sees it; in a 4-column file it reads as `name`.
+        # Absent name/score columns are filled with BED's "." and 0, and a
+        # NaN/None/pd.NA in a present name or score column is filled the
+        # same way, matching a missing strand. A present score is written
+        # unchanged; a score column that is only float because of a NaN is
+        # written without a trailing ".0" if every present value is
+        # integral, since UCSC tools reject a fractional score.
+        bed = self.copy(deep=True)[self._critical_bed_columns]
+        # Assign positionally: an index with repeated labels (e.g. from
+        # bin_regions_into_windows) must not realign the columns.
+        if "name" in self.columns:
+            name = self["name"]
+            bed["name"] = name.where(name.notna(), ".").to_numpy()
+        else:
+            bed["name"] = "."
+        if "score" in self.columns:
+            score = self["score"].where(self["score"].notna(), 0)
+            if pd.api.types.is_float_dtype(score) and (score == score.round()).all():
+                score = score.astype("Int64")
+            bed["score"] = score.to_numpy()
+        else:
+            bed["score"] = 0
+        strand = (
+            self["strand"]
+            if "strand" in self.columns
+            else pd.Series(".", index=self.index)
+        )
+        bed["strand"] = strand.where(strand.notna(), ".").to_numpy()
+        # The column subset above re-adds `strand` at position 4 on
+        # construction, so fix the BED6 order last.
+        return bed[self._critical_bed_columns + ["name", "score", "strand"]]
 
     def save_as_bed(self, path):
         self.bed_df.to_csv(path, index=False, sep="\t", header=False)
@@ -1241,7 +949,7 @@ class RegionDataFrame(DataFrameBase):
         for r in self.itertuples():
             strand = (
                 None
-                if r.strand in (".", "None", None) or pandas.isnull(r.strand)
+                if pandas.isnull(r.strand) or r.strand in (".", "None", None)
                 else r.strand
             )
             # if "name" in r.columns:
@@ -1251,224 +959,30 @@ class RegionDataFrame(DataFrameBase):
             data = None
             yield Region(r.contig, r.start, r.stop, strand, ref=self.ref, data=data)
 
-    def _get_fragment_coverage_track(self, in_fname: str):
-        """
-        :param in_fname: a bigwig or fragments h5 file
-        :return: coverage profiles over regions in self
-        """
-        if in_fname.lower().endswith((".bw", ".bigwig")):
-            with BigWigReader(in_fname) as reader:
-                numpy.warnings.filterwarnings(
-                    "ignore", category=numpy.VisibleDeprecationWarning
-                )
-                return numpy.array(
-                    [
-                        reader.values(region.chrom, region.start, region.stop)
-                        for region in self.iter_regions()
-                    ]
-                )
-        # For fragment H5s, get the fragment matrix and make a coverage track
-        elif in_fname.lower().endswith(".h5"):
-            frag_h5 = FragmentsH5(in_fname)
-            fms = self.apply(
-                lambda row: RegionFragmentMatrix.from_fragments_h5(
-                    frag_h5,
-                    Region(row["contig"], row["start"], row["stop"], ref=self.ref),
-                ),
-                axis=1,
-            ).values
-            return numpy.array([fm.get_fragment_coverage_array() for fm in fms])
-        else:
-            raise NotImplementedError(f"{in_fname} is not supported")
-
-    def get_fragment_coverage_track(
-        self, in_fnames: Union[List, str], num_cores=NUM_CORES, verbose=0
-    ):
-        """
-        :param in_fnames: file or list of bigwig or fragment h5 files
-        :return: coverage profiles over regions in self
-        """
-        if isinstance(in_fnames, str):
-            in_fnames = [in_fnames]
-
-        return numpy.array(
-            Parallel(num_cores, verbose=verbose)(
-                delayed(self._get_fragment_coverage_track)(in_fname)
-                for in_fname in in_fnames
-            )
-        )
-
-    def _get_fragment_coverage_sum(self, in_fname: str, sorted=False):
-        """
-        For each region, get the fragment coverage for in_fname, which is a fragment coverage bigwig or fragment bed
-        """
-
-        def get_column_names(bed_file):
-            default_cols = [
-                "chrom_1",
-                "start_1",
-                "end_1",
-                "name_1",
-                "score_1",
-                "strand_1",
-            ]
-            with open(bed_file) as infile:
-                num_fields = len(infile.readline().split())
-            return default_cols[:num_fields]
-
-        if in_fname.lower().endswith((".bw", ".bigwig")):
-            return numpy.array(
-                [track.sum() for track in self._get_fragment_coverage_track(in_fname)]
-            )
-        elif in_fname.lower().endswith((".bed", ".bed.gz")):
-            # Use pybedtools to intersect the read / fragment beds with the regions
-            bed_columns = get_column_names(in_fname)
-            rdf_columns = [col + "_2" for col in self.columns]
-            intersect_df = (
-                pybedtools.BedTool(in_fname)
-                .intersect(
-                    pybedtools.BedTool.from_dataframe(self),
-                    wa=True,
-                    wb=True,
-                    sorted=sorted,
-                )
-                .to_dataframe(names=bed_columns + rdf_columns)
-            )
-            # This is just to map back to an array
-            peak2idx = {peak: pp for pp, peak in enumerate(self.id)}
-
-            counts_vect = numpy.zeros(len(self))
-            if intersect_df.shape[0] == 0:
-                return counts_vect
-            for peak, group in intersect_df.groupby("id_2"):
-                counts_vect[peak2idx[peak]] = len(group)
-            return counts_vect
-        elif in_fname.lower().endswith(".h5"):
-            frag_h5 = FragmentsH5(in_fname)
-            return self.apply(
-                lambda row: frag_h5.fetch_counts(
-                    row["contig"], row["start"], row["stop"]
-                ),
-                axis=1,
-            ).values
-        else:
-            raise NotImplementedError(f"{in_fname} is not supported")
-
-    def get_fragment_coverage_sum(
-        self, in_fnames: Union[List, str], num_cores=NUM_CORES, sorted=False, verbose=0
-    ):
-        """
-        For each region, return the sum of the number of reads in in_fnames
-        If in_fnames is a list, returns the sum over all files for each region
-        """
-        if isinstance(in_fnames, str):
-            in_fnames = [in_fnames]
-
-        return numpy.array(
-            Parallel(num_cores, verbose=verbose)(
-                delayed(self._get_fragment_coverage_sum)(in_fname, sorted=sorted)
-                for in_fname in in_fnames
-            )
-        )
-
-    @staticmethod
-    def _error_on_invalid_new_starts(new_start):
-        if (new_start < 0).any():
-            raise OutOfBoundsError(
-                f"There is not enough flanking sequence to modify this region"
-                f"(would result in a start coordinate of '{new_start.min()} at idx {new_start.argmin()}')"
-            )
-
-    @staticmethod
-    def _error_on_invalid_new_stops(rdf, new_stop):
-        if rdf.ref == 'NA':
-            return
-
-        valid_contig_set = set(CONTIG_LENGTHS[rdf.ref].keys())
-        for contig in sorted(set(rdf.contig)):
-            new_stops_for_contig = new_stop[rdf.contig == contig]
-            if (
-                contig in valid_contig_set
-                and new_stops_for_contig.max() > CONTIG_LENGTHS[rdf.ref][contig]
-            ):
-                raise OutOfBoundsError(
-                    f"There is not enough flanking sequence to modify a region "
-                    f"(would result in a stop coordinate of '{new_stops_for_contig.max()}' at "
-                    f"idx {new_stops_for_contig.argmax()} but the "
-                    f"chrom length is '{CONTIG_LENGTHS[rdf.ref][contig]}')"
-                )
-
-    def _valid_regions_mask(self, new_start, new_stop, discard_buffer_bp=0):
-        # assert self.shape[0] == new_start.shape
-        # assert self.shape[0] == new_stop.shape
-        ok = (new_start - discard_buffer_bp) >= 0
-        for contig in sorted(set(self.contig)):
-            max_len = CONTIG_LENGTHS[self.ref][contig]
-            contig_good = (new_stop + discard_buffer_bp) <= max_len
-            contig_good |= self.contig != contig
-            ok &= contig_good
-
-        return ok
-
     def _resize_region_boundaries(
         self,
         left: int = 0,
         right: int = 0,
-        inplace: bool = False,
         strand_aware: bool = False,
         discard_invalid_resizes: bool = False,
     ):
-        """Resize region boundaries by `left`/`right`.
-
-        Note: `inplace` is ignored when `discard_invalid_resizes=True`. That
-        path has to decide which rows survive *before* writing coordinates, so
-        it always returns a filtered copy and leaves `self` untouched. Writing
-        first and filtering afterwards is exactly what corrupted `self` with
-        invalid (including negative) coordinates (R8).
-        """
-        if strand_aware:
-            neg_mask = self.strand == "-"
-
-        new_starts = self.start + left
-        if strand_aware:
-            new_starts[neg_mask] = self.loc[neg_mask, "start"] - right
-
-        new_stops = self.stop + right
-        if strand_aware:
-            new_stops[neg_mask] = self.loc[neg_mask, "stop"] - left
-
-        if discard_invalid_resizes:
-            valid_regions_mask = self._valid_regions_mask(
-                new_starts, new_stops, discard_buffer_bp=0
-            )
-            rdf = self.loc[valid_regions_mask, :].copy()
-            rdf["start"] = new_starts[valid_regions_mask]
-            rdf["stop"] = new_stops[valid_regions_mask]
-        else:
-            self._error_on_invalid_new_starts(new_starts)
-            self._error_on_invalid_new_stops(self, new_stops)
-            if inplace:
-                rdf = self
-            else:
-                rdf = self.copy()
-            rdf["start"] = new_starts
-            rdf["stop"] = new_stops
-
-        return rdf
+        from fragmentomics_tools.geometry import _resize_region_boundaries
+        return _resize_region_boundaries(
+            self, left, right, strand_aware,
+            discard_invalid_resizes,
+        )
 
     def expand_regions(
         self,
         /,
         left_amt: int = 0,
         right_amt: int = 0,
-        inplace: bool = False,
         strand_aware: bool = False,
         discard_invalid_resizes: bool = False,
     ):
-        assert (np.array(left_amt) >= 0).all()
-        assert (np.array(right_amt) >= 0).all()
-        return self._resize_region_boundaries(
-            -left_amt, right_amt, inplace, strand_aware, discard_invalid_resizes
+        from fragmentomics_tools.geometry import expand_regions
+        return expand_regions(
+            self, left_amt, right_amt, strand_aware, discard_invalid_resizes,
         )
 
     def truncate_regions(
@@ -1476,178 +990,51 @@ class RegionDataFrame(DataFrameBase):
         /,
         left_amt: int = 0,
         right_amt: int = 0,
-        inplace: bool = False,
         strand_aware: bool = False,
         discard_invalid_resizes: bool = False,
     ):
-        assert (np.array(left_amt) >= 0).all()
-        assert (np.array(right_amt) >= 0).all()
-        total_truncation = np.array(left_amt) + np.array(right_amt)
-        if (total_truncation >= self.region_lengths).any():
-            raise ValueError(
-                "truncation amounts exceed region length for at least one region"
-            )
-        return self._resize_region_boundaries(
-            left_amt, -right_amt, inplace, strand_aware, discard_invalid_resizes
+        from fragmentomics_tools.geometry import truncate_regions
+        return truncate_regions(
+            self, left_amt, right_amt, strand_aware, discard_invalid_resizes,
         )
 
     def resize_regions(
         self,
         new_size: Union[int, Sequence[int]],
-        inplace: bool = False,
         discard_invalid_resizes: bool = False,
         discard_buffer_bp: int = 0,
     ):
-        if not inplace:
-            rdf = self.copy()
-        else:
-            rdf = self
-
-        sizes = rdf.stop - rdf.start
-        # midpoints = rdf.start + sizes // 2
-        # new_start = midpoints - new_size // 2
-        new_start = Region.get_resize_starts(rdf.start, sizes, new_size, rdf.strand)
-        new_stop = new_start + new_size
-
-        if discard_invalid_resizes:
-            ok = (new_start - discard_buffer_bp) >= 0
-            filter = None
-            for contig in sorted(set(rdf.contig)):
-                max_len = CONTIG_LENGTHS[rdf.ref][contig]
-                contig_bad = ((new_stop + discard_buffer_bp) > max_len) & (
-                    rdf.contig == contig
-                )
-                if filter is None:
-                    filter = contig_bad
-                else:
-                    filter = filter | contig_bad
-            ok = ok & ~filter
-
-            rdf = rdf.loc[ok, :]
-            new_start = new_start[ok]
-            new_stop = new_stop[ok]
-            n_discarded = np.sum(~ok)
-            if n_discarded > 0:
-                logger.warning(
-                    f"Discarded {n_discarded} of {len(ok)} regions due to invalid resize."
-                )
-
-        self._error_on_invalid_new_starts(new_start)
-        self._error_on_invalid_new_stops(rdf, new_stop)
-        rdf["start"] = new_start
-        rdf["stop"] = new_stop
-        return rdf
-
-    def bin_regions_into_windows(self, window_size, mode, stride=None):
-        """Multiply all regions by tiling windows across each region in self.
-
-        :param window_size: the size of the window
-        :param mode: 'full' or valid'
-                      full: expand the region boundaries to produce ceil(region_length/window_size) windows
-                      valid: shrink the region boundaries to produce floor(region_length/window_size) windows
-                      exact: raise an error if any region_length isn't even divisble by stride and window_size
-        :param stride: stride length. window_size%stride must equal 0. Default: window_size
-        """
-        assert mode in ["full", "valid", "exact"]
-        if stride is None:
-            stride = window_size
-        else:
-            if window_size % stride != 0:
-                raise ValueError(
-                    f"window size ({window_size}) must be evenly divisble by stride ({stride})"
-                )
-
-        def _resize(region):
-            if mode == "full":
-                return region.resize(int(stride * math.ceil(region.length / stride)))
-            elif mode == "valid":
-                if region.length < window_size:
-                    raise ValueError(
-                        f"region {region.chrom}:{region.start}-{region.stop} "
-                        f"(length {region.length}) is shorter than window_size "
-                        f"({window_size}); no valid windows can be produced"
-                    )
-                n_windows = (region.length - window_size) // stride + 1
-                # `extent` is the span the windows actually occupy once the
-                # widening step below has extended each one rightward by
-                # (window_size - stride). By construction extent <= length, so
-                # centring it keeps every window inside the original region --
-                # which is what 'valid' mode promises and previously broke.
-                extent = (n_windows - 1) * stride + window_size
-                # Centred, NOT start-anchored. The remainder must be dropped
-                # equally from both ends, because callers centre regions on a
-                # feature first (center_on_summit().resize_regions(...)) and
-                # then bin. Start-anchoring drops the whole remainder off the
-                # right, shifting every window and silently decentring the
-                # profile relative to the feature. When stride == window_size
-                # (the default, and what every production caller uses) this
-                # reduces to the original centred resize for even window_size.
-                # For ODD window_size the two can differ by 1bp, because
-                # (a - b) // 2 != a // 2 - b // 2 when b is odd -- this form
-                # floors the combined remainder, Region.resize() floors each
-                # term separately. No caller anywhere uses an odd window_size
-                # (checked across 4 repos: 64, 8 and 10000 in .py, none in any
-                # notebook), so nothing computed is affected today.
-                offset = (region.length - extent) // 2
-                tiled_start = region.start + offset
-                return Region(
-                    region.chrom, tiled_start, tiled_start + n_windows * stride,
-                    region.strand, region.ref, region.data,
-                )
-            elif mode == "exact":
-                assert window_size % stride == 0
-                if region.length % stride != 0:
-                    raise ValueError(
-                        f"region length ({region.length}) must be evenly divisible by stride ({stride}) in 'exact' mode."
-                    )
-                return region
-            else:
-                assert False, "UNREACHABLE"
-
-        # first build all the windows
-        index_name = self.index.name
-        self_copy = self.reset_index()
-        all_windows = []
-        for region, record in tqdm(
-            self_copy.iter_region_row(), total=self_copy.shape[0], disable=False
-        ):
-            region = _resize(region)
-            all_windows.extend(
-                (record.name, x[0], x[1])
-                for x in windowed_range(region.start, region.stop, stride)
-            )
-
-        window_df = pd.DataFrame(
-            all_windows, columns=["index", "new_start", "new_stop"]
-        ).set_index("index")
-        window_df["new_stop"] = window_df["new_stop"] + window_size - stride
-
-        rv = (
-            self_copy.join(window_df)
-            .rename(
-                columns=dict(
-                    new_start="start",
-                    new_stop="stop",
-                    start="old_start",
-                    stop="old_stop",
-                )
-            )
-            .drop(columns=["old_start", "old_stop"])
-            .set_index("index")
+        from fragmentomics_tools.geometry import resize_regions
+        return resize_regions(
+            self, new_size, discard_invalid_resizes,
+            discard_buffer_bp,
         )
-        rv.index.rename(index_name, inplace=True)
-        return rv
 
-    def split_on_query(self, query):
-        """Split self into two dataframes.
+    def five_prime_ends(self):
+        """One-base regions at each row's 5' end; other columns are kept.
 
-        Returns:
-        df1: subset of self selected by 'query'
-        df2: subset of self *not* selected by 'query'
+        The 5' base of ``[start, stop)`` is ``start`` on + and ``stop - 1``
+        on -. A ``.`` strand counts as +. To centre a window on the end, chain
+        ``resize_regions(N)``: the end base lands at oriented index ``N // 2``
+        on both strands (D14).
         """
-        df1 = self.query(query)
-        df2 = self.query("not ({})".format(query))
-        return df1, df2
+        return self.truncate_regions(
+            right_amt=self.region_lengths - 1, strand_aware=True
+        )
+
+    def three_prime_ends(self):
+        """One-base regions at each row's 3' end; other columns are kept.
+
+        The 3' base of ``[start, stop)`` is ``stop - 1`` on + and ``start``
+        on -. A ``.`` strand counts as +. See ``five_prime_ends``.
+        """
+        return self.truncate_regions(
+            left_amt=self.region_lengths - 1, strand_aware=True
+        )
+
+    def bin_regions_into_windows(self, window_size, stride=None):
+        from fragmentomics_tools.geometry import bin_regions_into_windows
+        return bin_regions_into_windows(self, window_size, stride)
 
     def split_on_column(
         self, column_name: Union[bytes, str], value_groups: Iterable[str]
@@ -1699,51 +1086,29 @@ class RegionDataFrame(DataFrameBase):
 
         return dfs
 
-    def iter_region_row(self):
-        """
-        iterates over dataframe rows with the region, each item yielded will be: (region, row)
-        """
-        for _, row in self.iterrows():
-            yield Region(row.contig, row.start, row.stop), row
-
-    def to_tsv(
-        self,
-        path_or_buf=None,
-        columns=None,
-    ):
-        """
-        Using this function to write regions dataframes to disk facilitates writing and also
-        prevents discrepancies and corrupt dataframes by enforcing certain keywords
-        :param path_or_buf: a file path or buffer
-        :param columns: list of column names
-        :return:
-        """
-
-        self.to_csv(
-            path_or_buf=path_or_buf,
-            sep="\t",
-            columns=columns,
-            header=True,
-            index=False,
-            index_label=None,
-        )
-
-    def _get_seq(
+    def get_sequence(
         self,
         fasta_path,
-        seq_type,
-        reverse_complement_sequence_if_minus_strand,
+        *,
+        one_hot=False,
+        reverse_complement_sequence_if_minus_strand=False,
         left_pad=0,
         right_pad=0,
         verbose=False,
     ):
-        """Fetch one sequence per region.
+        """One sequence per region, optionally with flanking context.
 
-        ``fasta_path`` is REQUIRED. It used to default to
-        ``self.get_fasta_path()``, which for ``ref='hg38'`` returns a
-        hardcoded ``/scratch`` path to a DIFFERENT assembly patch
-        (GRCh38.p12) -- so the default either failed on a machine without
-        ``/scratch`` or silently answered from another reference.
+        :param fasta_path: the reference FASTA; required, there is no default
+        :param one_hot: return a 4 x length int8 one-hot array per region
+            (Series name ``one_hot_encoded_sequence``) instead of bytes
+            (Series name ``sequence``)
+        :param reverse_complement_sequence_if_minus_strand: reverse-complement
+            minus-strand regions; supported only with ``one_hot=True``
+        :param left_pad: extra bases before each region's ``start``
+        :param right_pad: extra bases after each region's ``stop``
+
+        Padding is applied at the fetch, so regions are NOT resized and
+        positions stay expressible relative to the original ``start``.
         """
         if fasta_path is None:
             raise ValueError(
@@ -1752,34 +1117,19 @@ class RegionDataFrame(DataFrameBase):
                 "GRCh38.p12, a different assembly patch from the hg38 FASTA "
                 "callers normally use."
             )
-
-        assert seq_type in ["one_hot_encoded", "bytearray"]
-        if seq_type == "one_hot_encoded":
-            name = "one_hot_encoded_sequence"
-        elif seq_type == "bytearray":
-            name = "sequence"
-            # Region.get_sequence returns raw bytes and has no strand
-            # handling, and this package has no reverse-complement helper to
-            # give it one. Forwarding this flag is what made
-            # get_sequence/attach_sequence raise TypeError from the callee --
-            # they had never worked. Refuse explicitly rather than ignore.
-            if reverse_complement_sequence_if_minus_strand:
-                raise NotImplementedError(
-                    "reverse_complement_sequence_if_minus_strand is not "
-                    "supported for raw sequence; it is implemented only for "
-                    "the one-hot path, which can flip the encoded array. Use "
-                    "get_one_hot_encoded_sequence, or reverse-complement the "
-                    "bytes yourself."
-                )
-        else:
-            assert False, "UNREACHABLE"
+        if reverse_complement_sequence_if_minus_strand and not one_hot:
+            raise NotImplementedError(
+                "reverse_complement_sequence_if_minus_strand is supported "
+                "only with one_hot=True, which can flip the encoded array. "
+                "Reverse-complement the bytes yourself."
+            )
 
         seqs = []
         with pysam.FastaFile(fasta_path) as fasta:
             for region in tqdm(
                 self.iter_regions(), total=len(self), disable=(not verbose), desc="get sequences"
             ):
-                if seq_type == "one_hot_encoded":
+                if one_hot:
                     seqs.append(
                         region.get_one_hot_encoded_sequence(
                             fasta,
@@ -1790,140 +1140,51 @@ class RegionDataFrame(DataFrameBase):
                     )
                 else:
                     seqs.append(region.get_sequence(fasta, left_pad, right_pad))
+        name = "one_hot_encoded_sequence" if one_hot else "sequence"
         return pd.Series(seqs, index=self.index, name=name)
 
-    def get_sequence(
-        self,
-        fasta_path,
-        reverse_complement_sequence_if_minus_strand=False,
-        left_pad=0,
-        right_pad=0,
-        verbose=False,
-    ):
-        """One bytes sequence per region, optionally with flanking context.
-
-        :param left_pad: extra bases before each region's ``start``
-        :param right_pad: extra bases after each region's ``stop``
-
-        Padding is applied at the fetch, so regions are NOT resized and
-        positions stay expressible relative to the original ``start``. The
-        alternative -- ``expand_regions`` then fetch -- moves the bounds that
-        a caller doing its own coordinate arithmetic then has to undo, and
-        ``SampleAndRegionDataFrame.expand_regions`` additionally refuses once
-        fragment arrays are attached.
-        """
-        return self._get_seq(
-            fasta_path,
-            "bytearray",
-            reverse_complement_sequence_if_minus_strand=reverse_complement_sequence_if_minus_strand,
-            left_pad=left_pad,
-            right_pad=right_pad,
-            verbose=verbose,
-        )
-
-    def attach_sequence(self, *args, rebuild=False, **kwargs):
-        if "sequence" in self.columns and not rebuild:
+    def attach_sequence(self, fasta_path, *, one_hot=False, rebuild=False, **kwargs):
+        name = "one_hot_encoded_sequence" if one_hot else "sequence"
+        if name in self.columns and not rebuild:
             return self
-        return self.join(self.get_sequence(*args, **kwargs))
-
-    def get_one_hot_encoded_sequence(
-        self,
-        fasta_path,
-        reverse_complement_sequence_if_minus_strand=False,
-        left_pad=0,
-        right_pad=0,
-        verbose=False,
-    ):
-        return self._get_seq(
-            fasta_path,
-            "one_hot_encoded",
-            reverse_complement_sequence_if_minus_strand=reverse_complement_sequence_if_minus_strand,
-            left_pad=left_pad,
-            right_pad=right_pad,
-            verbose=verbose,
+        return self.drop(columns=name, errors="ignore").join(
+            self.get_sequence(fasta_path, one_hot=one_hot, **kwargs)
         )
-
-    def attach_one_hot_encoded_sequence(self, *args, rebuild=False, **kwargs):
-        if "one_hot_encoded_sequence" in self.columns and not rebuild:
-            return self
-        return self.join(self.get_one_hot_encoded_sequence(*args, **kwargs))
 
     def get_pfm(
         self,
+        fasta_path,
+        *,
         reverse_complement_sequence_if_minus_strand=True,
         verbose=True,
     ):
-        """Get the pfm by stacking up the sequence over all regions.
+        """Stack the one-hot sequences of all regions into a `motif.Pfm`.
 
-        :param reverse_complement_sequence_if_minus_strand: If the region is on the minus strand,
-            and this is true, sequences will be reverse complemented
-        :param verbose: ignored
-        :param return_series: if True the result is returned as a
-        :return:
+        All regions must have the same length. Minus-strand regions are
+        reverse-complemented by default. Use ``.pwm`` on the result for the
+        position weight matrix.
         """
-
         region_lengths = self.region_lengths.unique().tolist()
         if len(region_lengths) > 1:
-            raise ValueError(
-                "window_size must be set if all regions don't have the same length"
-            )
+            raise ValueError("all regions must have the same length")
 
-        if not set(self.strand) == {"-", "+"}:
+        if not self.strand.isin(["+", "-"]).all():
             warnings.warn(
                 "RegionDataFrame does not seem to have strand information. Finding PFM may be problematic"
             )
-        # (window_size, 4)
-        sequences = numpy.array(
-            self.get_one_hot_encoded_sequence(
+        # (n_regions, 4, length) -> (n_regions, length, 4)
+        sequences = np.stack(
+            self.get_sequence(
+                fasta_path,
+                one_hot=True,
                 reverse_complement_sequence_if_minus_strand=reverse_complement_sequence_if_minus_strand,
                 verbose=verbose,
-            )
+            ).tolist(),
+            axis=0,
         )
-        sequences = np.stack(sequences, axis=0)
         sequences = numpy.swapaxes(sequences, 1, 2)
         from fragmentomics_tools.motif import Pfm
-        pfm = Pfm(freqs=sequences)
-        return pfm
-
-    def get_pwm(self, *args, **kwargs):
-        return self.get_pfm(*args, **kwargs).pwm
-
-    def split(self, num_sections):
-        num_each_section, extras = divmod(self.nrow, num_sections)
-        section_sizes = (
-            [0]
-            + extras * [num_each_section + 1]
-            + (num_sections - extras) * [num_each_section]
-        )
-        div_points = np.array(section_sizes, dtype=np.intp).cumsum()
-
-        sub_rdfs = []
-        for i in range(num_sections):
-            st = div_points[i]
-            end = div_points[i + 1]
-            sub_rdfs.append(self.iloc[st:end, :])
-
-        return sub_rdfs
-
-    ###############################################################################################
-    # #  These are methods that require a label column
-    # #  this should probably be split into a subclass
-
-    def label_balanced(self, column_name, random_state=None):
-        """Return a copy of self with balanced labels."""
-        if not hasattr(self, column_name):
-            raise ValueError(f"The data frame must have column '{column_name}'")
-
-        keep_idxs = get_indices_of_balanced_labels(
-            self[column_name], random_state=random_state
-        )
-
-        return self.iloc[keep_idxs].copy()
-
-    # #  END -- These are methods that require a label column
-    ###############################################################################################
-
-
+        return Pfm(freqs=sequences)
 
 
 def _detach_h5_inplace(df):
@@ -1959,7 +1220,6 @@ def _close_h5_handles(df):
 
 
 class SampleAndRegionDataFrame(RegionDataFrame):
-    _additional_required_columns = ["sample_id", "frag_h5"]
 
     def detach_h5(self):
         """Replace live FragmentsH5 handles with their file paths.
@@ -1982,13 +1242,11 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         return self
 
     def reorder_columns(self):
-        # hacky way to make sure that fragmnet array is displayed at the start if it exists
-        req = self._required_columns
-        not_req = list(filter(lambda x: x not in set(self._required_columns), self.columns))
-        if 'fragment_array' in not_req:
-            not_req.remove('fragment_array')
-            req.append('fragment_array')
-        return self[req + not_req]
+        front = list(self._critical_bed_columns) + ["sample_id", "frag_h5"]
+        if "fragment_array" in self.columns:
+            front.append("fragment_array")
+        rest = [c for c in self.columns if c not in set(front)]
+        return self[front + rest]
 
     @classmethod
     def init_from_rdf_and_sdf(cls, rdf, sdf):
@@ -1999,10 +1257,12 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         return bool("fragment_array" in self.columns)
 
     def _check_has_fragment_array(self):
-        assert self.has_fragment_array, (
-            "Please first call `srdf = srdf.attach_fragment_array(...)` to generate "
-            "the required/missing fragment_array column"
-        )
+        # A raise, not an assert: `python -O` must not strip a check on user input.
+        if not self.has_fragment_array:
+            raise ValueError(
+                "Please first call `srdf = srdf.attach_fragment_arrays(...)` to generate "
+                "the required/missing fragment_array column"
+            )
 
     def load_fragment_arrays(
         self,
@@ -2014,10 +1274,40 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         fetch_array_kwargs: dict = None,
         min_mapq: int = None,
     ):
-        """ """
+        """Load one ``RegionFragmentArray`` per row from its ``frag_h5``.
+
+        Each row's region (``contig``, ``start``, ``stop``, ``strand``) is
+        read from that row's fragments h5. ``frag_h5`` may hold a path or a
+        live ``FragmentsH5``. A path is opened once per worker process and
+        closed when the load ends; a live handle is used as is and left open.
+        Every h5 is checked against the frame's ``ref`` before its first
+        read. Arrays come back in genomic order (``is_flipped=False``)
+        whatever the strand.
+
+        :param n_workers: worker processes; None uses every CPU, 1 runs
+            in-process (useful for debugging callbacks).
+        :param verbose: show a progress bar when > 0.
+        :param max_frag_len: drop fragments longer than this.
+        :param generate_weights_callback: passed to
+            ``RegionFragmentArray.from_fragments_h5``; computes per-fragment
+            weights at load time.
+        :param fragment_array_callback: ``fn(fa) -> fa`` applied to each
+            array in the worker, after loading; its return value is stored.
+            Use it to filter while loading, e.g.
+            ``lambda fa: fa.drop_duplicate_fragments()``. To transform
+            arrays that are already attached, use ``map_fragment_arrays``.
+        :param fetch_array_kwargs: extra keyword arguments for the h5 fetch.
+        :param min_mapq: drop fragments below this mapping quality.
+        :return: a Series named ``fragment_array`` on this frame's index.
+
+        ``attach_fragment_arrays(**kwargs)`` takes the same arguments and
+        stores the result in a ``fragment_array`` column.
+        """
         assert self.index.is_unique
         # reset the progress bar
         tqdm._instances.clear()
+
+        from fragmentomics_tools import RegionFragmentArray
 
         # One open handle per (process, path), reused across regions. Passing
         # the path STRING to from_fragments_h5 makes it open and close the h5
@@ -2034,17 +1324,31 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         # that is not its own.
         open_h5s = {}
 
+        # The ref check runs once per h5 per process, on first use, rather
+        # than once per region. It cannot run up front in the parent: that
+        # would open the h5 before the fork (see above).
+        from fragmentomics_tools.fragment_array.fragment_array import (
+            check_fragments_h5_ref,
+        )
+        frame_contigs = list(pandas.unique(self["contig"]))
+        checked = set()
+
         def resolve_h5(frag_h5):
             # A live handle already in the column belongs to the caller (see
             # detach_h5/close_handles): pass it through rather than caching it,
             # so the release below never closes something we did not open.
             if not isinstance(frag_h5, str):
-                return frag_h5
-            key = (os.getpid(), frag_h5)
-            h5 = open_h5s.get(key)
-            if h5 is None:
-                h5 = FragmentsH5(frag_h5, cache_pointers=False)
-                open_h5s[key] = h5
+                h5 = frag_h5
+                key = (os.getpid(), id(frag_h5))
+            else:
+                key = (os.getpid(), frag_h5)
+                h5 = open_h5s.get(key)
+                if h5 is None:
+                    h5 = FragmentsH5(frag_h5, cache_pointers=False)
+                    open_h5s[key] = h5
+            if key not in checked:
+                check_fragments_h5_ref(h5, self.ref, frame_contigs)
+                checked.add(key)
             return h5
 
         def get_fa(record):
@@ -2055,6 +1359,7 @@ class SampleAndRegionDataFrame(RegionDataFrame):
                 generate_weights_callback=generate_weights_callback,
                 fetch_array_kwargs=fetch_array_kwargs,
                 min_mapq=min_mapq,
+                check_ref=False,  # resolve_h5 checked this h5 already
             )
             fa = RegionFragmentArray.from_fragments_h5(resolve_h5(record.frag_h5), **_kwargs)
             if fragment_array_callback is not None:
@@ -2076,7 +1381,7 @@ class SampleAndRegionDataFrame(RegionDataFrame):
                 field_subset = ["contig", "start", "stop", "strand", "sample_id", "frag_h5"]
                 rv = self[field_subset].parallel_apply(get_fa, n_workers=n_workers, verbose=verbose)
                 rv.columns = ['fragment_array']
-                return rv
+                return rv["fragment_array"]
         finally:
             # Handles a WORKER opened die with the worker: parallel_apply uses
             # ProcessPoolExecutor as a context manager, so every child is
@@ -2092,7 +1397,13 @@ class SampleAndRegionDataFrame(RegionDataFrame):
 
 
     def attach_fragment_arrays(self, *args, rebuild_fragment_arrays=False, **kwargs):
-        # If we've already attached
+        """Set the ``fragment_array`` column from ``load_fragment_arrays``.
+
+        Takes every ``load_fragment_arrays`` argument, including
+        ``fragment_array_callback``. Modifies this frame and returns it. If
+        the column already exists nothing is loaded, unless
+        ``rebuild_fragment_arrays=True``.
+        """
         if not rebuild_fragment_arrays and "fragment_array" in self.columns:
             return self
 
@@ -2100,107 +1411,47 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         self["fragment_array"] = fas
         return self
 
-    def bin_regions_into_windows(self, *args, mode, **kwargs):
-        # we can only shrink fragment arrays without going back to the fragmnet h5s, so
-        # the binning mode needs to be set accordingly
-        if self.has_fragment_array and mode not in ("exact", "valid"):
-            raise ValueError(
-                "bin_regions_into_windows mode must be 'exact' or 'valid' if the srdf has fragment arrays."
-                "Hint: If you need to grow regions with fragment arrays you'll need to drop the fragment arrays, resize the regions, and then re-attach the fragment arrays"
-            )
-        self = super().bin_regions_into_windows(*args, mode=mode, **kwargs)
+    def map_fragment_arrays(self, fn, n_workers=None, verbose=True):
+        """Return a new frame with ``fn`` applied to every fragment array.
 
-        # if we have fragmnet arrays then resize them
-        if self.has_fragment_array:
-            fragment_arrays = [
-                record.fragment_array.subset_by_region(region)
-                for region, record in tqdm(self.iter_region_row(), total=self.nrow)
-            ]
-            self["fragment_array"] = fragment_arrays
+        ``fn(fa) -> fa`` runs in worker processes, as
+        ``fragment_array_callback`` does in ``load_fragment_arrays``, and
+        must return a fragment array. ``fn`` must not modify its argument;
+        with ``n_workers=1`` it receives this frame's own arrays, so an
+        in-place ``fn`` would modify them anyway. For example::
 
-        return self
+            dedup = srdf.map_fragment_arrays(lambda fa: fa.drop_duplicate_fragments())
 
-    def _resize_region_boundaries(
-        self,
-        left: int = 0,
-        right: int = 0,
-        inplace: bool = False,
-        strand_aware: bool = False,
-        discard_invalid_resizes: bool = False,
-    ):
-        self = super()._resize_region_boundaries(
-            left=left,
-            right=right,
-            inplace=inplace,
-            strand_aware=strand_aware,
-            discard_invalid_resizes=discard_invalid_resizes,
-        )
-
-        # if we have fragmnet arrays then resize them
-        if self.has_fragment_array:
-            fragment_arrays = [
-                record.fragment_array.subset_by_region(region)
-                for region, record in tqdm(self.iter_region_row(), total=self.nrow)
-            ]
-            self["fragment_array"] = fragment_arrays
-            # NOTE: a bare `assert False` sat here, immediately after the
-            # fragment arrays were resized, so any resize of an SRDF carrying
-            # fragment arrays crashed unconditionally. It is debug debris --
-            # there is no condition it was guarding, and the assignment above
-            # is the intended end of this branch.
-
-        return self
-
-    def expand_regions(self, *args, **kwargs):
-        if self.has_fragment_array:
-            raise ValueError(
-                "can not expand regions if the srdf has fragment arrays."
-                "Hint: If you need to grow regions with fragment arrays you'll need to drop the fragment arrays, resize the regions, and then re-attach the fragment arrays"
-            )
-        # NOTE: this previously ended with `self = super().expand_regions(...)`
-        # and no return. Rebinding the local name has no effect on the caller,
-        # so the method returned None and the expansion was silently discarded.
-        return super().expand_regions(*args, **kwargs)
-
-    def resize_regions(self, new_size, *args, **kwargs):
-        if self.has_fragment_array:
-            if (self.region_lengths < numpy.array(new_size)).any():
-                raise ValueError(
-                    "can not expand regions if the srdf has fragment arrays."
-                    "Hint: If you need to grow regions with fragment arrays you'll need to drop the fragment arrays, resize the regions, and then re-attach the fragment arrays"
-                )
-        self = super().resize_regions(new_size, *args, **kwargs)
-        if self.has_fragment_array:
-            fragment_arrays = [
-                record.fragment_array.subset_by_region(region)
-                for region, record in tqdm(self.iter_region_row(), total=self.nrow)
-            ]
-            self["fragment_array"] = fragment_arrays
-
-        return self
-
-    def lift_over(self, *args, **kwargs):
-        """Refuse to lift over an SRDF that still has fragment arrays attached.
-
-        Unlike the resize overrides above, there is nothing to recompute here.
-        Those adjust coordinates within one assembly, so a fragment array can
-        follow by subsetting. Liftover changes the assembly, and the fragments
-        in an attached array were aligned to the OLD one -- they cannot be
-        transformed into the new coordinate frame at all.
-
-        Inherited unguarded, this silently produced new-assembly coordinates
-        carrying old-assembly fragments, with no error. Refusing converts that
-        into something the caller can see.
+        :param n_workers: worker processes; None uses every CPU, 1 runs
+            in-process.
+        :param verbose: show a progress bar.
         """
-        if self.has_fragment_array:
-            raise ValueError(
-                "lift_over is not supported on a SampleAndRegionDataFrame with "
-                "fragment arrays attached: the fragments were aligned to the "
-                "current reference and cannot be lifted to another one. "
-                "Hint: drop the fragment arrays, lift over the regions, and then "
-                "re-attach the fragment arrays against the new reference."
-            )
-        return super().lift_over(*args, **kwargs)
+        self._check_has_fragment_array()
+
+        if len(self) == 0:
+            return self.copy()
+
+        from fragmentomics_tools.fragment_array.fragment_array import FragmentArray
+
+        # Wrapped in a dict so parallel_apply keeps each array in one cell;
+        # that wrapper also hides a None return from parallel_apply's own
+        # None guard, so it is checked explicitly here instead.
+        def _apply(record):
+            fa = fn(record.fragment_array)
+            if not isinstance(fa, FragmentArray):
+                raise ValueError(
+                    f"fn must return a fragment array, but returned "
+                    f"{fa!r} for row {record.name!r}"
+                )
+            return {"fragment_array": fa}
+
+        mapped = self.parallel_apply(_apply, n_workers=n_workers, verbose=verbose)
+        rv = self.copy()
+        # parallel_apply preserves input order, so assign positionally.
+        rv["fragment_array"] = pd.Series(
+            mapped["fragment_array"].to_numpy(), index=rv.index
+        )
+        return rv
 
     def get_sample_count_bounds(self, num_sd):
         res = []
@@ -2311,68 +1562,19 @@ class SampleAndRegionDataFrame(RegionDataFrame):
         return self
 
 
-class FlDist:
-    @classmethod
-    def init_from_sdf(cls, sdf):
-        sample_ids = list(sdf["sample_id"])
-        dupes = sorted(set(sid for sid in sample_ids if sample_ids.count(sid) > 1))
-        if dupes:
-            raise ValueError(
-                f"Duplicate sample_id(s) in SDF: {dupes}. "
-                f"FlDist requires unique sample ids."
-            )
-        max_frag_len = 512
-        columns = {}
-        for record in sdf.itertuples():
-            cnts = record.frag_h5.fragment_length_counts
-            if len(cnts) < max_frag_len:
-                cnts = np.pad(cnts, (0, max_frag_len - len(cnts)))
-            else:
-                cnts = cnts[:max_frag_len]
-            # normalize to library depth
-            total = cnts.sum()
-            if total > 0:
-                cnts = cnts / total
-            columns[record.sample_id] = cnts
-
-        fl_df = pd.DataFrame(columns)
-        fl_df = fl_df.set_index(fl_df.index + 1)
-
-        return cls(fl_df)
-
-    def subset_by_sample_ids(self, sample_ids):
-        missing = set(sample_ids) - set(self.fl_df.columns)
-        if missing:
-            raise KeyError(
-                f"sample_id(s) not found in FlDist: {sorted(missing)}"
-            )
-        fl_df = self.fl_df.T.loc[sample_ids].T
-        return type(self)(fl_df)
-
-    def __init__(self, fl_df):
-        self.fl_df = fl_df
-
-
-    def plot(self, figsize=(20, 8), legend=False, max_frag_len=None, include_reference=True):
-        sns.set(rc={"figure.figsize": figsize})
-
-        # add the reference
-        fl_df = self.fl_df.copy()
-        if include_reference:
-            ref_fl_dist = fl_df.mean(axis=1)
-            ref_fl_dist = ref_fl_dist / ref_fl_dist.sum()
-            fl_df.loc[:, "Reference"] = ref_fl_dist
-
-        return fl_df.loc[0:max_frag_len, :].plot(legend=legend)
-
-
 class SampleDataFrame(DataFrameBase):
+    """One row per sample: ``sample_id`` and ``frag_h5``, plus any metadata.
+
+    ``frag_h5`` holds fragments-h5 paths (or live ``FragmentsH5`` handles).
+    Paths are not opened here: ``load_fragment_arrays`` opens each one once
+    per worker process when fragments are loaded.
+    """
+
     # Must stay a LIST, even though it is empty. The base class uses a tuple
     # to avoid a shared mutable default, but pandas concatenates _metadata
     # with a list during propagation, and `tuple + list` is a TypeError.
     # Inheriting the base's `()` here breaks pickling after detach_h5.
     _metadata = []
-    _required_columns = ["sample_id", "frag_h5"]
 
     # NOTE: constructing a SampleDataFrame does NOT build a fragment-length
     # distribution. Call `FlDist.init_from_sdf(sdf)` where you need one.
@@ -2380,6 +1582,53 @@ class SampleDataFrame(DataFrameBase):
     # whether to build inspected only `iloc[0]`, so a mixed frag_h5 column
     # either crashed inside FlDist or silently dropped the distribution for
     # every sample.
+
+    @classmethod
+    def from_tsv(cls, path, sample_ids=None):
+        """Read a sample sheet with a ``sample_id`` column and an h5 path column.
+
+        The path column is ``frag_h5`` or ``h5_path``; ``h5_path`` is renamed
+        to ``frag_h5``. Other columns are kept, in the file's column order.
+        ``sample_id`` is read as a string; a missing, empty, ``NA`` or
+        ``null`` cell raises ``ValueError`` rather than becoming NaN, and so
+        does a duplicate ``sample_id`` row. Paths are stored as strings and
+        opened later, once per worker process, by ``load_fragment_arrays``.
+
+        :param sample_ids: a list of ids to keep, in this order -- not a
+            bare string, and without duplicates. Raises ``KeyError`` naming
+            any id not in the file.
+        """
+        if isinstance(sample_ids, str):
+            raise TypeError(
+                f"sample_ids must be a list of ids, not a string: {sample_ids!r}"
+            )
+
+        df = pd.read_table(path, dtype={"sample_id": str})
+        path_columns = [c for c in ("frag_h5", "h5_path") if c in df.columns]
+        if "sample_id" not in df.columns or len(path_columns) != 1:
+            raise ValueError(
+                f"{path} needs a sample_id column and exactly one of frag_h5 "
+                f"or h5_path; it has {list(df.columns)}"
+            )
+        df = df.rename(columns={"h5_path": "frag_h5"})
+
+        if df["sample_id"].isna().any():
+            raise ValueError(f"{path} has a missing, empty, NA or null sample_id")
+        dup_rows = sorted(df["sample_id"][df["sample_id"].duplicated()].unique())
+        if dup_rows:
+            raise ValueError(f"{path} has duplicate sample_id rows: {dup_rows}")
+
+        columns = df.columns
+        if sample_ids is not None:
+            sample_ids = list(sample_ids)
+            dup_ids = sorted(i for i, n in Counter(sample_ids).items() if n > 1)
+            if dup_ids:
+                raise ValueError(f"sample_ids has duplicates: {dup_ids}")
+            missing = sorted(set(sample_ids) - set(df["sample_id"]))
+            if missing:
+                raise KeyError(f"sample_ids not in {path}: {missing}")
+            df = df.set_index("sample_id").loc[sample_ids].reset_index()[columns]
+        return cls(df)
 
     def detach_h5(self):
         """Replace live FragmentsH5 handles with their file paths.
@@ -2400,20 +1649,6 @@ class SampleDataFrame(DataFrameBase):
         """
         _close_h5_handles(self)
         return self
-
-    def dropna(self, *args, **kwargs):
-        return type(self)(self.df.dropna(*args, **kwargs))
-
-    def label_balanced(self, column_name, random_state=None):
-        """Return a copy of self with balanced labels."""
-        if not hasattr(self, column_name):
-            raise ValueError(f"The data frame must have column '{column_name}'")
-
-        keep_idxs = get_indices_of_balanced_labels(
-            self[column_name], random_state=random_state
-        )
-
-        return self.iloc[keep_idxs].copy()
 
 
 def str_concat_columns(input_df, agg_column_names):
@@ -2443,27 +1678,3 @@ def str_concat_columns(input_df, agg_column_names):
 
     groupby_columns = list(set(input_df.columns) - set(agg_column_names))
     return input_df.groupby(groupby_columns).apply(apply_fn, include_groups=False).reset_index()
-
-
-def intersect_region_dataframes(region_dataframes, sort=False):
-    """
-    Finds the intersection of a list of RegionDataFrames
-    :param region_dataframes: a list of region_dataframes
-    :param sort: pre-sort RegionDataFrames before intersecting
-    :return: A RegionDataFrame that is the intersection of all passed region_dataframes
-    """
-    if isinstance(region_dataframes, RegionDataFrame):
-        return region_dataframes
-    assert isinstance(region_dataframes, (list, tuple)) and all(
-        [isinstance(rdf, RegionDataFrame) for rdf in region_dataframes]
-    ), "Must pass list or tuple of RegionDataFrames"
-    if len(region_dataframes) == 0:
-        raise ValueError(
-            "intersect_region_dataframes requires at least one RegionDataFrame"
-        )
-    if sort:
-        region_dataframes = [rdf.sort() for rdf in region_dataframes]
-    intersected_rdf = region_dataframes[0]
-    for rdf in region_dataframes[1:]:
-        intersected_rdf = intersected_rdf.join_on_overlap(rdf, sorted=sort)
-    return intersected_rdf

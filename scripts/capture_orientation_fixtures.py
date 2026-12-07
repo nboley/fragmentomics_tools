@@ -3,7 +3,8 @@
 
 Pins the no-autoflip behaviour of ``RegionFragmentArray.from_fragments_h5``
 and the fragment-array coupling in ``SampleAndRegionDataFrame``'s geometry
-overrides (``resize_regions``, ``bin_regions_into_windows``).
+(``resize_regions``, ``bin_regions_into_windows``), which runs through the
+layer-2 annotation hook.
 
 What is committed:
   - The manifest (counts + digests), in test/fixtures/orientation_manifest.tsv.
@@ -13,8 +14,8 @@ Why this exists:
   the region's strand.  Orientation is deferred to the consumer layer via
   ``reverse_strand()`` or ``make_data_direction_match_strand()``.
 
-  This manifest detects coupling breaks on real data, where the synthetic
-  in-process tests have already failed to catch seven defects.
+  This manifest detects coupling breaks on real data, which the synthetic
+  in-process tests do not reach.
 
 Captured facts:
   Per region (20 regions, all from CTCF sites):
@@ -27,10 +28,15 @@ Captured facts:
     - bin_regions_into_windows — fragment arrays must subset correctly
 
 Usage:
-  PYTHONPATH=/home/nathanboley/src/fragmentomics_tools/.claude/worktrees/f10-test-fix \\
+  PYTHONPATH=<repo root> \\
     /home/nathanboley/miniconda3/envs/biomarker_env/bin/python \\
     scripts/capture_orientation_fixtures.py \\
       --out test/fixtures/orientation_manifest.tsv
+
+  The frozen SRDF differential reference is a separate file:
+    ... scripts/capture_orientation_fixtures.py \\
+      --srdf-out test/fixtures/srdf_differential_manifest.tsv
+  Regenerate it only for a movement you have investigated and can explain.
 """
 
 import argparse
@@ -259,8 +265,13 @@ def capture():
             status=resize_status,
         )
 
-    # Bin into windows (512bp, valid mode)
-    srdf_binned = srdf.bin_regions_into_windows(512, mode="valid")
+    # Bin into windows (512bp), centre-trimmed to a multiple of 512 first.
+    # This replaces the deleted mode="valid" but is not identical to it: the
+    # trim is strand-aware (D14). Rows here are 2048 bp, so the
+    # trim is a no-op.
+    srdf_binned = srdf.resize_regions(
+        512 * (srdf.region_lengths // 512)
+    ).bin_regions_into_windows(512)
     for i, (_, row) in enumerate(srdf_binned.iterrows()):
         rfa = row.fragment_array
         bin_status = "correct"
@@ -348,6 +359,218 @@ def capture():
     return pd.DataFrame(rows)
 
 
+# ── Frozen SRDF differential reference ───────────────────────────────────
+#
+# The manifest is frozen DATA: every transform, on every dataset, digesting
+# every RegionFragmentArray.__init__ field. The single layer-2 path is checked
+# against the manifest.
+#
+# The datasets, the ops and the field list live here, and the test imports
+# them, so the frozen artifact and the live test cannot drift apart.
+
+SRDF_N_REGIONS = 10
+# `hg19` (the hg38 h5 attached under ref="hg19") was retired on 2026-12-04:
+# attaching now checks the h5 against the frame's ref and refuses it.
+SRDF_DATASETS = ("plain", "weighted", "reindexed", "oriented")
+
+
+def position_weights(starts, stops, supp_data):
+    """Position-dependent weights, so a reversal or a mis-trim is visible."""
+    if len(starts) == 0:
+        return np.array([], dtype=np.float64)
+    mids = (starts.astype(np.float64) + stops.astype(np.float64)) / 2.0
+    span = mids.max() - mids.min()
+    if span == 0:
+        return np.ones(len(starts), dtype=np.float64)
+    return 1.0 + (mids - mids.min()) / span
+
+
+# (label, SRDF method call, geometry free-function call). Every transform
+# shrinks; widening is refused by layer 2's containment check.
+SRDF_OPS = [
+    ("resize_1024",
+     lambda s: s.resize_regions(1024),
+     lambda g, s: g.resize_regions(s, 1024)),
+    # Per-row sizes; an ndarray, though a plain list is accepted too.
+    ("resize_per_row",
+     lambda s: s.resize_regions(np.arange(600, 600 + 37 * len(s), 37)),
+     lambda g, s: g.resize_regions(s, np.arange(600, 600 + 37 * len(s), 37))),
+    # The *_valid labels are kept so the frozen rows stay keyed: they were
+    # captured with the deleted mode="valid", which centre-trimmed each row
+    # to a stride multiple. Every manifest region is REGION_SIZE = 2048 bp,
+    # a multiple of 512 and 128, so the resize below is an exact no-op on
+    # every row. These rows therefore pin the exact-bin path and the
+    # fragment-array coupling on already-fitting rows; they prove NOTHING
+    # about the trim. resize_regions is not identical to the old valid
+    # trim in general; the bin_regions_into_windows docstring states where
+    # they diverge. The trim itself is tested in
+    # test_region_dataframe_ops.py.
+    ("bin_512_valid",
+     lambda s: s.resize_regions(512 * (s.region_lengths // 512))
+                .bin_regions_into_windows(512),
+     lambda g, s: g.bin_regions_into_windows(
+         g.resize_regions(s, 512 * (s.region_lengths // 512)), 512)),
+    ("bin_512_stride_128_valid",
+     lambda s: s.resize_regions(128 * (s.region_lengths // 128))
+                .bin_regions_into_windows(512, stride=128),
+     lambda g, s: g.bin_regions_into_windows(
+         g.resize_regions(s, 128 * (s.region_lengths // 128)), 512, 128)),
+    ("bin_256_exact",
+     lambda s: s.bin_regions_into_windows(256),
+     lambda g, s: g.bin_regions_into_windows(s, 256)),
+    ("truncate_100_37",
+     lambda s: s.truncate_regions(100, 37),
+     lambda g, s: g.truncate_regions(s, 100, 37)),
+    ("truncate_strand_aware",
+     lambda s: s.truncate_regions(300, 11, strand_aware=True),
+     lambda g, s: g.truncate_regions(s, 300, 11, strand_aware=True)),
+    ("resize_boundaries_shrink",
+     lambda s: s._resize_region_boundaries(left=50, right=-80),
+     lambda g, s: g._resize_region_boundaries(s, left=50, right=-80)),
+]
+
+
+def rfa_field_names():
+    """Every `RegionFragmentArray.__init__` field, read from the signature.
+
+    Derived rather than listed so a field added to the constructor is
+    digested automatically. A hand-kept list once omitted gc and all four
+    methylation arrays, and `rfa_digest` above still omits weights, gc and
+    methyl -- which is why the SRDF reference uses `rfa_full_digest`.
+    """
+    import inspect
+    params = inspect.signature(RegionFragmentArray.__init__).parameters
+    # `validate_data` is a constructor switch, not stored state.
+    return [p for p in params if p not in ("self", "validate_data")]
+
+
+def _field_token(v):
+    if v is None:
+        return "None"
+    if isinstance(v, Region):
+        return f"Region({v.chrom}:{v.start}-{v.stop}:{v.strand}:{v.ref})"
+    if isinstance(v, (bool, np.bool_)) or np.isscalar(v):
+        return f"{type(v).__name__}:{v!r}"
+    a = np.ascontiguousarray(np.asarray(v))
+    return f"{a.dtype.str}{a.shape}:{_sha_array(a)}"
+
+
+def rfa_full_digest(rfa):
+    """Digest of every constructor field, dtype and shape included, plus
+    which optional fields were default-allocated and the dense pileup."""
+    parts = [f"{name}={_field_token(getattr(rfa, name))}" for name in rfa_field_names()]
+    parts.append(f"_default_fields={sorted(rfa._default_fields)}")
+    parts.append(f"dense={_field_token(rfa.dense_array)}")
+    return _sha_str("|".join(parts))
+
+
+def build_differential_srdfs(h5):
+    """The differential's datasets, keyed by SRDF_DATASETS.
+
+    `oriented` puts stranded rows through make_data_direction_match_strand,
+    so every "-" row is is_flipped=True (strandless rows raise TypeError
+    there and are left alone).
+    """
+    regions = select_regions(CTCF_SRC)[:SRDF_N_REGIONS]
+    frame = pd.DataFrame({
+        "contig": [r[0] for r in regions],
+        "start": [r[1] for r in regions],
+        "stop": [r[2] for r in regions],
+        # +, -, . cycle so every strand path is exercised.
+        "strand": [("+", "-", ".")[i % 3] for i in range(len(regions))],
+        "sample_id": ["test_sample"] * len(regions),
+        "frag_h5": [h5] * len(regions),
+    })
+    plain = SampleAndRegionDataFrame(frame.copy(), ref="hg38")
+    plain = plain.attach_fragment_arrays(n_workers=1, verbose=0)
+    weighted = SampleAndRegionDataFrame(frame.copy(), ref="hg38")
+    weighted = weighted.attach_fragment_arrays(
+        n_workers=1, verbose=0, generate_weights_callback=position_weights,
+    )
+    reindexed = weighted.copy()
+    reindexed.index = pd.RangeIndex(100, 100 + len(reindexed))
+    oriented = weighted.copy()
+    oriented["fragment_array"] = [
+        fa.make_data_direction_match_strand() if fa.strand in ("+", "-") else fa
+        for fa in weighted["fragment_array"]
+    ]
+    out = {"plain": plain, "weighted": weighted, "reindexed": reindexed,
+           "oriented": oriented}
+    assert tuple(out) == SRDF_DATASETS
+    return out
+
+
+def run_srdf_path(path, method, free, srdf):
+    """Apply one transform through the SRDF method (`path="method"`) or the
+    geometry free function (`path="free"`); return the resulting frame and
+    its arrays. Both are the one layer-2 path, which moves the attached arrays
+    itself."""
+    from fragmentomics_tools import geometry
+    if path == "method":
+        out = method(srdf.copy())
+    elif path == "free":
+        out = free(geometry, srdf.copy())
+    else:
+        raise ValueError(f"unknown path {path!r}")
+    return out, list(out["fragment_array"])
+
+
+def srdf_rows(path, label, method, free, dataset, srdf):
+    """Manifest rows for one (path, transform, dataset).
+
+    A refusal is recorded as ONE row with status="refused", n=0 and a digest
+    of the exception type and first message line -- never as fragment data.
+    """
+    op = f"srdf_{label}"
+    try:
+        frame, arrays = run_srdf_path(path, method, free, srdf)
+    except ValueError as e:
+        msg = str(e).splitlines()[0]
+        return [{
+            "op": op, "dataset": f"{dataset}/refused", "n": 0,
+            # The message is digested too: a different refusal must not match.
+            "sha256_16": _sha_str(f"{type(e).__name__}: {msg}"), "status": "refused",
+            "note": f"{type(e).__name__}: {msg[:120]}",
+        }]
+    rows = []
+    for i, ((idx, row), fa) in enumerate(zip(frame.iterrows(), arrays)):
+        rows.append({
+            "op": op, "dataset": f"{dataset}/row_{i:03d}",
+            "n": len(fa.starts_0),
+            # Row identity is digested with the array, so a frame/array
+            # misalignment or a wrong index moves the digest.
+            "sha256_16": _sha_str(
+                f"{idx}|{row.contig}:{row.start}-{row.stop}:{row.strand}"
+                f"|{rfa_full_digest(fa)}"
+            ),
+            "status": "correct",
+            "note": (f"index={idx} {row.contig}:{row.start}-{row.stop}:{row.strand}"
+                     f" flipped={fa.is_flipped}"),
+        })
+    return rows
+
+
+def capture_srdf_differential(path="method"):
+    """All SRDF differential rows by one path. The committed manifest is a
+    frozen reference; never regenerate it to clear a diff."""
+    from fragments_h5 import FragmentsH5
+    h5 = FragmentsH5(str(H5_PATH), cache_pointers=False)
+    try:
+        srdfs = build_differential_srdfs(h5)
+        names = rfa_field_names()
+        rows = [{
+            "op": "fields", "dataset": "RegionFragmentArray.__init__",
+            "n": len(names), "sha256_16": _sha_str(",".join(names)),
+            "status": "correct", "note": ",".join(names),
+        }]
+        for label, method, free in SRDF_OPS:
+            for dataset in SRDF_DATASETS:
+                rows += srdf_rows(path, label, method, free, dataset, srdfs[dataset])
+    finally:
+        h5.close()
+    return pd.DataFrame(rows)
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="Capture orientation fixtures on real data."
@@ -356,7 +579,23 @@ def main():
         "--out", default=None,
         help="manifest output path (default: print to stdout only)",
     )
+    ap.add_argument(
+        "--srdf-out", default=None,
+        help="SRDF differential manifest output path (method path). The "
+             "committed manifest is a frozen reference: do not overwrite it",
+    )
     args = ap.parse_args()
+
+    if args.srdf_out:
+        srdf = pd.concat(
+            [pd.DataFrame(input_provenance()), capture_srdf_differential("method")],
+            ignore_index=True,
+        )
+        out_path = Path(args.srdf_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        srdf.to_csv(str(out_path), sep="\t", index=False)
+        print(f"Wrote {args.srdf_out} ({len(srdf)} rows)")
+        return 0
 
     print("Input provenance:")
     provenance = input_provenance()

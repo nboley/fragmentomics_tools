@@ -40,8 +40,8 @@ from fragmentomics_tools.dataframe import (
     RegionDataFrame,
     SampleAndRegionDataFrame,
     DataFrameBase,
-    windowed_range,
 )
+from fragmentomics_tools.geometry import windowed_range
 from fragmentomics_tools.region import one_hot_encode_sequences
 
 # ignore a known warning
@@ -296,7 +296,7 @@ class BackgroundModelModule(L.LightningModule):
 
     def predict_from_rdf(self, rdf):
         rdf = rdf.resize_regions(self.calc_input_region_size(rdf.region_lengths))
-        seq = rdf.get_one_hot_encoded_sequence(FASTA_PATH, verbose=True)
+        seq = rdf.get_sequence(FASTA_PATH, one_hot=True, verbose=True)
 
         self.eval()
         tqdm.tqdm.pandas(desc="predict bias")
@@ -339,7 +339,8 @@ class BackgroundModelModule(L.LightningModule):
             srdf.groupby("gene_id")
             .progress_apply(
                 lambda x: merge_fragment_arrays(
-                    [fa.drop_duplicate_fragments() for fa in x.fragment_array]
+                    [fa.drop_duplicate_fragments() for fa in x.fragment_array],
+                    make_data_direction_match_strand=False,
                 )
             )
             .rename("fragment_array")

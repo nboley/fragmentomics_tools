@@ -26,7 +26,7 @@ Fragment filters
   comparison actually used is written into each output's ``#`` header, so any
   file is self-describing regardless of which convention produced it.
 * Deduplication by unique ``(start, stop)`` coordinate pairs — same semantics
-  as ``FragmentArray.drop_duplicate_fragments()``.
+  as ``FragmentArray.drop_duplicate_fragments(include_strand=False)``.
 * **No fragment-length restriction.** All fragment lengths pass through so that
   banding can be decided downstream from raw counts.
 
@@ -122,7 +122,7 @@ def filter_and_dedup(
     starts = starts[mask]
     stops = stops[mask]
 
-    # Dedup: unique by (start, stop) — same as drop_duplicate_fragments()
+    # Dedup: unique by (start, stop) — same as drop_duplicate_fragments(include_strand=False)
     _, idx = np.unique(np.array([starts, stops]), axis=1, return_index=True)
     starts = starts[idx]
     stops = stops[idx]

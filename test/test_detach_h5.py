@@ -6,8 +6,8 @@ import pytest
 from fragmentomics_tools.dataframe import (
     SampleAndRegionDataFrame,
     SampleDataFrame,
-    FlDist,
 )
+from fragmentomics_tools.fldist import FlDist
 
 
 class MockFragmentsH5:

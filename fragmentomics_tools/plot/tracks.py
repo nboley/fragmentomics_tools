@@ -1,4 +1,5 @@
 import abc
+import copy
 import itertools
 import json
 import os
@@ -10,11 +11,11 @@ from typing import Union, List, Tuple, Optional
 
 import scipy
 
+import matplotlib.colors as mcolors
 import matplotlib.patheffects as path_effects
 import numpy
 import numpy as np
 import seaborn
-import copy
 
 import pysam
 
@@ -34,7 +35,8 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.collections import PatchCollection
 from matplotlib.patches import Rectangle, Polygon
 from matplotlib.pyplot import axis
-from matplotlib.ticker import FuncFormatter
+from matplotlib.ticker import FuncFormatter, MaxNLocator
+from matplotlib.transforms import offset_copy
 
 from scipy.ndimage import gaussian_filter
 
@@ -116,49 +118,6 @@ def symmetric_arange(length):
     return win
 
 
-def gaussian(window_len, num_std):
-    win = symmetric_arange(window_len)
-    std = window_len / num_std / 2
-    win = (
-        1.0
-        / numpy.sqrt(2.0 * numpy.pi * std**2)
-        * numpy.exp(-(win**2) / (2.0 * std**2))
-    )
-
-    return win
-
-
-def smooth1d(arr, window_len, filter_shape="uniform", num_std=3, mode="mirror"):
-    """
-    Does 1d smoothing
-
-    :param arr: 1d vector
-    :param window_len: smoothing window length
-    :param filter_shape: "uniform" or "gaussian" smoothing
-    :param num_std: number of standard deviations to use (in each direction) for gaussian filter in window
-      e.g., a window_len of 12 and num_std=3 will make each std of size 2
-    :param mode: convolve mode
-    :return: smoothed 1d vector
-
-    >>> smooth1d([1,2,3,4,5,6,7,8,9,10], 4)
-    array([2. , 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9. , 9. ])
-    """
-    if window_len > len(arr):
-        raise ValueError(f"window length greater than array {window_len} > {len(arr)}")
-    if window_len is None:
-        return arr
-    else:
-        if filter_shape == "uniform":
-            win = numpy.ones(window_len)
-        elif filter_shape == "gaussian":
-            win = gaussian(window_len, num_std)
-        else:
-            raise NotImplementedError(f"{filter_shape} not implemented")
-
-    win /= win.sum()
-    return scipy.ndimage.convolve(numpy.array(arr, dtype=float), win, mode=mode)
-
-
 def obj_type_name_matches_class_name_str(obj, cls):
     """
     same as isinstance, but also checks for the class __name__, to handle autoreload()s of the class
@@ -212,30 +171,78 @@ def smooth1d(arr, window_len, filter_shape="uniform", num_std=3, mode="mirror"):
     Does 1d smoothing
 
     :param arr: 1d vector
-    :param window_len: smoothing window length
+    :param window_len: smoothing window length, or ``None`` for no smoothing (``arr`` is returned unchanged)
     :param filter_shape: "uniform" or "gaussian" smoothing
     :param num_std: number of standard deviations to use (in each direction) for gaussian filter in window
       e.g., a window_len of 12 and num_std=3 will make each std of size 2
-    :param mode: convolve mode
-    :return: smoothed 1d vector
+    :param mode: ``scipy.ndimage.convolve`` boundary mode
+    :return: smoothed 1d vector, the same length as ``arr``
+
+    Edges: the output is not trimmed. Near each end the window extends past
+    the array, and ``mode`` fills the missing values. The default ``"mirror"``
+    reflects about the edge sample (``c b | a b c d | c b``), so the outer
+    ``window_len // 2`` positions at each end average the real values with
+    reflected copies of the values just inside the edge. Slice those positions
+    off if they must reflect only real data. An even ``window_len`` covers
+    ``[i - window_len // 2 + 1, i + window_len // 2]``, one more position to
+    the right than to the left.
 
     >>> smooth1d([1,2,3,4,5,6,7,8,9,10], 4)
     array([2. , 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 9. , 9. ])
+
+    An impulse at position 5 reaches outputs 3..6, so output ``i`` averages
+    inputs ``i - 1 .. i + 2``:
+
+    >>> smooth1d([0, 0, 0, 0, 0, 1, 0, 0, 0, 0], 4)
+    array([0.  , 0.  , 0.  , 0.25, 0.25, 0.25, 0.25, 0.  , 0.  , 0.  ])
+
+    >>> smooth1d([1, 2, 3], None)
+    [1, 2, 3]
     """
-    if window_len > len(arr):
-        raise ValueError(f"window length greater than array {window_len} > {len(arr)}")
     if window_len is None:
         return arr
+    if window_len > len(arr):
+        raise ValueError(f"window length greater than array {window_len} > {len(arr)}")
+    if filter_shape == "uniform":
+        win = numpy.ones(window_len)
+    elif filter_shape == "gaussian":
+        win = gaussian(window_len, num_std)
     else:
-        if filter_shape == "uniform":
-            win = numpy.ones(window_len)
-        elif filter_shape == "gaussian":
-            win = gaussian(window_len, num_std)
-        else:
-            raise NotImplementedError(f"{filter_shape} not implemented")
+        raise NotImplementedError(f"{filter_shape} not implemented")
 
     win /= win.sum()
     return scipy.ndimage.convolve(numpy.array(arr, dtype=float), win, mode=mode)
+
+
+def _set_position_ticks(ax, region, x_origin=None, xticks=None):
+    """Put integer x tick labels on ``ax``, relative to ``x_origin``.
+
+    ``x_origin`` is a data coordinate; each label reads ``position -
+    x_origin``. It defaults to the region centre (``length // 2``) for the
+    ``"NA"`` pseudo-region and to 0 otherwise. ``xticks`` are positions
+    relative to ``x_origin``; those outside the region are dropped, so they
+    do not widen the view. Without them the ticks are 9 evenly spaced
+    positions across the region, or, when ``x_origin`` is given, round values
+    around it.
+    """
+    pseudo_region = region.chrom == "NA"
+    if pseudo_region:
+        assert region.start == 0, "the NA pseudo-region must start at 0"
+    explicit_origin = x_origin is not None
+    if x_origin is None:
+        x_origin = region.length // 2 if pseudo_region else 0
+
+    if xticks is not None:
+        positions = x_origin + numpy.asarray(xticks)
+        positions = positions[(positions >= region.start) & (positions <= region.stop)]
+    elif explicit_origin:
+        lo, hi = region.start - x_origin, region.stop - x_origin
+        rel = MaxNLocator(nbins=8, integer=True).tick_values(lo, hi)
+        positions = x_origin + rel[(rel >= lo) & (rel <= hi)]
+    else:
+        positions = numpy.round(numpy.linspace(region.start, region.stop, 9))
+
+    ax.set_xticks(positions, [f"{int(round(p - x_origin))}" for p in positions])
 
 
 @dataclass
@@ -243,10 +250,20 @@ class VLine:
     """Vertical Line plot object (at an x coordinate)"""
 
     x: float
-    color: str = "black"
+    color: str = "white"
     alpha: float = 1
     linestyle: str = "-"
     linewidth: float = 1
+
+    def draw(self, ax):
+        """Draw this line on ``ax``, honouring every field."""
+        return ax.axvline(
+            self.x,
+            color=self.color,
+            alpha=self.alpha,
+            linestyle=self.linestyle,
+            linewidth=self.linewidth,
+        )
 
 
 @dataclass
@@ -288,7 +305,9 @@ class GenomeTrack:
         # This can be used with track1 + track2 + ...
         if hasattr(self, "region") and hasattr(other, "region"):
             assert self.region == other.region
-        return OverlaidTracks([self, other])
+        self_tracks = self.tracks_to_overlay if isinstance(self, OverlaidTracks) else [self]
+        other_tracks = other.tracks_to_overlay if isinstance(other, OverlaidTracks) else [other]
+        return OverlaidTracks(self_tracks + other_tracks)
 
     def __radd__(self, other):
         # This can be used with sum([track1, track2, ...])
@@ -305,12 +324,6 @@ class GenomeTrack:
     def label(self):
         warnings.warn("deprecated, use .name")
         return self.name
-
-    def _plot_extras(self, ax):
-        for vline in self.vlines:
-            ax.axvline(
-                vline.x, color=vline.color, alpha=vline.alpha, linestyle=vline.linestyle
-            )
 
     def replace(self, **kwargs):
         return replace(self, **kwargs)
@@ -364,13 +377,14 @@ class GenomeTrack:
     def _materialize_data(self):
         return self.input
 
-    def plot(self, ax_main=None, plot_region=None, ax_right=None):
+    def plot(self, ax_main=None, plot_region=None, ax_right=None, x_origin=None, xticks=None):
         """
         Create a plot of all tracks
 
-        :param figsize: figure size
         :param ax_main: axis to plot on
         :param plot_region: the region to plot accross all tracks (the default is to use each Track.region).
+        :param x_origin: data coordinate that x tick labels are measured from (see ``Tracks.plot``)
+        :param xticks: tick positions relative to ``x_origin``
         :return: matplotlib.axis
         """
         if ax_main is None:
@@ -380,28 +394,14 @@ class GenomeTrack:
             plot_region = self.region
 
         self._plot(ax_main)
-        self._plot_extras(ax_main)
 
-        xticks = numpy.linspace(plot_region.start, plot_region.stop, 9)
-        if plot_region.chrom == 'NA':
-            # assume that this is a pseudo region
-            assert plot_region.start == 0
-            xtick_labels = [str(x) for x in numpy.linspace(-plot_region.length//2, plot_region.length - plot_region.length//2, 9)]
-        else:
-            xtick_labels = [str(x) for x in xticks]
-
-        # ax_main.set_xlim(xticks[0], xticks[-1])
-        # ax_main.xaxis.set_major_formatter(FuncFormatter(lambda x, y: f"{int(x):,}"))
-        ax_main.set_xticks(xticks, xtick_labels)
+        _set_position_ticks(ax_main, plot_region, x_origin=x_origin, xticks=xticks)
 
         if self.ylim is not None:
             ax_main.set_ylim(self.ylim)
 
-        # plot vertical line elements
         for vline in self.vlines:
-            ax_main.axvline(
-                vline.x, color=vline.color, alpha=vline.alpha, linestyle=vline.linestyle
-            )
+            vline.draw(ax_main)
 
         # plot Line elements
         for line in self.lines:
@@ -468,14 +468,28 @@ class Tracks(List):
         title=None,
         plot_region_coords=(-1,),
         sharey=False,
+        x_origin=None,
+        xticks=None,
+        xlabel=None,
+        ylabel=None,
     ):
         """
 
         :param plot_region: Override the regions being plotted
         :param height_multiplier: Controls figure height.  Multiplier to use for individual and thus total track height.
         :param width: figure width
+        :param vlines: VLines drawn on every track, in data coordinates
+        :param title: figure title, placed just above the top track
         :param plot_region_coords: List or tuple of indexes where to display region coordinates and chromosome.
          For example, [0] means to display on the top plot only, [0, -1] for top and bottom plots
+        :param x_origin: data coordinate that x tick labels are measured from, e.g. ``L // 2`` to label
+         distance from the centre of a length-``L`` window. Defaults to the centre of an ``"NA"``
+         pseudo-region and to 0 for a genomic region. Data, VLines and ``plot_region`` stay in data
+         coordinates.
+        :param xticks: tick positions relative to ``x_origin``, e.g. ``[-5000, -1000, 0, 1000, 5000]``.
+         Tick labels are integers.
+        :param xlabel: x label on the tracks that show coordinates (default: the contig name)
+        :param ylabel: y label on every track
         :return: figure, axes
         """
 
@@ -485,8 +499,6 @@ class Tracks(List):
 
         height_sum = sum(t.height for t in self)
         fig = pyplot.figure(figsize=(width, height_multiplier * height_sum))
-        if title is not None:
-            pyplot.suptitle(title, fontsize=16, x=0.50, y=1.0)
 
         gs = pyplot.GridSpec(height_sum, 20, figure=fig, hspace=0.8, wspace=0.75)
 
@@ -523,32 +535,52 @@ class Tracks(List):
             axes.append(ax_main)
             axes_right.append(ax_right)
 
-            track.plot(ax_main=ax_main, plot_region=plot_region)
-            # ax.set_title(track.data)
+            track.plot(
+                ax_main=ax_main, plot_region=plot_region, x_origin=x_origin, xticks=xticks
+            )
 
             row += track.height
 
             for vline in vlines:
-                ax_main.axvline(
-                    vline.x,
-                    color=vline.color,
-                    alpha=vline.alpha,
-                    linestyle=vline.linestyle,
-                    linewidth=vline.linewidth,
-                )
+                vline.draw(ax_main)
 
             if all_regions_same:
                 # if plot_region_coords = [-1], then we want to plot when i == len(self)-1, hence 2nd statement
                 if (i in plot_region_coords) or (i - len(self) in plot_region_coords):
-                    ax_main.set_xlabel(track.chrom)
+                    ax_main.set_xlabel(track.chrom if xlabel is None else xlabel)
                 else:
                     ax_main.set_xticks([])
+            elif xlabel is not None and i == len(self) - 1:
+                ax_main.set_xlabel(xlabel)
+            if ylabel is not None:
+                ax_main.set_ylabel(ylabel)
 
             track._plot_right(ax_main, ax_right)
             track._plot_left(ax_main, ax_left)
             ax_left.yaxis.set_ticks_position("left")
 
             prev_ax_main = ax_main
+
+        if title is not None and axes:
+            # Sit the title a few points above the top track's own title (or
+            # the top axis when it has none), not at the figure edge. The axes
+            # title is positioned only at draw time, so add its pad and height
+            # to the axis top rather than reading its current extent.
+            top_ax = axes[0]
+            top_px = top_ax.bbox.y1
+            if top_ax.get_title():
+                renderer = fig.canvas.get_renderer()
+                top_px += pyplot.rcParams["axes.titlepad"] * fig.dpi / 72
+                top_px += top_ax.title.get_window_extent(renderer).height
+            top = top_px / fig.bbox.height
+            fig.suptitle(
+                title,
+                fontsize=16,
+                x=0.5,
+                y=top,
+                va="bottom",
+                transform=offset_copy(fig.transFigure, fig=fig, y=4, units="points"),
+            )
 
         if out_fname:
             fig.savefig(out_fname)
@@ -562,6 +594,12 @@ class EmptyTrack(GenomeTrack):
         pass
 
 
+# line colours for uncoloured overlaid sub-tracks: bright and distinct on a dark background
+OVERLAY_COLORS = (
+    "white", "#4dabf7", "#ff6b6b", "#ffd43b", "#51cf66", "#cc5de8", "#ff922b", "#22b8cf",
+)
+
+
 class OverlaidTracks(GenomeTrack):
     def __init__(self, tracks_to_overlay, legend=True):
         self.tracks_to_overlay = tracks_to_overlay
@@ -573,20 +611,46 @@ class OverlaidTracks(GenomeTrack):
                 for track_to_overlay in tracks_to_overlay
             ]
         ), "All tracks must have the same region"
-        self.vlines = list(itertools.chain(*[tr.vlines for tr in tracks_to_overlay if hasattr(tr, 'vlines')]))
-        self.lines = list(itertools.chain(*[tr.lines for tr in tracks_to_overlay if hasattr(tr, 'lines')]))
+        # Each overlaid track draws its own vlines and lines; these hold only
+        # extras attached to the overlay itself.
+        self.vlines = []
+        self.lines = []
         self.legend = legend
 
     def _plot(self, ax):
+        """Draw each sub-track on ``ax``.
+
+        A sub-track without a ``color`` draws in the next ``OVERLAY_COLORS``
+        entry that no coloured sub-track uses. The sub-tracks are not
+        modified, so every render of the overlay looks the same. A
+        ``CoverageTrack`` with several coverage types keeps its per-type
+        colours.
+        """
         ylims = []
         labels = []
         colors = []
+        taken = {
+            mcolors.to_hex(t.color) for t in self.tracks_to_overlay if t.color is not None
+        }
+        for t in self.tracks_to_overlay:
+            if (
+                isinstance(t, CoverageTrack)
+                and not isinstance(t.coverage_type, str)
+                and t.color is None
+            ):
+                type_to_color = dict(t.coverage_type_to_color)
+                taken |= {mcolors.to_hex(type_to_color[ct]) for ct in t.coverage_type}
+        free = [c for c in OVERLAY_COLORS if mcolors.to_hex(c) not in taken] or list(OVERLAY_COLORS)
+        n_assigned = 0
         for track in self.tracks_to_overlay:
+            multi_type = isinstance(track, CoverageTrack) and not isinstance(track.coverage_type, str)
+            if track.color is None and not multi_type:
+                track = copy.copy(track)
+                track.color = free[n_assigned % len(free)]
+                n_assigned += 1
             track.plot(ax)
             labels.append(track.name)
-            if track.color is None:
-                track.color = 'black'
-            colors.append(track.color)
+            colors.append(track.color if track.color is not None else "white")
             ylims.append(track.ylim)
 
         # if none of the ylims are set, then autoscale
@@ -1113,15 +1177,34 @@ class MotifTrack(GenomeTrack):
 
 @dataclass
 class CoverageTrack(GenomeTrack):
+    """Coverage of a fragment array, or a precomputed 1-D coverage array.
+
+    ``input`` is either a fragment array, from which the track builds
+    ``coverage_type`` coverage after applying ``strand`` and ``fraction``, or
+    a 1-D array that is plotted as given (``strand`` and ``fraction`` must
+    then be unset, and ``n_boot_coverage`` must be 0). An array input without a ``region`` is drawn on the
+    pseudo-region ``Region("NA", 0, len(input))``.
+
+    ``n_boot_coverage`` multinomial resamples of the coverage are drawn
+    behind it when it is greater than 0; ``seed`` seeds them, so two plots
+    with the same seed are identical.
+
+    The legend label is ``name``. ``legend_suffix=True`` appends the coverage
+    type and the smoothing window, e.g. ``"name | midpoint coverage | (200 sm
+    win)"``. An unnamed track, or one that plots several coverage types,
+    always labels each line with its coverage type.
+    """
+
     smooth_window: int = 10
-    n_boot_coverage: int = 25
+    n_boot_coverage: int = 0
+    seed: Optional[int] = None
     coverage_type: tuple = "midpoint"
     coverage_type_to_color: tuple = (
-        ("midpoint", "black"),
-        ("summed_endpoints", "black"),
-        ("left_endpoint", "red"),
-        ("right_endpoint", "blue"),
-        ("fragment", "black"),
+        ("midpoint", "white"),
+        ("summed_endpoints", "#ffd43b"),  # reuses STRAND_SPLIT_COLORS' yellow (sum of left + right)
+        ("left_endpoint", "#ff6b6b"),
+        ("right_endpoint", "#4dabf7"),
+        ("fragment", "#51cf66"),  # same bright palette family as STRAND_SPLIT_COLORS
     )
     bootstrap_alpha: float = 0.1
     color: str = None
@@ -1133,6 +1216,7 @@ class CoverageTrack(GenomeTrack):
     linestyle: str = "solid"
     legend: bool = True
     center: bool = False
+    legend_suffix: bool = False
 
     def _materialize_data(self):
         return self.input
@@ -1144,14 +1228,31 @@ class CoverageTrack(GenomeTrack):
             return cov
 
     def _build_coverage(self, strand=None, fraction=None, coverage_type=None):
-        data = copy.deepcopy(self.data)
+        data = self.data
+
+        if isinstance(data, numpy.ndarray):
+            if data.ndim != 1:
+                raise ValueError(f"coverage array must be 1-D, got shape {data.shape}")
+            if strand not in (None, (None,)) or fraction is not None:
+                raise ValueError(
+                    "strand and fraction need a fragment array; a 1-D coverage array is plotted as given"
+                )
+            if self.n_boot_coverage is not None and self.n_boot_coverage > 0:
+                raise ValueError(
+                    "n_boot_coverage needs a fragment array; a 1-D coverage array has no counts to resample"
+                )
+            if len(data) != self.region.length:
+                raise ValueError(
+                    f"coverage array length {len(data)} != region length {self.region.length}"
+                )
+            return data
 
         if strand in (b"+", b"-", "+", "-"):
             data = data.subset_by_fragment_strand(strand)
 
         if fraction is None:
             pass
-        elif isinstance(self.fraction, str):
+        elif isinstance(fraction, str):
             if fraction in ("small", "sub_nucleosome"):
                 data = data.subset_fragment_lengths(0, 125)
             elif fraction == "single_nucleosome":
@@ -1186,6 +1287,7 @@ class CoverageTrack(GenomeTrack):
         else:
             coverage_types = self.coverage_type
 
+        rng = numpy.random.default_rng(self.seed)
         for coverage_type in coverage_types:
             if self.color is None:
                 color = dict(self.coverage_type_to_color)[coverage_type]
@@ -1202,18 +1304,19 @@ class CoverageTrack(GenomeTrack):
             )
             n = cov.sum()
 
-            if self.name != None and len(coverage_types) == 1:
-                label = self.name
-            else:
-                label = ""
+            label_parts = []
+            if self.name is not None and len(coverage_types) == 1:
+                label_parts.append(self.name)
+            if self.legend_suffix or not label_parts:
+                label_parts.append(f"{coverage_type} coverage")
+            if (
+                self.legend_suffix
+                and self.smooth_window is not None
+                and self.smooth_window > 1
+            ):
+                label_parts.append(f"({self.smooth_window} sm win)")
+            label = " | ".join(label_parts)
 
-            label += f" | {coverage_type} coverage"
-            if self.smooth_window is not None and self.smooth_window > 1:
-                label += f" | ({self.smooth_window} sm win)"
-
-            # label = f"{self.name + ' ' if self.name is not None else ''}{coverage_type}"
-            # if self.smooth_window is not None:
-            #    label += f"\nsm_win {self.smooth_window}"
             cov = self._smooth(cov)
             ax.plot(
                 numpy.arange(self.region.start, self.region.stop),
@@ -1230,7 +1333,6 @@ class CoverageTrack(GenomeTrack):
             ):
                 ps = numpy.array(cov, dtype=float)
                 ps = ps / ps.sum()
-                rng = numpy.random.default_rng()
                 for i in range(self.n_boot_coverage):
                     cov = self._smooth(rng.multinomial(n, ps))
                     ax.plot(
@@ -1274,7 +1376,7 @@ class TfRegionTrack(GenomeTrack):
         self.name = f"Factor sites for {', '.join(factors)}"
         import matplotlib.pyplot as plt
 
-        ax.axhline(0, linestyle="--", color="black", label="+/- strand split")
+        ax.axhline(0, linestyle="--", color="0.6", label="+/- strand split")
         for y, tf in enumerate(factors):
             tfdf = binding_sitedf.query("tf_name==@tf")
             for strand, mult in zip(["+", "-"], [1, -1]):
@@ -1360,7 +1462,7 @@ class MultiRegonTfRegionTrack(GenomeTrack):
         factors = sorted(list(tf_arrays.keys()))
         import matplotlib.pyplot as plt
 
-        ax.axhline(0, linestyle="--", color="black", label="+/- strand split")
+        ax.axhline(0, linestyle="--", color="0.6", label="+/- strand split")
         for i, tf in enumerate(factors):
             for same_strand in [True, False]:
                 ax.plot(
@@ -1511,7 +1613,7 @@ class PeakTrack(GenomeTrack):
     Input is a bed file or list of regions. This is different from BedTrack in that it plots all intervals on the same line
     """
 
-    color: str = "black"
+    color: str = "white"
     height: int = 1
 
     def _materialize_data(self):
@@ -2009,7 +2111,25 @@ class GeneTrack(GenomeTrack):
 
 @dataclass
 class CoverageDifferenceTrack(CoverageTrack):
+    """Minus-strand minus plus-strand coverage of a fragment array.
+
+    ``n_boot_coverage`` must be 0: the difference is signed, so it cannot be
+    resampled as a multinomial, and a value above 0 raises ``ValueError``.
+    """
+
+    def __post_init__(self):
+        super().__post_init__()
+        if self.n_boot_coverage is not None and self.n_boot_coverage > 0:
+            raise ValueError(
+                "CoverageDifferenceTrack cannot resample a signed difference; "
+                "n_boot_coverage must be 0"
+            )
+
     def _build_coverage(self, *args, **kwargs):
+        if isinstance(self.data, numpy.ndarray):
+            raise ValueError(
+                "CoverageDifferenceTrack needs a fragment array with fragment strands, not a coverage array"
+            )
         if "strand" in kwargs:
             del kwargs["strand"]
         c1 = super()._build_coverage(*args, strand="+", **kwargs)
@@ -2018,18 +2138,37 @@ class CoverageDifferenceTrack(CoverageTrack):
 
     def _plot(self, ax):
         super()._plot(ax)
-        ax.axhline(0)
+        ax.axhline(0, color="0.6", linewidth=0.8)
 
 
-def StrandSplitCoverageTrack(fa, *args, name, **kwargs):
-    p1 = CoverageTrack(
-        fa.subset_by_fragment_strand("+"), *args, color="black", **kwargs
+# fwd, rev, rev - fwd: bright enough to read on a dark background
+STRAND_SPLIT_COLORS = ("#4dabf7", "#ff6b6b", "#ffd43b")
+
+
+def StrandSplitCoverageTrack(fa, *, name, colors=STRAND_SPLIT_COLORS, **kwargs):
+    """Plus-strand, minus-strand and minus-minus-plus coverage of ``fa``, overlaid.
+
+    On an array oriented to its region's strand (``make_data_direction_match_strand``),
+    the minus-strand fragments are the template strand and the plus-strand
+    fragments the coding strand, so the third series is template minus coding.
+
+    :param fa: fragment array with fragment strands
+    :param name: title of the overlaid track
+    :param colors: ``(fwd, rev, difference)`` line colours
+    :param kwargs: passed to all three sub-tracks, e.g. ``fraction``,
+        ``smooth_window``, ``coverage_type``; ``n_boot_coverage`` and
+        ``seed`` go to the two strand tracks only
+    :return: an ``OverlaidTracks`` of two ``CoverageTrack`` and one
+        ``CoverageDifferenceTrack``
+    """
+    fwd_color, rev_color, diff_color = colors
+    diff_kwargs = {k: v for k, v in kwargs.items() if k not in ("n_boot_coverage", "seed")}
+    track = OverlaidTracks(
+        [
+            CoverageTrack(fa, strand="+", color=fwd_color, name="fwd strand", **kwargs),
+            CoverageTrack(fa, strand="-", color=rev_color, name="rev strand", **kwargs),
+            CoverageDifferenceTrack(fa, color=diff_color, name="rev - fwd", **diff_kwargs),
+        ]
     )
-    p1.name = name + " - Fwd Strand"
-    p2 = CoverageTrack(
-        fa.subset_by_fragment_strand("-"), *args, color="green", **kwargs
-    )
-    p2.name = name + " - Rev Strand"
-    track = p1 + p2
     track.name = name
     return track

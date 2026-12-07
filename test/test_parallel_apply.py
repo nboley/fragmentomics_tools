@@ -1,10 +1,9 @@
 """Tests for DataFrameBase.parallel_apply.
 
-This code previously had zero coverage, which is how three separate paths to
-an unrecoverable hang survived in it. The worker-death and unpicklable-result
-tests below hang forever against the pre-fix implementation, so every one of
-them is bounded by pytest-timeout-free explicit means: they either complete or
-the executor raises.
+Three separate paths to an unrecoverable hang are guarded here. The
+worker-death and unpicklable-result tests would hang forever on a regression,
+so every one of them is bounded by explicit means rather than pytest-timeout:
+they either complete or the executor raises.
 """
 
 import multiprocessing
@@ -124,10 +123,8 @@ class TestResultsAndOrdering:
 
     def test_order_survives_skewed_completion_times(self):
         # Row 0 finishes last. executor.map yields in submission order, so the
-        # re-sort in _parallel_apply is currently a no-op -- a review removed it
-        # by mutation and all tests still passed, which means the old name of
-        # the test above ("..._not_completion") claimed something it never
-        # checked. This pins the end-to-end property instead of the mechanism,
+        # re-sort in _parallel_apply is a no-op: removing it leaves every other
+        # test passing. This pins the end-to-end property instead of the mechanism,
         # so it still holds if the implementation ever moves to as_completed,
         # where completion order would genuinely leak through.
         rdf = make_rdf(8)
@@ -160,9 +157,8 @@ class TestResultsAndOrdering:
 class TestCallerMistakes:
     """fn contract violations must be named, not silently absorbed.
 
-    Both of these were found by review. Before the guards, mixed return types
-    produced a frame with Series objects sitting in cells and no error at all,
-    and returning None surfaced as "'NoneType' object is not iterable" from the
+    Unguarded, mixed return types produce a frame with Series objects sitting
+    in cells and no error at all, and returning None surfaces as "'NoneType' object is not iterable" from the
     DataFrame constructor -- naming neither fn nor the offending row.
     """
 
@@ -253,10 +249,9 @@ class TestCallerStateIsNotMutated:
 
     def test_parent_process_state_is_never_populated(self):
         # The frame and callable are handed to workers via the executor's
-        # initargs, so the parent's copy of this global must stay empty. An
-        # earlier version set it in the parent, which made two threads calling
-        # parallel_apply concurrently overwrite each other -- see
-        # TestConcurrentCallers below.
+        # initargs, so the parent's copy of this global must stay empty. Set
+        # in the parent, two threads calling parallel_apply concurrently would
+        # overwrite each other -- see TestConcurrentCallers below.
         from fragmentomics_tools.dataframe import _PARALLEL_APPLY_STATE
 
         rdf = make_rdf(4)
@@ -267,15 +262,13 @@ class TestCallerStateIsNotMutated:
 class TestConcurrentCallers:
     """Callers must not see each other's data, and must not fork from threads.
 
-    A previous implementation stashed the frame and callable in a module
-    global in the parent process. Concurrent calls from threads overwrote that
-    slot, and workers silently computed against whichever frame happened to be
-    installed -- returning confident, wrong numbers rather than failing.
-    State now lives per-worker, so callers are isolated.
+    Stashing the frame and callable in a module global in the parent lets
+    concurrent calls from threads overwrite that slot, so workers silently
+    compute against whichever frame is installed -- confident, wrong numbers
+    rather than a failure. State lives per-worker, so callers are isolated.
 
     Forking from a thread is refused outright: it can deadlock the workers
-    permanently, and these tests used to hang the whole suite rather than
-    fail.
+    permanently, which hangs the whole suite rather than failing.
     """
 
     def test_worker_state_is_per_call_not_global(self):

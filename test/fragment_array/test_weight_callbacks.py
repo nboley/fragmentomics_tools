@@ -1,8 +1,8 @@
 """The fragment-weight callback interface.
 
 The protocol is ``weight_fn(fa) -> ndarray`` of one weight per fragment. The
-weight is applied uniformly to every coverage getter -- there are no longer
-separate endpoint weight vectors.
+weight is applied uniformly to every coverage getter; there are no separate
+endpoint weight vectors.
 
 These tests pin the three properties that are easy to regress silently:
 the length check on assignment, that ``set_fragment_array_weights`` mutates
@@ -393,6 +393,30 @@ class TestSetFragmentArrayWeights:
             srdf.set_fragment_array_weights(_V1Model())
         msg = str(exc.value)
         assert "was:" in msg and "now:" in msg, "error must name old and new usage"
+
+    def test_without_fragment_arrays_raises_even_under_O(self):
+        """A raise, not an assert, so `python -O` keeps it; names the real method."""
+        import subprocess
+        code = (
+            "import pandas as pd\n"
+            "from fragmentomics_tools.dataframe import SampleAndRegionDataFrame\n"
+            "from fragmentomics_tools.fragment_array.weights import UniformWeights\n"
+            "srdf = SampleAndRegionDataFrame(pd.DataFrame({'contig': ['chr1'],"
+            " 'start': [0], 'stop': [1000], 'sample_id': ['s1'],"
+            " 'frag_h5': ['/nonexistent.h5']}), ref='hg38')\n"
+            "try:\n"
+            "    srdf.set_fragment_array_weights(UniformWeights(), n_workers=1)\n"
+            "except ValueError as e:\n"
+            "    print('RAISED', e)\n"
+            "else:\n"
+            "    print('NO RAISE')\n"
+        )
+        repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        env = dict(os.environ, PYTHONPATH=repo)
+        out = subprocess.run([sys.executable, "-O", "-c", code], cwd=repo, env=env,
+                             capture_output=True, text=True, timeout=120)
+        assert out.stdout.startswith("RAISED"), out.stdout + out.stderr
+        assert "attach_fragment_arrays(" in out.stdout
 
     def test_non_callable_raises(self):
         srdf = self._srdf()

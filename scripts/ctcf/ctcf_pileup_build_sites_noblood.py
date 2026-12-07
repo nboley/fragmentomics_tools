@@ -15,21 +15,21 @@ Site-set cascade (counts reported at every step, like sites_report.json):
   C. REMOVE motifs present in ANY hematopoietic CTCF set:
        - exact (contig,start,stop,strand) matches (reported), AND
        - anything within +-200 bp of a hematopoietic site (superset of exact).
-     The +-200bp overlap is done with the library (RegionDataFrame.drop_overlapping_regions
+     The +-200bp overlap is done with the library (intervals.overlap_indices(how="anti")
      against a +-200bp-widened hematopoietic BED), NOT hand-rolled.
   D. REMOVE motifs overlapping blood DHS (the accessibility filter) via
-     RegionDataFrame.from_bed(...) + drop_overlapping_regions (CLAUDE.md sanctioned).
+     RegionDataFrame.from_bed(...) + intervals.overlap_indices(how="anti") (CLAUDE.md sanctioned).
 Then the SAME remaining filters as the main run:
   1. standard contigs (chr1-22, chrX)
   2. drop sites whose +-AGG_HALF window overlaps the blacklist
   3. drop sites too near contig edges (full TILE + model margin must fit)
   4. keep strong motifs (top-quartile tf_top_score), cap to N_MAX strongest.
 
-Interval overlap goes through the library (pybedtools -> bedtools binary).  bedtools
-ships in the biomarker_env conda env's bin/; ensure that bin is on PATH before running
-(e.g. `export PATH=.../envs/biomarker_env/bin:$PATH`).  If bedtools is unavailable the
-RegionDataFrame ops will raise -- there is deliberately NO hand-rolled overlap fallback
-for the hematopoietic/DHS filters, so a silent divergence cannot creep in.
+Interval overlap goes through the library (`fragmentomics_tools.intervals`,
+backed by bioframe).  **No external binary is needed** -- this previously
+required the `bedtools` binary on PATH via pybedtools, and that requirement is
+gone.  There is deliberately NO hand-rolled overlap fallback for the
+hematopoietic/DHS filters, so a silent divergence cannot creep in.
 
 Emits sites.npz (same schema as the main builder) + sites_report.json.  CPU-only, cheap.
 """
@@ -43,6 +43,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from fragmentomics_tools import intervals  # noqa: E402
 from fragmentomics_tools.contig import CONTIG_LENGTHS  # noqa: E402
 from fragmentomics_tools.dataframe import RegionDataFrame  # noqa: E402
 
@@ -122,19 +123,24 @@ def _write_bed(df, cols=("contig", "start", "stop", "strand")):
 
 def drop_overlapping_bed(sites_df, other_df):
     """Return the rows of sites_df (0..N-1 RangeIndex) NOT overlapping other_df,
-    using the library (RegionDataFrame.from_bed + drop_overlapping_regions)."""
+    using the library (RegionDataFrame.from_bed + intervals.overlap_indices)."""
     sites_df = sites_df.reset_index(drop=True)
     sp = _write_bed(sites_df)
     op = _write_bed(other_df)
     try:
         sites_rdf = RegionDataFrame.from_bed(sp, ref="hg38")
         other_rdf = RegionDataFrame.from_bed(op, ref="hg38")
-        kept = sites_rdf.drop_overlapping_regions(other_rdf)
-        keep_idx = sorted(int(i) for i in kept.index)
+        # `a_pos` carries 0-based row positions into sites_rdf.  from_bed
+        # preserves row order, so these positions align with sites_df
+        # (which was reset_index'd above).
+        kept_pos = intervals.overlap_indices(sites_rdf, other_rdf, how="anti")[
+            "a_pos"
+        ]
+        keep_pos = sorted(int(i) for i in kept_pos)
     finally:
         os.unlink(sp)
         os.unlink(op)
-    return sites_df.loc[keep_idx].reset_index(drop=True)
+    return sites_df.iloc[keep_pos].reset_index(drop=True)
 
 
 def load_ctcf(cell_types):

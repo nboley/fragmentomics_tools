@@ -29,6 +29,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parent.parent
 MANIFEST = REPO / "test" / "fixtures" / "orientation_manifest.tsv"
+SRDF_MANIFEST = REPO / "test" / "fixtures" / "srdf_differential_manifest.tsv"
 CAPTURE = REPO / "scripts" / "capture_orientation_fixtures.py"
 
 EFS_INPUTS = [
@@ -196,6 +197,18 @@ class TestWeightsSymmetryInvariant:
             )
 
 
+def _rfa_field_names():
+    """Every `RegionFragmentArray.__init__` field, read from the signature.
+
+    Derived rather than listed so a field added to the constructor is
+    compared automatically. A hand-kept list once omitted gc and all four
+    methylation arrays and mutants corrupting them passed the differential.
+    The one derivation lives in the capture script, which the frozen SRDF
+    reference digests with.
+    """
+    return _load_capture_module().rfa_field_names()
+
+
 @pytest.mark.requires_real_data
 class TestOrientationCrossProcessDeterminism:
     """Orientation digests must be stable across processes.
@@ -239,3 +252,158 @@ class TestOrientationCrossProcessDeterminism:
             "Something iterates a set or dict ordered by hash randomisation. "
             "Check that fragment arrays are sorted deterministically."
         )
+
+
+# ── Frozen SRDF differential reference ───────────────────────────────────
+#
+# srdf_differential_manifest.tsv is the frozen reference for SRDF geometry
+# behaviour. The single layer-2 path is checked against it here, through both
+# the SRDF methods and the geometry free functions.
+
+SRDF_VALID_STATUS = {"correct", "refused"}
+# `status` is part of the comparison: a row flipping between data and a
+# refusal is a contract change, not noise.
+SRDF_COMPARE_KEYS = ["op", "dataset", "n", "sha256_16", "status"]
+# Datasets refused on every transform. `oriented` holds flipped arrays: a
+# flipped array cannot be subset. An hg38 h5 attached under ref="hg19" is
+# refused at attach time (the h5 is checked against the frame's ref), so it
+# has no dataset here; synthetic hg19 coverage lives in
+# test_region_dataframe_ops.py.
+SRDF_REFUSED_DATASETS = {"oriented"}
+
+
+def _srdf_manifest():
+    df = pd.read_csv(SRDF_MANIFEST, sep="\t")
+    df["ds"] = df["dataset"].str.split("/").str[0]
+    return df
+
+
+class TestSrdfManifestIntegrity:
+    """Structural guards on the frozen reference -- no real data needed.
+    They block the tracking being dropped silently by a regeneration."""
+
+    def test_parsable_with_status_column(self):
+        df = pd.read_csv(SRDF_MANIFEST, sep="\t")
+        assert list(df.columns) == ["op", "dataset", "n", "sha256_16", "status", "note"]
+        assert "status" in SRDF_COMPARE_KEYS
+
+    def test_status_values_are_from_allowed_set(self):
+        bad = set(_srdf_manifest()["status"]) - SRDF_VALID_STATUS
+        assert not bad, f"Unknown status values: {bad}"
+
+    def test_every_differential_transform_and_dataset_is_frozen(self):
+        cap = _load_capture_module()
+        df = _srdf_manifest()
+        have = set(zip(df["op"], df["ds"]))
+        want = {(f"srdf_{label}", ds)
+                for label, _, _ in cap.SRDF_OPS for ds in cap.SRDF_DATASETS}
+        assert want <= have, f"missing from the frozen reference: {sorted(want - have)}"
+        extra = {k for k in have if k[0].startswith("srdf_")} - want
+        assert not extra, f"frozen ops the differential no longer runs: {sorted(extra)}"
+
+    def test_dataset_tuple_and_row_count_are_pinned(self):
+        """pinned independently of SRDF_DATASETS, which the integrity
+        test above derives its expectation from. Dropping a dataset together
+        with its manifest rows must fail here."""
+        cap = _load_capture_module()
+        assert tuple(cap.SRDF_DATASETS) == ("plain", "weighted", "reindexed", "oriented")
+        df = _srdf_manifest()
+        assert len(df) == 911
+        srdf = df[df["op"].str.startswith("srdf_")]
+        assert srdf.groupby("ds").size().to_dict() == {
+            "plain": 300, "weighted": 300, "reindexed": 300, "oriented": 8}
+
+    def test_refusals_are_recorded_as_refusals(self):
+        df = _srdf_manifest()
+        srdf = df[df["op"].str.startswith("srdf_")]
+        refused = srdf[srdf["status"] == "refused"]
+        assert set(refused["ds"]) == SRDF_REFUSED_DATASETS
+        # One refusal row per (op, dataset), never fragment rows.
+        assert (refused["n"] == 0).all()
+        assert (refused["dataset"].str.endswith("/refused")).all()
+        assert not (srdf["ds"].isin(SRDF_REFUSED_DATASETS)
+                    & (srdf["status"] != "refused")).any()
+        assert refused.groupby(["op", "ds"]).size().eq(1).all()
+
+    def test_no_pinned_broken_rows_remain(self):
+        """Same rule as the orientation manifest: a known-wrong row may not
+        be frozen as reference data."""
+        df = _srdf_manifest()
+        assert not df["status"].str.startswith("pinned_broken").any()
+
+    def test_field_list_matches_constructor(self):
+        """A field added to RegionFragmentArray.__init__ is not in any frozen
+        digest. This fails until the reference is re-captured, deliberately."""
+        df = _srdf_manifest()
+        row = df[df["op"] == "fields"]
+        assert len(row) == 1
+        assert row["note"].iloc[0].split(",") == _rfa_field_names()
+
+    def test_reference_is_not_vacuous(self):
+        df = _srdf_manifest()
+        data = df[df["op"].str.startswith("srdf_") & (df["status"] == "correct")]
+        per_op = data.groupby("op")["n"].sum()
+        assert len(per_op) == len(_load_capture_module().SRDF_OPS)
+        assert (per_op > 0).all(), per_op
+
+
+@pytest.mark.requires_real_data
+class TestSrdfFrozenReference:
+    """The single layer-2 path against the frozen reference. NEVER regenerate
+    the manifest to make a diff go away: a bioframe change once moved merge
+    output by 592 real intervals and was written up as a deliberate fixture
+    movement."""
+
+    @staticmethod
+    def _diff(got, want):
+        g = got[SRDF_COMPARE_KEYS].sort_values(SRDF_COMPARE_KEYS).reset_index(drop=True)
+        w = want[SRDF_COMPARE_KEYS].sort_values(SRDF_COMPARE_KEYS).reset_index(drop=True)
+        if g.equals(w):
+            return None
+        m = w.merge(g, on=["op", "dataset"], how="outer",
+                    suffixes=("_frozen", "_now"), indicator=True)
+        moved = m[(m["_merge"] != "both")
+                  | (m["sha256_16_frozen"] != m["sha256_16_now"])
+                  | (m["n_frozen"] != m["n_now"])
+                  | (m["status_frozen"] != m["status_now"])]
+        return moved.to_string(index=False, max_rows=60)
+
+    def _fail(self, path, diff):
+        pytest.fail(
+            f"The {path} path no longer matches the frozen SRDF reference "
+            f"({SRDF_MANIFEST.name}).\n"
+            "Do NOT regenerate to make this pass. Find out why it moved; "
+            "re-capture only for a movement you can explain and record.\n\n"
+            + diff
+        )
+
+    @pytest.mark.parametrize("path", ["method", "free"])
+    def test_single_path_matches_frozen_reference(self, request, path):
+        """Every row, refusals included, byte-for-byte. The SRDF methods and
+        the geometry free functions are the same layer-2 path; both are run so
+        neither can bypass it unnoticed."""
+        _require_real_data(request)
+        cap = _load_capture_module()
+        got = cap.capture_srdf_differential(path)
+        want = _srdf_manifest()
+        want = want[want["op"] != "input"]
+        diff = self._diff(got, want)
+        if diff is not None:
+            self._fail(path, diff)
+
+    def test_inputs_match_frozen_reference(self, request):
+        """The h5 and BED the reference was captured from. Kept apart from
+        the digest comparison so a changed input reads as one, not as a
+        transform that moved."""
+        _require_real_data(request)
+        want = _srdf_manifest()
+        want = want[want["op"] == "input"]
+        assert sorted(want["dataset"]) == ["ctcf_source", "h5"]
+        got = pd.DataFrame(_load_capture_module().input_provenance())
+        keys = ["dataset", "n", "sha256_16", "note"]
+        g = got[keys].sort_values("dataset").reset_index(drop=True)
+        w = want[keys].sort_values("dataset").reset_index(drop=True)
+        assert g.astype(str).equals(w.astype(str)), (
+            "An input of the frozen SRDF reference changed; the reference no "
+            "longer describes these files.\n"
+            + w.merge(g, on="dataset", suffixes=("_frozen", "_now")).to_string())

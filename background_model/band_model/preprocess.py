@@ -176,6 +176,7 @@ def _worker_inner(library, h5_path, tiles, config, shard_dir, ref):
             start=clamped_start,
             stop=clamped_stop,
             strand=".",
+            ref=ref,
         )
 
         rfa = RegionFragmentArray.from_fragments_h5(
@@ -186,7 +187,7 @@ def _worker_inner(library, h5_path, tiles, config, shard_dir, ref):
         )
 
         if config.dedup:
-            rfa = rfa.drop_duplicate_fragments()
+            rfa = rfa.drop_duplicate_fragments(include_strand=False)
 
         # Blacklist masking (fragments with endpoints on blacklisted positions)
         if blacklist_rdf is not None and len(blacklist_rdf) > 0:

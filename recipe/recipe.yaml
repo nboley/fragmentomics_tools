@@ -30,14 +30,14 @@ requirements:
   run:
     - python >=3.10,<3.13
     - numpy >=1.26
-    - pandas
+    - pandas >=2.2
     - scipy
     - scikit-learn
     - matplotlib
     - seaborn
     - h5py
     - pysam
-    - pybedtools
+    - bioframe
     - pybigwig
     - bx-python
     - smart_open

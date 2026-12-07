@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fragmentomics-tools"
-version = "1.5.0"
+version = "2.0.0"
 requires-python = ">=3.10"
 description = "Tools and datastructures around analyzing fragmentomics data"
 readme = "README.md"
@@ -22,7 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "numpy>=1.26",
-    "pandas",
+    "pandas>=2.2",
     "pyarrow",
     "scipy",
     "scikit-learn",
@@ -30,7 +30,7 @@ dependencies = [
     "seaborn",
     "h5py",
     "pysam",
-    "pybedtools",
+    "bioframe",
     "pyBigWig",
     "bx-python",
     "smart_open",

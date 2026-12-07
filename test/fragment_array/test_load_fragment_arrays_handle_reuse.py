@@ -1,9 +1,9 @@
 """`load_fragment_arrays` must open each fragments h5 once per process.
 
-It used to pass the path STRING to ``from_fragments_h5`` for every row, so the
-same file was opened and closed once PER REGION. Profiling a 300-region
-``attach_fragment_arrays`` put 6.5s of its 22.6s in ``FragmentsH5.__init__``
-plus ``.close()``, against 4.3s for the reads themselves.
+Passing the path STRING to ``from_fragments_h5`` for every row opens and
+closes the same file once PER REGION. Profiling a 300-region
+``attach_fragment_arrays`` that way put 6.5s of its 22.6s in
+``FragmentsH5.__init__`` plus ``.close()``, against 4.3s for the reads.
 
 The reuse is keyed by pid and never populated in the parent on the forking
 path: an HDF5 handle opened before a fork must not be used in the child, and
@@ -180,11 +180,18 @@ def test_forking_path_opens_nothing_in_the_parent(small_h5_path, opened):
 
 def test_forking_path_result_is_bit_identical(small_h5_path):
     rv = make_srdf(small_h5_path).load_fragment_arrays(n_workers=2, verbose=0)
-    got = list(rv["fragment_array"])
+    got = list(rv)
     expected = reference_arrays(small_h5_path)
     assert len(got) == len(expected)
     for i, (a, b) in enumerate(zip(got, expected)):
         assert_identical(a, b, f"n_workers=2 region {i}")
+
+
+@pytest.mark.parametrize("n_workers", [1, 2])
+def test_load_fragment_arrays_returns_a_series(small_h5_path, n_workers):
+    rv = make_srdf(small_h5_path).load_fragment_arrays(n_workers=n_workers, verbose=0)
+    assert type(rv) is pd.Series
+    assert rv.name == "fragment_array"
 
 
 def test_a_live_handle_in_the_column_is_not_closed(small_h5_path, opened):
@@ -202,5 +209,145 @@ def test_a_live_handle_in_the_column_is_not_closed(small_h5_path, opened):
         assert len(opened) == 1
         for i, (a, b) in enumerate(zip(got, reference_arrays(small_h5_path))):
             assert_identical(a, b, f"live handle region {i}")
+    finally:
+        h5.close()
+
+
+# ── attach-time ref check ───────────────────────────────────────────────
+#
+# The fixture h5 is hg38: its header records chr6 as 170,805,979 bp, while
+# hg19 chr6 is 171,115,067. Attaching it under ref="hg19" must raise on
+# every attach path, naming the frame ref, the contig and both lengths.
+
+from fragmentomics_tools.contig import CONTIG_LENGTHS
+import fragmentomics_tools.fragment_array.fragment_array as fa_module
+
+HG38_CHR6 = CONTIG_LENGTHS["hg38"]["chr6"]
+HG19_CHR6 = CONTIG_LENGTHS["hg19"]["chr6"]
+REF_MSG = rf"'hg19'.*chr6.*{HG38_CHR6}.*{HG19_CHR6}"
+
+
+def make_srdf_ref(h5, ref):
+    srdf = make_srdf(h5)
+    return SampleAndRegionDataFrame(pd.DataFrame(srdf), ref=ref)
+
+
+def test_fixture_h5_header_is_hg38(small_h5_path):
+    """Guard the guards: the mismatch below is real, not a typo."""
+    assert HG38_CHR6 != HG19_CHR6
+    h5 = FragmentsH5(small_h5_path, cache_pointers=False)
+    try:
+        assert h5.contig_lengths["chr6"] == HG38_CHR6
+    finally:
+        h5.close()
+
+
+def test_from_fragments_h5_refuses_other_ref(small_h5_path):
+    c, s, e = REGIONS[0]
+    with pytest.raises(ValueError, match=REF_MSG):
+        RegionFragmentArray.from_fragments_h5(
+            small_h5_path, region=Region(c, s, e, ".", ref="hg19"))
+
+
+@pytest.mark.parametrize("n_workers", [1, 2])
+@pytest.mark.parametrize("how", ["load", "attach"])
+def test_attach_paths_refuse_other_ref(small_h5_path, n_workers, how):
+    srdf = make_srdf_ref(small_h5_path, "hg19")
+    call = (srdf.load_fragment_arrays if how == "load"
+            else srdf.attach_fragment_arrays)
+    with pytest.raises(ValueError, match=REF_MSG):
+        call(n_workers=n_workers, verbose=0)
+
+
+def test_live_handle_in_column_is_checked(small_h5_path):
+    h5 = FragmentsH5(small_h5_path, cache_pointers=False)
+    try:
+        with pytest.raises(ValueError, match=REF_MSG):
+            make_srdf_ref(h5, "hg19").load_fragment_arrays(n_workers=1, verbose=0)
+    finally:
+        h5.close()
+
+
+def test_every_frame_contig_is_checked_not_just_the_first(small_h5_path):
+    """chr6 (the first contig) matches; chr7 does not. Must still raise."""
+    h5 = FragmentsH5(small_h5_path, cache_pointers=False)
+    h5.contig_lengths = {"chr6": HG38_CHR6, "chr7": 12345}
+    srdf = SampleAndRegionDataFrame(
+        pd.DataFrame({"contig": ["chr6", "chr7"], "start": [REGIONS[0][1], 1000],
+                      "stop": [REGIONS[0][2], 1800], "sample_id": ["s1"] * 2,
+                      "frag_h5": [h5] * 2}),
+        ref="hg38",
+    )
+    try:
+        with pytest.raises(ValueError, match=rf"'hg38'.*chr7.*12345.*"
+                           rf"{CONTIG_LENGTHS['hg38']['chr7']}"):
+            srdf.load_fragment_arrays(n_workers=1, verbose=0)
+    finally:
+        h5.close()
+
+
+def test_ref_check_runs_once_per_h5_not_per_region(small_h5_path, monkeypatch):
+    calls = []
+    real = fa_module.check_fragments_h5_ref
+
+    def counting(*args, **kwargs):
+        calls.append(args[1:])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(fa_module, "check_fragments_h5_ref", counting)
+    make_srdf(small_h5_path).load_fragment_arrays(n_workers=1, verbose=0)
+    assert len(REGIONS) > 1
+    assert calls == [("hg38", ["chr6"])]
+
+
+def test_na_ref_is_not_checked(small_h5_path):
+    """ref="NA" is the library's "no reference" sentinel (as in
+    geometry); the check skips it instead of raising KeyError."""
+    c, s, e = REGIONS[0]
+    rfa = RegionFragmentArray.from_fragments_h5(
+        small_h5_path, region=Region(c, s, e, ".", ref="NA"))
+    assert rfa.n_frags > 0
+    got = make_srdf_ref(small_h5_path, "NA").load_fragment_arrays(
+        n_workers=1, verbose=0)
+    assert len(got) == len(REGIONS)
+
+
+def test_second_of_two_live_handles_is_checked(small_h5_path):
+    """two live handles in one frame. The first matches the frame's ref
+    (hg38); the second's header says hg19. The check is keyed per handle, so
+    the second must still be checked, and the message names its lengths."""
+    good = FragmentsH5(small_h5_path, cache_pointers=False)
+    bad = FragmentsH5(small_h5_path, cache_pointers=False)
+    bad.contig_lengths = {"chr6": HG19_CHR6}
+    n = len(REGIONS)
+    srdf = SampleAndRegionDataFrame(
+        pd.DataFrame({"contig": [c for c, _, _ in REGIONS] * 2,
+                      "start": [s for _, s, _ in REGIONS] * 2,
+                      "stop": [e for _, _, e in REGIONS] * 2,
+                      "sample_id": ["s1"] * n + ["s2"] * n,
+                      "frag_h5": [good] * n + [bad] * n}),
+        ref="hg38",
+    )
+    try:
+        with pytest.raises(ValueError, match=rf"'hg38'.*chr6.*{HG19_CHR6}.*{HG38_CHR6}"):
+            srdf.load_fragment_arrays(n_workers=1, verbose=0)
+    finally:
+        good.close()
+        bad.close()
+
+
+def test_contig_absent_from_h5_does_not_stop_the_check(small_h5_path):
+    """frame contigs [absent-from-h5, mismatched]. The absent one is
+    skipped and checking continues, so the mismatch still raises the ref
+    ValueError."""
+    from fragmentomics_tools.fragment_array.fragment_array import (
+        check_fragments_h5_ref,
+    )
+
+    h5 = FragmentsH5(small_h5_path, cache_pointers=False)
+    h5.contig_lengths = {"chr7": 12345}
+    try:
+        with pytest.raises(ValueError, match=r"'hg38'.*chr7.*12345"):
+            check_fragments_h5_ref(h5, "hg38", ["chr6", "chr7"])
     finally:
         h5.close()

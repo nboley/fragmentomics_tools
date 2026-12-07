@@ -1,0 +1,44 @@
+annotation      AnnotationCannotFollowError              ft_py=4
+annotation      PositionalAnnotation                     ft_py=2
+dataframe       DataFrameBase                            bp_nb=32 bp_py=2 ft_py=10
+dataframe       FlDist                                   bp_nb=16 bp_py=3
+dataframe       Region                                   bp_nb=15
+dataframe       RegionDataFrame                          bp_nb=73 bp_py=72 ft_py=37
+dataframe       SampleAndRegionDataFrame                 bp_nb=70 bp_py=92 ft_py=15
+dataframe       SampleDataFrame                          bp_nb=45 bp_py=97 ft_py=3
+dataframe       _PARALLEL_APPLY_STATE                    ft_py=1
+dataframe       intersect_region_dataframes              ft_py=2
+dataframe       str_concat_columns                       bp_py=1 ft_py=1
+fldist          FlDist                                   ft_py=2
+fragment_array  FragmentArray                            bp_nb=2
+fragment_array  RegionFragmentArray                      bp_nb=28 bp_py=12 ft_py=5
+fragment_array  SparseIntVector                          bp_nb=3
+fragment_array  merge_fragment_arrays                    bp_nb=64 bp_py=70 ft_py=5
+fragment_array  FragmentArray                            ft_py=3
+fragment_array  FragmentDoesNotIntersect                 ft_py=1
+fragment_array  InvalidCoordinates                       ft_py=1
+fragment_array  RegionFragmentArray                      bp_nb=11 bp_py=1 ft_py=12
+fragment_array  _switch_plus_with_minus_and_minus_with_plus bp_nb=14 bp_py=1 ft_py=1
+fragment_array  check_fragments_h5_ref                   ft_py=3
+fragment_array  merge_fragment_arrays                    ft_py=1
+geometry        _apply_geometry                          ft_py=1
+geometry        _positional_columns                      ft_py=1
+geometry        _resize_region_boundaries                ft_py=1
+geometry        bin_regions_into_windows                 ft_py=1
+geometry        center_on_summit                         ft_py=1
+geometry        expand_regions                           ft_py=1
+geometry        region_lengths                           ft_py=1
+geometry        resize_regions                           ft_py=1
+geometry        truncate_regions                         ft_py=1
+geometry        windowed_range                           ft_py=1
+intervals       cluster                                  ft_py=2
+intervals       merge                                    ft_py=4
+intervals       nearest                                  ft_py=2
+intervals       overlap_indices                          ft_py=4
+intervals       overlaps                                 ft_py=3
+region          OutOfBoundsError                         ft_py=2
+region          Region                                   bp_nb=19 bp_py=9 ft_py=36
+region          intervals_intersect                      ft_py=1
+region          intervals_intersect_with_none            ft_py=1
+region          one_hot_encode_sequences                 ft_py=10
+region          region_to_region_str                     ft_py=1

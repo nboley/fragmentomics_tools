@@ -22,7 +22,9 @@ import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 
-from fragmentomics_tools.plot.tracks import Tracks, VectorTracks, VLine, smooth1d
+from matplotlib import pyplot
+
+from fragmentomics_tools.plot.tracks import OVERLAY_COLORS, Tracks, VectorTracks, VLine, smooth1d
 from fragmentomics_tools.region import Region
 
 NPZ = "/efs/analytics/nathanboley/background_model/ctcf_pileup/pileups.npz"
@@ -140,16 +142,16 @@ def main():
     region = Region(chrom="meta", start=0, stop=int(sel.sum()), strand=".")
     centre = int(np.where(zpos == 0)[0][0])
     vlines = [
-        VLine(x=centre, color="k", alpha=0.8, linestyle=":"),
-        VLine(x=centre + MOTIF_LO, color="steelblue", alpha=0.7, linestyle="--"),
-        VLine(x=centre + MOTIF_HI, color="steelblue", alpha=0.7, linestyle="--"),
+        VLine(x=centre, alpha=0.8, linestyle=":"),
+        VLine(x=centre + MOTIF_LO, color="0.6", alpha=0.7, linestyle="--"),
+        VLine(x=centre + MOTIF_HI, color="0.6", alpha=0.7, linestyle="--"),
     ]
 
     unc = sum(d[f"unc__{s}"] for s in samples) / len(samples)
     all_models = [m for m in (str(x) for x in d["model_names"]) if m != "uniform"]
     models = all_models if args.models == "all" else args.models.split(",")
-    # one distinct colour per model; observed is always black
-    palette = ["crimson", "tab:blue", "tab:green", "tab:orange", "tab:purple"]
+    # observed is white; one distinct bright colour per model
+    observed_color, *palette = OVERLAY_COLORS
     mcolors = {m: palette[k % len(palette)] for k, m in enumerate(models)}
 
     tracks = Tracks()
@@ -188,7 +190,7 @@ def main():
                     region=region,
                     name=f"{strand} {name.replace('_', ' ')}  ({ylab})",
                     labels=["observed"] + [f"pred: {m}" for m in models],
-                    colors=["0.15"] + [mcolors[m] for m in models],
+                    colors=[observed_color] + [mcolors[m] for m in models],
                     alphas=[1.0] + [0.8] * len(models),
                     ymin=ymin, ymax=ymax,
                     vlines=vlines,
@@ -207,29 +209,23 @@ def main():
                        f"{'' if args.tracks == 'all' else '__' + '-'.join(show)}"
                        f"{'' if args.smooth <= 1 else f'__smooth{args.smooth}'}"
                        f"{'' if args.mask <= 0 else f'__mask{args.mask}'}.png")
-    fig, axes = tracks.plot(
-        width=16,
-        height_multiplier=1.1,
-        title=(f"CTCF meta-profile +-{args.zoom}bp — observed vs predicted ({args.mode})\n"
-               f"dashed = 17bp motif [-8,+8]; y-scale={yscale_used}; "
-               f"smoothing={'none' if args.smooth <= 1 else str(args.smooth) + 'bp'}"
-               f"{'' if args.mask <= 0 else f'; MASKED +-{args.mask}bp'}  "
-               f"(n_sites={int(d['n_sites'])}, n_samples={len(samples)})"),
-    )
-    # The meta-profile is in coordinates relative to the motif centre, but the
-    # synthetic region is 0-based; relabel the x ticks back to relative bp.
-    # `axes` is the list of main axes, one per track.  VectorTracks does not set
-    # xlim, and Tracks.plot strips x ticks from every panel except the bottom one.
-    n = int(sel.sum())
-    ticks = np.linspace(0, n - 1, 9)
-    labels = [f"{int(round(t - centre)):+d}" for t in ticks]
-    for j, ax in enumerate(axes):
-        ax.set_xlim(0, n - 1)
-        if j == len(axes) - 1:                   # bottom panel keeps the ticks
-            ax.set_xticks(ticks)
-            ax.set_xticklabels(labels)
-            ax.set_xlabel("position relative to motif centre (oriented, bp)")
-    fig.savefig(out, dpi=130, bbox_inches="tight")
+    # The synthetic region is 0-based; x_origin labels ticks relative to the
+    # motif centre.  VectorTracks does not set xlim, so pin it to the region.
+    with pyplot.style.context("dark_background"):
+        fig, axes = tracks.plot(
+            width=16,
+            height_multiplier=1.1,
+            title=(f"CTCF meta-profile +-{args.zoom}bp — observed vs predicted ({args.mode})\n"
+                   f"dashed = 17bp motif [-8,+8]; y-scale={yscale_used}; "
+                   f"smoothing={'none' if args.smooth <= 1 else str(args.smooth) + 'bp'}"
+                   f"{'' if args.mask <= 0 else f'; MASKED +-{args.mask}bp'}  "
+                   f"(n_sites={int(d['n_sites'])}, n_samples={len(samples)})"),
+            x_origin=centre,
+            xlabel="position relative to motif centre (oriented, bp)",
+        )
+        for ax in axes:
+            ax.set_xlim(0, int(sel.sum()) - 1)
+        fig.savefig(out, dpi=130, bbox_inches="tight")
     print("wrote", out)
 
 

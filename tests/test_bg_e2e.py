@@ -1101,3 +1101,47 @@ class TestFlBandsGuard:
             )
         msg = str(ei.value)
         assert self._OLD in msg and self._NEW in msg, msg
+
+
+class TestPhaseARef:
+    """F2: Phase A builds its per-tile Region under the run's ref, so the
+    attach-time ref check compares the h5 header against THAT ref. The fake
+    h5 carries only a contig-length header; the fake from_fragments_h5 runs
+    the real check_fragments_h5_ref on the region it is handed."""
+
+    @staticmethod
+    def _run(tmp_dir, monkeypatch, run_ref, h5_ref):
+        import background_model.band_model.preprocess as ppmod
+        from fragmentomics_tools.contig import CONTIG_LENGTHS
+        from fragmentomics_tools.fragment_array.fragment_array import (
+            RegionFragmentArray,
+            check_fragments_h5_ref,
+        )
+
+        class _HeaderFake(_FakeFragmentsH5):
+            contig_lengths = {"chr1": CONTIG_LENGTHS[h5_ref]["chr1"]}
+
+        def _checked(h5, region, max_frag_len):
+            check_fragments_h5_ref(h5, region.ref, [region.chrom])
+            return (np.empty(0, np.int64), np.empty(0, np.int64),
+                    np.empty(0, dtype="U1"))
+
+        _patch_phase_a(monkeypatch, _checked)
+        sys.modules["fragments_h5"].FragmentsH5 = _HeaderFake
+        cfg = _make_synth_config(tmp_dir)
+        tiles = build_tiles(
+            cfg.region_beds, cfg.tile_size, cfg.jitter, cfg.rf_budget, run_ref
+        )
+        shard_dir = os.path.join(tmp_dir, "shards")
+        os.makedirs(shard_dir)
+        return ppmod._worker_inner(
+            "LIB-000", "/synthetic/LIB-000.h5", tiles, cfg, shard_dir, run_ref
+        )
+
+    def test_hg19_run_loads_hg19_h5(self, tmp_dir, monkeypatch):
+        self._run(tmp_dir, monkeypatch, "hg19", "hg19")
+        assert os.path.exists(os.path.join(tmp_dir, "shards", "LIB-000.npz"))
+
+    def test_hg19_run_refuses_hg38_h5(self, tmp_dir, monkeypatch):
+        with pytest.raises(ValueError, match=r"ref 'hg19'.*chr1"):
+            self._run(tmp_dir, monkeypatch, "hg19", "hg38")

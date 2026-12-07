@@ -20,19 +20,43 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   and `tests/` is `background_model`. **The default `make test` collects
   both** (`PYTEST_ARGS` is `test/ tests/ fragmentomics_tools/`), plus the
   `fragmentomics_tools/` doctests.
-  Last measured baselines, both PRE-DATING the 2026-10-09 merge of main into
-  the simulator branch, so re-measure: `test/ fragmentomics_tools/` alone gave
-  **2 failed / 398 passed / 3 skipped / 0 xfailed**, total 403 (2026-10-07, at
-  the autoflip-removal commit); the default target on the simulator branch gave
-  **2 failed / 1009 passed / 3 skipped** (2026-10-09, before the merge).
+  Baselines, each measured by running it at the stated commit:
+
+  | target | commit, date | result |
+  |---|---|---|
+  | `make test` | `087d255` (`version_2`), 2026-12-06 | **2 failed / 2185 passed / 0 skipped**, total **2187** (1009 s) |
+  | `make test-realdata` | `087d255`, 2026-12-06 | **21 passed** (149 s) |
+  | `make test-equivalence` | `087d255`, 2026-12-06 | **67 passed** (677 s) |
+
+  `make test-realdata` was 62 before 2.0.0 and is 21 now. 43 of those tests
+  compared the SRDF geometry overrides against the one annotation path; the
+  overrides are gone, so the comparison has nothing to compare. What replaced
+  them is `TestSrdfFrozenReference`, which checks both the method and the
+  free-function path against the frozen manifest.
+
+  `make test` exits nonzero at baseline because of the two missing-data
+  failures below; that is expected, not a regression. No test is marked
+  `xfail` any more: the widening refusal in `subset_by_region` is now a
+  `ValueError` (`3737d50`), so the old strict `xfail(raises=AssertionError)`
+  became an ordinary passing test. Older
+  figures in this repo's history are not comparable — `make test` only began
+  collecting `tests/` in October, so anything below ~1000 predates that.
   **Reconcile the TOTAL first** when two measurements disagree: it is
   invariant under environment, so a matching total means you are looking at an
   environment difference while a differing total means tests went uncollected.
   Both failures are missing data, not defects: `test_slice_encode_big_wig`
   needs an ENCODE bigwig, `test_get_one_hot_encoded_sequence` needs the
-  in-package GRCh38 reference; the 3 skips are Region doctests needing the
-  optional `fbio`. A few `self.log()`-without-Trainer warnings in `tests/`
-  are expected and harmless.
+  in-package GRCh38 reference. Nothing skips. A few
+  `self.log()`-without-Trainer warnings in `tests/` are expected and harmless.
+  **`test_formats.py` is PATH-sensitive and this has burned two agents.**
+  It drives the `bedToBigBed` and `tabix` *binaries* (plus the other `ucsc-*`
+  tools `formats.py` shells out to), not `bedtools`. Without them
+  on `PATH` roughly 40 `test_formats.py` tests fail and none of it is a
+  regression. The `Makefile` puts `$(PYTHON)`'s own `bin/` first on `PATH` so
+  `make test` is self-contained; the failing figure is what you get running
+  pytest by hand in a shell without the env activated. Note that
+  `2 failed / 557 passed` is an **impossible pair** and means two runs got
+  spliced together.
   These numbers move with almost every commit, so **measure them yourself
   before and after your change** rather than quoting this line — the `tests/`
   figure sat at 196 long enough that the gap to reality reached 298 tests,
@@ -42,6 +66,8 @@ those, but treat the *rules* as binding unless the owner says otherwise.
   static pass had all missed, so treat a failing doctest as a real signal
   rather than doc drift. Two packages are excluded because they import
   optional deps (`datamanifest`, `fbio`) missing from the test env.
+- **`make test` collects no skipped tests.** A skip in its summary is new;
+  find what made a test skip before you accept it.
 - **Do not pin a `np.random.default_rng` draw in a doctest.** NumPy only
   guarantees stream stability for the legacy `RandomState`; `Generator`
   streams may change between releases, and one doctest already broke that
@@ -51,8 +77,9 @@ those, but treat the *rules* as binding unless the owner says otherwise.
 
 ## Use the library — do not hand-roll genomic logic
 
-`dataframe.py` / `region.py` / `fragment_array/` already implement the
-interval, region and fragment machinery. Reimplementing it by hand is a
+`dataframe.py` / `intervals.py` / `geometry.py` / `region.py` /
+`fragment_array/` already implement the interval, region and fragment
+machinery. Reimplementing it by hand is a
 recurring failure mode here: it produces two implementations of one rule that
 are free to drift apart at boundaries (half-open vs inclusive, padding,
 strand), and the divergence fails *silently*.
@@ -63,18 +90,29 @@ Sanctioned entry points:
 |---|---|
 | Load a BED | `RegionDataFrame.from_bed(path, ref=...)` — `ref` is **required** |
 | Merge several BEDs | `RegionDataFrame.from_beds_merged(...)` |
-| Blacklist / exclusion filtering | `.drop_overlapping_regions(other_rdf)` |
-| Join on overlap | `.join_on_overlap(other)` — returns whole A intervals, NOT geometric intersections |
-| Resize / pad regions | `.expand_regions(...)`, `.resize_regions(...)` |
+| Blacklist / exclusion filtering | `a[~a.intervals.overlaps(b)]` or `a.iloc[intervals.overlap_indices(a, b, how="anti").a_pos]` (same rows and order, also with duplicate index labels) |
+| Rows overlapping every other set | `a.intervals.overlapping(b, c)` — whole rows of `a`, not clipped |
+| Boolean overlap mask | `a.intervals.overlaps(b)` / `intervals.overlaps(a, b)` |
+| Overlap index pairs | `a.intervals.overlap_indices(b)` / `intervals.overlap_indices(a, b)` — returns row *positions* (`a_pos`, `b_pos`), not index labels |
+| Merge overlapping intervals | `rdf.intervals.merge()` / `intervals.merge(rdf)` |
+| Nearest neighbours | `a.intervals.nearest(b)` / `intervals.nearest(a, b)` |
+| Connected components | `a.intervals.cluster()` / `intervals.cluster(a)`, or with `b` |
+| Resize / pad regions | `.expand_regions(...)`, `.resize_regions(...)`, `.truncate_regions(...)`, or the same-named `geometry` free functions — both take one path that follows (or refuses) any attached positional annotation, e.g. fragment arrays |
+| Tile regions into windows | `.bin_regions_into_windows(window_size, stride=...)` — no `mode`; regions must already fit |
 | Attach fragments to regions | `SampleAndRegionDataFrame.attach_fragment_arrays(...)` |
 | Per-region fragment loading | `RegionFragmentArray.from_fragments_h5(...)` |
+| Transform every attached array | `srdf.map_fragment_arrays(fn, n_workers=...)` — same worker pattern as `fragment_array_callback`, input frame unchanged |
+| One-base 5' / 3' end per row | `rdf.five_prime_ends()` / `three_prime_ends()` — strand-aware (`.` counts as +); chain `resize_regions(N)` to put the end at oriented index `N // 2` |
+| Build a sample sheet | `SampleDataFrame.from_tsv(path, sample_ids=None)` — accepts `frag_h5` or `h5_path` |
+| Gene coordinates | `load_gencode_genes_rdf(ref, path)` — each gene spans its **MANE Select** transcript, else its `Ensembl_canonical` one; genes with neither are dropped |
+| Sequence per region | `rdf.get_sequence(fasta_path, ...)`; `one_hot=True` returns a 4 x length int8 array per region |
 
-**Legitimate escape hatch, with a condition:** some interval ops go through
-`pybedtools`, which needs the `bedtools` binary on `PATH`. It ships in the
-conda env's `bin/` but is frequently *not* on `PATH` in sandboxes and AWS Batch
-containers, and this has caused real failures. If that forces a hand-rolled
-fallback, **write down why in the code** — an unexplained divergence reads as
-an accident and gets "fixed" later by someone without the context.
+The interval algebra lives in `fragmentomics_tools.intervals`, backed by
+`bioframe`; resizing and binning live in `fragmentomics_tools.geometry`, and
+the `RegionDataFrame` methods delegate to it. The library does not import
+`pybedtools` — it is kept only in `environment.yml` and `requirements.in` for
+`scripts/band_model/build_inactive_regions.py`, which uses it directly and handles the
+`bedtools`-on-`PATH` hazard itself.
 
 ## Superseded code — do not build on it
 
@@ -87,7 +125,7 @@ paths that no longer exist.
 
 The live replacement is `background_model_core.py` plus the `background_model/`
 package, developed on branch `background-model-v2` with designs in `docs/`.
-Layout (owner decisions 195-197): shared definitions stay top-level
+Layout: shared definitions stay top-level
 (`constants`, `hexamers`, `tracks`, and `fragment_lengths`, which holds
 `FragmentLengthDist`/`fl_end_weight` so model code never has to import
 `simulator/`); the 12-track band model is
@@ -132,8 +170,6 @@ forward.
 
 ## Known traps (each cost real debugging time)
 
-- **`RegionFragmentArray.from_fname` is broken** — it forwards kwargs the
-  callee does not accept and raises `TypeError`. Use `from_fragments_h5`.
 - **`Region(strand=".")` normalizes `.strand` to `None`.** Asserting
   `strand == "."` therefore fails on the ordinary strandless path. Accept
   `{None, ".", "+"}`.
@@ -143,6 +179,46 @@ forward.
   `reverse_strand()` or `make_data_direction_match_strand()`. The correction
   applier requires unflipped input — query strandless or plus-strand, then
   orient at the aggregation layer.
+- **`subset_by_region` REFUSES a flipped array, deliberately.** It raises
+  `ValueError` when `is_flipped=True`, and `on_resize` inherits that. The reason
+  is a frame mismatch: the trims are computed in **genomic** coordinates off
+  `self.region`, while `truncate` applies them in the array's **local
+  data-order** frame. Those coincide only while unflipped — `reverse_strand`
+  sets `starts_0 = length - stops_0` and flips the flag but leaves `self.region`
+  genomic, so on a flipped array local index 0 is the genomic *right* edge and
+  the trims land on the wrong ends. Before the guard this was silent: region
+  `1100-3011` returned **6 fragments from the wrong side** where 5 is correct,
+  with a differing `dense_array`. Every geometry op reaches this guard,
+  because each one's `on_resize` hook delegates to `subset_by_region`.
+  **Subset first, orient afterwards** — never the reverse. It refuses rather
+  than converts, because `truncate` is correct in its
+  own frame and is shared by `left_resize`/`right_resize`/`jitter`. It is a
+  `raise`, not an `assert`, so `python -O` cannot strip it; do not "tidy" it
+  into an assert.
+- **`subset_by_region` relabels strand but does NOT reverse data.** A
+  strandless array subset onto a stranded subregion takes the subregion's
+  strand, but its data stays in genomic order with `is_flipped=False`. Orient
+  it afterwards with `reverse_strand()` or `make_data_direction_match_strand()`.
+- **`drop_duplicate_fragments()` keys on (start, stop) by default.**
+  `include_strand=False` is the default, so same-coordinate fragments on
+  opposite strands collapse to one. Strand-asymmetry work must pass
+  `include_strand=True`.
+- **`bed_df` / `save_as_bed` write BED6**: `contig, start, stop, name, score,
+  strand`, no header. Missing `name`/`score` become `.`/`0`. A fractional
+  `score` is written unchanged, and UCSC tools reject it; only a float column
+  whose values are all integral is written as integers.
+- **`test/fixtures/srdf_differential_manifest.tsv` is a frozen reference, not a
+  fixture to regenerate.** 911 rows digesting **every**
+  `RegionFragmentArray.__init__` field (list derived from the signature) for 8
+  SRDF geometry transforms × 4 datasets (`plain`, `weighted`, `reindexed`,
+  `oriented`), including 8 refusal rows. It is the only reference for SRDF
+  geometry behaviour, and `TestSrdfFrozenReference` checks both the method
+  and the free-function paths against it. `status` is part
+  of the comparison keys and `TestSrdfManifestIntegrity` guards coverage and the
+  field list, so adding a constructor field fails until someone re-captures
+  deliberately. **Never regenerate it to clear a diff** — a `bioframe` change
+  once moved `merge` output by 592 real intervals and was written up in a design
+  doc as a deliberate fixture movement.
 - **`_switch_plus_with_minus_and_minus_with_plus` compares `str` against
   `|S1` bytes.** The `from_fragments_h5` call site that used it was removed
   (autoflip removal), but the function survives for `reverse_strand()` and
@@ -174,8 +250,7 @@ forward.
   process state) or stray `*.csi` index files.
 - Large artifacts (stores, checkpoints, pileup arrays) live on EFS or S3 and
   are never committed.
-- **Analysis figures ARE committed** (owner decision, 2026-09-24), narrowing
-  the rule above, which previously listed plots as never-committed.
+- **Analysis figures ARE committed**, narrowing the rule above.
   `docs/pending/*.md` embed their figures by relative path, and an uncommitted
   figure means every one of those image references is broken for anyone who
   has only the repo — the analysis doc alone carries 11. Scale is modest:

@@ -1,17 +1,11 @@
-import functools
 import logging
-import warnings
 from copy import deepcopy
 from functools import wraps
-from pathlib import Path
-from typing import List, Union, Optional, Tuple
+from typing import ClassVar, List, Union
 
-import h5py
 import numpy
 import numpy as np
 import pandas
-import sparse
-import scipy
 from scipy.sparse import coo_matrix
 
 import numba
@@ -19,17 +13,13 @@ import numba
 from fragments_h5 import FragmentsH5
 
 
-from ..constants import DEFAULT_VPLOT_SUMPOOL_BY, DEFAULT_MIN_MAPQ, DEFAULT_MAX_FRAG_LEN
+from ..constants import DEFAULT_VPLOT_SUMPOOL_BY, DEFAULT_MAX_FRAG_LEN
+from ..contig import CONTIG_LENGTHS
 from ..fragment import Fragment
 from ..region import Region
 from .fragment_matrix import RegionFragmentMatrix, FragmentMatrix
-from .fragment_matrix_math import reverse_sum_pool
-
-DEFAULT_MIN_SCALING_FACTOR: float = 1e-6
-DEFAULT_MAX_SCALING_FACTOR: float = 10.0
 
 
-import numpy
 
 @numba.njit
 def _todense(coords, values, length):
@@ -146,15 +136,71 @@ def _concat_fragment_strands(fs1, fs2):
         return numpy.concatenate([fs1, fs2])
 
 
+def _check_addable(fa1, fa2):
+    """Raise ValueError unless two fragment arrays can be added.
+
+    Shared by ``FragmentArray.__add__`` and ``RegionFragmentArray.__add__``.
+    These are caller errors, so they raise rather than assert: ``python -O``
+    must not turn them into a silently mis-shaped sum.
+    """
+    if fa1.max_frag_len != fa2.max_frag_len:
+        raise ValueError(
+            f"Max fragment length mismatch: "
+            f"{fa1.max_frag_len} != {fa2.max_frag_len}"
+        )
+    if fa1.shape != fa2.shape:
+        raise ValueError(f"shape mismatch! {fa1.shape} != {fa2.shape}")
+
+
 def _fragment_strands_are_equal(fs1, fs2):
     if (fs1 is None or len(fs1) == 0) and (fs2 is None or len(fs2) == 0):
         return True
     return numpy.all(fs1 == fs2)
 
 
+def _sorted_fragments_are_equal(fa1, fa2):
+    """Compare the per-fragment fields of two arrays already in the same order."""
+    return (
+        numpy.all(fa1.starts_0 == fa2.starts_0)
+        and numpy.all(fa1.stops_0 == fa2.stops_0)
+        and numpy.allclose(fa1.weights, fa2.weights)
+        and _fragment_strands_are_equal(
+            fa1.fragment_strands, fa2.fragment_strands
+        )
+        and numpy.all(fa1.num_cpgs == fa2.num_cpgs)
+        and numpy.all(fa1.num_converted_cpgs == fa2.num_converted_cpgs)
+        and numpy.all(fa1.num_cytosines == fa2.num_cytosines)
+        and numpy.all(fa1.num_converted_cytosines == fa2.num_converted_cytosines)
+    )
+
+
 logger = logging.getLogger(__name__)
 
 already_warned_diff_region_add = False
+
+
+def check_fragments_h5_ref(fragments_h5, ref, contigs):
+    """Raise ``ValueError`` if ``fragments_h5`` was aligned to another ref.
+
+    Compares the contig lengths the h5 recorded from its BAM header
+    (``FragmentsH5.contig_lengths``, written from ``_bam_header``) with
+    ``CONTIG_LENGTHS[ref]``, for each of ``contigs``. Attaching an hg38 h5
+    under ``ref="hg19"`` otherwise succeeds and silently labels hg38
+    fragments as hg19 (operations between different refs are not allowed). A contig absent from either side is not compared.
+    ``ref == "NA"`` is the library's "no reference" sentinel and is not
+    checked, as in ``geometry``.
+    """
+    if ref == "NA":
+        return
+    expected = CONTIG_LENGTHS[ref]
+    found = fragments_h5.contig_lengths
+    for contig in contigs:
+        if contig in expected and contig in found and int(found[contig]) != int(expected[contig]):
+            raise ValueError(
+                f"fragments h5 does not match the frame's ref '{ref}': "
+                f"{contig} is {int(found[contig])} bp in the h5 but "
+                f"{int(expected[contig])} bp in '{ref}'"
+            )
 
 
 class FragmentDoesNotIntersect(Exception):
@@ -364,15 +410,6 @@ class FragmentArray:
                     "All fragment weights must be greater than or equal to 0."
                 )
 
-    @property
-    def pct_meth_cpgs(self):
-        assert False
-        output = np.zeros_like(self.num_cpgs, dtype=float)
-        valid_pos = self.num_cpgs > 0
-        output[~valid_pos] = -1
-        output[valid_pos] = self.num_meth_cpgs[valid_pos] / self.num_cpgs[valid_pos]
-        return output
-
     @staticmethod
     def frag_str(frags: numpy.ndarray):
         """Dump out a pretty formatted string for a fragment position array."""
@@ -435,9 +472,7 @@ class FragmentArray:
         If the region are not identical (but have the same length), the new FragmentArray's region will be a
         psuedo-region (chromosome value of "NA", and a start of 0)
         """
-        assert (
-            self.shape == other.shape
-        ), f"shape mismatch! {self.shape} != {other.shape}"
+        _check_addable(self, other)
         starts_0 = numpy.concatenate([self.starts_0, other.starts_0])
         stops_0 = numpy.concatenate([self.stops_0, other.stops_0])
         weights = numpy.concatenate([self.weights, other.weights])
@@ -457,9 +492,6 @@ class FragmentArray:
         else:
             gc = None
 
-        assert (
-            self.max_frag_len == other.max_frag_len
-        ), "Max fragment length mismatch: {self.max_frag_len} != {other.max_frag_len}"
         # Data has presumably been validated already for left/right, so skip the check for performance.
         return self._replace(
             starts_0=starts_0,
@@ -474,34 +506,36 @@ class FragmentArray:
             validate_data=False,
         )
 
-    def sort_in_place(self):
-        starts_ends = numpy.array(
-            list(
-                zip(
-                    self.starts_0,
-                    self.stops_0,
-                    self.weights,
-                    self.num_cpgs,
-                    self.num_converted_cpgs,
-                    self.num_cytosines,
-                    self.num_converted_cytosines,
-                )
-            ),
-            dtype=[
-                ("s", numpy.int32),
-                ("e", numpy.int32),
-                ("w", numpy.float32),
-                ("m1", numpy.uint32),
-                ("m2", numpy.uint32),
-                ("m3", numpy.uint32),
-                ("m4", numpy.uint32),
-            ],
-        )
-        srt_idx = numpy.argsort(starts_ends, order=("s", "e", "w", "m1", "m2", "m3", "m4"))
+    def sorted_copy(self):
+        """Return a copy with fragments sorted by start, stop, fragment
+        strand, the methylation counts and, last, weight. ``self`` is not
+        modified.
+
+        Weight is the last key because ``__eq__`` compares weights with a
+        tolerance and every other field exactly. Two weights within tolerance
+        must not decide the order of fragments that the exact fields can
+        order, or the aligned rows of two equal arrays would not match.
+        """
+        keys = [self.starts_0, self.stops_0]
+        if self.fragment_strands is not None and len(self.fragment_strands) > 0:
+            keys.append(self.fragment_strands)
+        keys += [
+            self.num_cpgs,
+            self.num_converted_cpgs,
+            self.num_cytosines,
+            self.num_converted_cytosines,
+            self.weights,
+        ]
+        # lexsort treats its last key as the primary one.
+        srt_idx = numpy.lexsort(keys[::-1])
         return self.mask(srt_idx)
 
     def __eq__(self, other: "FragmentArray"):
         """
+        Fragment order does not matter. Weights compare with
+        ``numpy.allclose`` at its defaults (``rtol=1e-05``, ``atol=1e-08``);
+        every other per-fragment field compares exactly.
+
         Wrapped in bool() because this returns a numpy bool, whose repr
         changed from `True` to `np.True_` in numpy 2.0.
 
@@ -522,21 +556,7 @@ class FragmentArray:
             or self.n_frags != other.n_frags
         ):
             return False
-        self.sort_in_place()
-        other.sort_in_place()
-
-        return (
-            numpy.all(self.starts_0 == other.starts_0)
-            and numpy.all(self.stops_0 == other.stops_0)
-            and numpy.allclose(self.weights, other.weights)
-            and _fragment_strands_are_equal(
-                self.fragment_strands, other.fragment_strands
-            )
-            and numpy.all(self.num_cpgs == other.num_cpgs)
-            and numpy.all(self.num_converted_cpgs == other.num_converted_cpgs)
-            and numpy.all(self.num_cytosines == other.num_cytosines)
-            and numpy.all(self.num_converted_cytosines == other.num_converted_cytosines)
-        )
+        return _sorted_fragments_are_equal(self.sorted_copy(), other.sorted_copy())
 
     @staticmethod
     def valid_idxs(
@@ -608,32 +628,6 @@ class FragmentArray:
 
         return self.mask(mask)
 
-    def oversampled(self, n=None):
-        """
-        Takes fragments, returns all of them, plus some oversampled
-        :param n: total number of fragments to return
-        :return:
-        """
-        if n is None:
-            return self._replace(validate_data=False)
-
-        assert n >= self.n_frags
-        keep_idxs = numpy.concatenate(
-            (
-                numpy.arange(self.n_frags),
-                numpy.random.choice(self.n_frags, size=self.n_frags - n, replace=True),
-            )
-        )
-        return self.mask(keep_idxs, validate_data=False)
-
-    def sampled_to_frac(self, frac, random_state=None):
-        if frac >= 1.0:
-            return self.oversampled(n=int(round(frac * self.n_frags)))
-        else:
-            return self.downsampled(
-                n=int(round(frac * self.n_frags)), random_state=random_state
-            )
-
     def sample_with_replacement(self, n):
         return self.mask(np.random.choice(self.n_frags, n))
 
@@ -697,7 +691,8 @@ class FragmentArray:
 
     def truncate(self, /, left_amt=0, right_amt=0):
         """Make self smaller by left_amt and/or right_amt"""
-        assert left_amt >= 0 and right_amt >= 0
+        if left_amt < 0 or right_amt < 0:
+            raise ValueError("left_amt and right_amt must be non-negative")
         if left_amt > 0:
             self = self._replace(
                 starts_0=self.starts_0 - left_amt,
@@ -738,7 +733,12 @@ class FragmentArray:
         return self.shift_and_zero_pad(jitter_value).resize(output_length)
 
     def reverse_strand(self):
-        """Create a copy of self with the strand and fragment matrix reversed"""
+        """Create a copy of self with the data order reversed.
+
+        Fragment coordinates are reflected across the region and every
+        fragment strand label is swapped ("+" <-> "-"), so the labels stay
+        relative to the new reading direction. ``is_flipped`` toggles.
+        """
         starts_0 = self.length - self.stops_0
         stops_0 = self.length - self.starts_0
         fragment_strands = (
@@ -924,31 +924,74 @@ class FragmentArray:
 
         return coverage_array
 
-    # Cache for MultiIndex objects keyed by (split_strand, fl_bands_tuple)
+    # Cache for MultiIndex objects keyed by (strands, fl_bands, positions)
     _coverage_index_cache = {}
 
+    COVERAGE_POSITIONS = ("first", "last", "midpoint")
+
     @staticmethod
-    def _get_coverage_index(strands, fl_bands):
-        """Return a cached MultiIndex for the given strand/fl_band combination."""
-        cache_key = (tuple(strands), tuple(fl_bands))
+    def _get_coverage_index(strands, fl_bands, positions=COVERAGE_POSITIONS):
+        """Return a cached MultiIndex for the given strand/fl_band/position combination."""
+        cache_key = (tuple(strands), tuple(fl_bands), tuple(positions))
         idx = FragmentArray._coverage_index_cache.get(cache_key)
         if idx is None:
-            keys = []
-            for strand in strands:
-                for fl in fl_bands:
-                    keys.append((strand, fl, "first"))
-                    keys.append((strand, fl, "last"))
-                    keys.append((strand, fl, "midpoint"))
+            keys = [
+                (strand, fl, position)
+                for strand in strands
+                for fl in fl_bands
+                for position in positions
+            ]
             idx = pandas.MultiIndex.from_tuples(keys, names=['strand', 'fl_band', 'position'])
             FragmentArray._coverage_index_cache[cache_key] = idx
         return idx
 
-    def build_coverage_counts(self, fl_bands=None, split_strand=True, return_sparse=False):
+    def build_coverage_counts(
+        self, fl_bands=None, split_strand=True, return_sparse=False, positions=None
+    ):
+        """Per-base count arrays, one per (fragment strand, fl band, position).
+
+        Returns a ``pandas.Series`` named ``"coverage"`` with a 3-level
+        ``MultiIndex`` ``(strand, fl_band, position)``. Each value is a count
+        array of length ``self.length`` (a ``SparseIntVector`` when
+        ``return_sparse``).
+
+        - ``strand``: fragment strand, ``"+"`` then ``"-"``; ``"."`` (all
+          fragments) when ``split_strand=False``.
+        - ``fl_band``: each ``(lo, hi)`` of ``fl_bands``, half-open;
+          default one band ``(0, max_frag_len)``.
+        - ``position``: ``"first"`` (first covered base), ``"last"`` (last
+          covered base) or ``"midpoint"``, in that order. ``positions``
+          selects a subset (kept in that order); default all three. An
+          unknown name raises ``ValueError``.
+        """
         if fl_bands is None:
             fl_bands = [(0, self.max_frag_len)]
+        if positions is None:
+            positions = self.COVERAGE_POSITIONS
+        else:
+            if isinstance(positions, str):
+                raise TypeError(
+                    f"positions must be a list/tuple of position names, not a "
+                    f"bare str; got {positions!r} (pass [{positions!r}] for one position)"
+                )
+            unknown = set(positions) - set(self.COVERAGE_POSITIONS)
+            if unknown:
+                raise ValueError(
+                    f"Unknown positions {sorted(unknown)}; choose from {self.COVERAGE_POSITIONS}"
+                )
+            positions = tuple(p for p in self.COVERAGE_POSITIONS if p in positions)
+            if not positions:
+                raise ValueError(
+                    f"positions must select at least one of {self.COVERAGE_POSITIONS}; got an empty selection"
+                )
+        builders = {
+            "first": "get_first_covered_base_array",
+            "last": "get_last_covered_base_array",
+            "midpoint": "get_midpoint_coverage_array",
+        }
 
         strands = ["+", "-"] if split_strand else ['.']
-        cached_index = self._get_coverage_index(strands, fl_bands)
+        cached_index = self._get_coverage_index(strands, fl_bands, positions)
 
         values = []
         for strand in strands:
@@ -958,15 +1001,12 @@ class FragmentArray:
                 sub_rfa = self
             for fl in fl_bands:
                 sub_sub_rfa = sub_rfa.subset_fragment_lengths(*fl)
-                values.append(sub_sub_rfa.get_first_covered_base_array(return_sparse=return_sparse))
-                values.append(sub_sub_rfa.get_last_covered_base_array(return_sparse=return_sparse))
-                values.append(sub_sub_rfa.get_midpoint_coverage_array(return_sparse=return_sparse))
+                for position in positions:
+                    values.append(
+                        getattr(sub_sub_rfa, builders[position])(return_sparse=return_sparse)
+                    )
 
         return pandas.Series(values, index=cached_index, name="coverage")
-
-    def to_fragment_matrix(self):
-        warnings.warn("deprecated, use .fragment_matrix", DeprecationWarning)
-        return self.fragment_matrix
 
     @property
     def arr(self) -> coo_matrix:
@@ -1025,9 +1065,9 @@ class FragmentArray:
         return self._subset_or_mask(indices, validate_data=validate_data)
 
     def subset_by_fragment_strand(self, strand):
-        """Return two fragment arrays each containing the fragments on either strand.
+        """Return one array holding only the fragments on ``strand`` ("+" or "-").
 
-        if self.fragment_strands is None, then raise an error
+        Raises ``ValueError`` if ``self.fragment_strands`` is None.
         """
         if self.fragment_strands is None:
             raise ValueError(
@@ -1046,10 +1086,20 @@ class FragmentArray:
         mask = self.fragment_strands == strand
         return self.subset(mask, validate_data=False)
 
-    def drop_duplicate_fragments(self):
-        _, indices = np.unique(
-            np.array([self.starts_0, self.stops_0]), axis=1, return_index=True
-        )
+    def drop_duplicate_fragments(self, include_strand=False):
+        """Keep one fragment per distinct (start, stop[, fragment strand]).
+
+        With ``include_strand=False`` (default), the key is (start, stop)
+        only. With ``include_strand=True``, fragment strand is also part of
+        the key when the array has fragment strands, so same-coordinate
+        fragments on opposite strands both survive -- pass this for
+        strand-asymmetry work. The kept fragments come out sorted by the key.
+        """
+        key = [self.starts_0, self.stops_0]
+        if include_strand and self.fragment_strands is not None:
+            _, strand_codes = np.unique(self.fragment_strands, return_inverse=True)
+            key.append(strand_codes.reshape(-1))
+        _, indices = np.unique(np.array(key), axis=1, return_index=True)
         return self.subset(indices)
 
     def split_into_nonoverlapping_fas(self, sample_sizes, seed=None):
@@ -1081,49 +1131,6 @@ class FragmentArray:
         if sample_size is None:
             sample_size = self.n_fragments // k
         return self.split_into_nonoverlapping_fas([sample_size] * k)
-
-    def split_into_2_nonoverlapping_fas(self, sample_size=None, seed=None):
-        """Split into 2 fragment arrays with 'sample_size' distinct fragments in the first, and the
-           rest in the other fragment array.
-
-        If sample_size is None, split into two equal sizes
-        Returns a list of fragment arrays.
-        """
-        if sample_size is None:
-            sample_size = self.n_fragments // 2
-        sample_size_2 = self.n_fragments - sample_size
-        return self.split_into_nonoverlapping_fas(
-            [sample_size, sample_size_2], seed=seed
-        )
-
-    def filter_by_methyl(
-        self,
-        num_cpgs: Union[List, Tuple] = (None, None),
-        num_meth_cpgs: Union[List, Tuple] = (None, None),
-        pct_meth_cpgs: Union[List, Tuple] = (None, None),
-    ):
-        """
-        Filters by the min and max number of CpGs, max and min number that are methylated, and / or pct methylated
-        Intervals are all half-open, except for percent methyl, where 1 includes 100% methylation
-        """
-        assert False
-        assert len(num_cpgs) == len(num_meth_cpgs) == len(pct_meth_cpgs) == 2
-        mask = np.ones_like(self.num_cpgs, dtype=bool)
-        if num_cpgs[0] is not None:
-            mask &= num_cpgs[0] <= self.num_cpgs
-        if num_cpgs[1] is not None:
-            mask &= self.num_cpgs < num_cpgs[1]
-        if num_meth_cpgs[0] is not None:
-            mask &= num_meth_cpgs[0] <= self.num_meth_cpgs
-        if num_meth_cpgs[1] is not None:
-            mask &= self.num_meth_cpgs < num_meth_cpgs[1]
-        if pct_meth_cpgs[0] is not None:
-            mask &= pct_meth_cpgs[0] <= self.pct_meth_cpgs
-        if pct_meth_cpgs[1] is not None:
-            mask &= 0 <= self.pct_meth_cpgs
-            if pct_meth_cpgs[1] < 1:
-                mask &= self.pct_meth_cpgs < pct_meth_cpgs[1]
-        return self.mask(mask)
 
     def vplot(self, sum_pool_by=DEFAULT_VPLOT_SUMPOOL_BY, title=None):
         from fragmentomics_tools.plot.tracks import VplotTrack
@@ -1299,6 +1306,11 @@ class FragmentArray:
 
 
 class RegionFragmentArray(FragmentArray):
+    # Satisfies `fragmentomics_tools.annotation.PositionalAnnotation`
+    # structurally; nothing here imports it. `subset_by_region` can only
+    # narrow -- widening needs the fragments h5 -- hence can_widen = False.
+    can_widen: ClassVar[bool] = False
+
     @property
     def plot_region(self):
         """The Region instance to use for plotting
@@ -1359,9 +1371,13 @@ class RegionFragmentArray(FragmentArray):
             init_kwargs[k] = getattr(self, k)
         self.init_kwargs = init_kwargs
 
-    @wraps(FragmentArray.reverse_strand)
     def reverse_strand(self):
-        """Create a copy of self with the strand and fragment matrix reversed"""
+        """Create a copy of self read off the opposite strand.
+
+        The data order is reversed, fragment coordinates are reflected across
+        the region, every fragment strand label is swapped ("+" <-> "-"), and
+        the region's strand is flipped. ``is_flipped`` toggles.
+        """
         return (
             super()
             .reverse_strand()
@@ -1369,16 +1385,25 @@ class RegionFragmentArray(FragmentArray):
         )
 
     def make_data_direction_match_strand(self):
+        """Return self oriented 5' -> 3' along the region's strand.
+
+        A minus-strand array is passed through ``reverse_strand()``, which
+        reverses the data, swaps every fragment strand label and relabels the
+        region "+". After orientation, fragment strand "+" means sense to the
+        region and "-" means antisense. A plus-strand array is returned as is.
+
+        Idempotent: an oriented minus-strand array carries strand "+" and
+        ``is_flipped=True``, and is returned unchanged.
+
+        Raises TypeError on a strandless region.
+        """
         if self.strand not in ["+", "-"]:
             raise TypeError(
                 f"Unrecognized strand '{self.strand}' (are you sure that you want to use this function?)"
             )
-        if self.strand == "+" and self.is_flipped:
+        if self.strand == "-":
             return self.reverse_strand()
-        elif self.strand == "-" and not self.is_flipped:
-            return self.reverse_strand()
-        else:
-            return self
+        return self
 
     @wraps(FragmentArray.resize)
     def resize(self, new_size: int):
@@ -1437,19 +1462,64 @@ class RegionFragmentArray(FragmentArray):
     #    return super().truncate(left_amt=left_amt, right_amt=right_amt)
 
     def subset_by_region(self, subregion):
+        # The trims below are computed in GENOMIC coordinates but `truncate`
+        # applies them in the array's LOCAL data order; the two coincide only
+        # while unflipped, so a flipped array is refused, not converted.
+        # A raise, not an assert, so `python -O` cannot strip it.
+        if self.is_flipped:
+            raise ValueError(
+                "subset_by_region refuses an array with is_flipped=True: the "
+                "subregion is in genomic coordinates but a flipped array's data "
+                "runs right-to-left, so the trims would land on the wrong ends. "
+                "Subset the unflipped array first, then orient it with "
+                "reverse_strand() or make_data_direction_match_strand()."
+            )
         new_region = self.region.intersect(subregion)
         if new_region is None:
             raise ValueError(
-                "sub_region ({sub_region{) must be a subregion of self.region ({self.region}) to take the subset (ensure that strands match)"
+                f"subregion ({subregion}) must be a subregion of self.region "
+                f"({self.region}) to take the subset (ensure that strands match)"
             )
 
+        # Refuse a subregion that widens past either edge; never clamp.
+        # A raise, not an assert, so `python -O` cannot strip it.
         left_amt = subregion.start - self.region.start
-        assert left_amt >= 0 and left_amt < self.region.length
+        if not (0 <= left_amt < self.region.length):
+            raise ValueError(
+                f"subset_by_region: left trim {left_amt} is outside "
+                f"[0, {self.region.length}); subregion ({subregion}) must lie "
+                f"within self.region ({self.region})"
+            )
 
         right_amt = self.region.stop - subregion.stop
-        assert right_amt >= 0 and right_amt < self.region.length
+        if not (0 <= right_amt < self.region.length):
+            raise ValueError(
+                f"subset_by_region: right trim {right_amt} is outside "
+                f"[0, {self.region.length}); subregion ({subregion}) must lie "
+                f"within self.region ({self.region})"
+            )
 
-        return self.truncate(left_amt=left_amt, right_amt=right_amt)
+        # A strandless array takes the subregion's strand. Metadata only: the
+        # data stays in genomic order with is_flipped=False; orienting it is
+        # left to reverse_strand() / make_data_direction_match_strand().
+        subset = self.truncate(left_amt=left_amt, right_amt=right_amt)
+        return subset._replace(
+            region=subset.region.replace(strand=new_region.strand),
+            validate_data=False,
+        )
+
+    def on_resize(self, region):
+        """`PositionalAnnotation` hook: this array subset onto `region`.
+
+        Preconditions:
+          - `region` must lie within `self.region`; see `can_widen`.
+          - `region.strand` must equal `self.region.strand` or be unset;
+            `Region.intersect` returns None on a strand mismatch and this
+            raises ValueError.
+          - `region.ref` must match `self.region.ref`.
+        An identical region may return `self` rather than a copy.
+        """
+        return self.subset_by_region(region)
 
     def mask_overlapping_fragments(self, mask_regions, expansion=0):
         # fast path when we don't have anuy regions to mask
@@ -1481,43 +1551,23 @@ class RegionFragmentArray(FragmentArray):
             f"max_frag_len={self.max_frag_len})"
         )
 
-    def save(self, fname: Union[str, Path]) -> None:
-        assert str(fname).endswith(".rfa.h5"), "Save name needs to end in .rfa.h5"
-        with h5py.File(fname, "w") as f:
-            for k, val in self.init_kwargs.items():
-                if k == "region":
-                    r: Region = val
-                    r_str = str(r)
-                    # np.chararray was removed in numpy 2.0. Its default dtype
-                    # was 'S1', so this is the exact equivalent — verified to
-                    # produce a byte-identical .tobytes() for load() to decode.
-                    data = np.array(list(r_str), dtype="S1")
-                elif k == "max_frag_len":
-                    data = np.array(val, dtype=int)
-                else:
-                    data = val
-                if data is not None:
-                    f.create_dataset(k, data=data)
-
-    @classmethod
-    def load(cls, fname: Union[str, Path]) -> "RegionFragmentArray":
-        with h5py.File(fname, "r") as f:
-            init_kwargs = {}
-            for k in f.keys():
-                val = f[k][()]
-                if k == "region":
-                    print(val.tobytes().decode("utf-8"))
-                    data: Region = Region.from_region_str(val.tobytes().decode("utf-8"))
-                elif k == "max_frag_len":
-                    data = val
-                else:
-                    data = val
-                init_kwargs[k] = data
-        return cls(**init_kwargs)
-
     @property
     def midpoint_0(self) -> int:
-        return self.region.midpoint - self.region.start
+        """Index, in this array's OWN data order, of the site (D14).
+
+        Unflipped: ``region.midpoint - region.start``. ``reverse_strand``
+        flips the data and keeps the coordinates genomic, so on a flipped
+        array data index 0 is the genomic right edge. It ALSO flips the
+        strand label, and ``midpoint`` is strand-aware, so the relabel moves
+        it one base on even lengths. ``flip_strand()`` undoes the relabel:
+        the site is the pre-flip region's midpoint, at data index
+        ``region.stop - 1 - site``. An oriented minus-strand site therefore
+        sits at ``length // 2``, as D14 requires.
+        """
+        if not self.is_flipped:
+            return self.region.midpoint - self.region.start
+        site = self.region.flip_strand().midpoint
+        return self.region.stop - 1 - site
 
     @property
     def starts(self):
@@ -1577,10 +1627,8 @@ class RegionFragmentArray(FragmentArray):
             to a FragmentArray which doesn't have a region.
         """
         global already_warned_diff_region_add
+        _check_addable(self, other)
         if "region" not in dir(other) or self.region != other.region:
-            assert (
-                self.shape == other.shape
-            ), f"shape mismatch! {self.shape} != {other.shape}"
             if not already_warned_diff_region_add:
                 already_warned_diff_region_add = True
                 logger.warning(
@@ -1589,12 +1637,10 @@ class RegionFragmentArray(FragmentArray):
                 )
             region = None
         else:
-            assert self.region == other.region
             region = deepcopy(self.region)
 
         starts_0 = numpy.concatenate([self.starts_0, other.starts_0])
         stops_0 = numpy.concatenate([self.stops_0, other.stops_0])
-        max_frag_len = min(self.max_frag_len, other.max_frag_len)
         weights = numpy.concatenate([self.weights, other.weights])
 
         fragment_strands = _concat_fragment_strands(
@@ -1625,7 +1671,7 @@ class RegionFragmentArray(FragmentArray):
                 num_converted_cpgs=num_converted_cpgs,
                 num_cytosines=num_cytosines,
                 num_converted_cytosines=num_converted_cytosines,
-                max_frag_len=max_frag_len,
+                max_frag_len=self.max_frag_len,
                 gc=gc,
                 validate_data=False,
             )
@@ -1646,6 +1692,10 @@ class RegionFragmentArray(FragmentArray):
 
     def __eq__(self, other: "RegionFragmentArray"):
         """
+        Fragment order does not matter. Weights compare with
+        ``numpy.allclose`` at its defaults (``rtol=1e-05``, ``atol=1e-08``);
+        every other per-fragment field compares exactly.
+
         Wrapped in bool() because this returns a numpy bool, whose repr
         changed from `True` to `np.True_` in numpy 2.0.
 
@@ -1665,20 +1715,7 @@ class RegionFragmentArray(FragmentArray):
             or self.n_frags != other.n_frags
         ):
             return False
-        self.sort_in_place()
-        other.sort_in_place()
-        return (
-            numpy.all(self.starts_0 == other.starts_0)
-            and numpy.all(self.stops_0 == other.stops_0)
-            and numpy.allclose(self.weights, other.weights)
-            and _fragment_strands_are_equal(
-                self.fragment_strands, other.fragment_strands
-            )
-            and numpy.all(self.num_cpgs == other.num_cpgs)
-            and numpy.all(self.num_converted_cpgs == other.num_converted_cpgs)
-            and numpy.all(self.num_cytosines == other.num_cytosines)
-            and numpy.all(self.num_converted_cytosines == other.num_converted_cytosines)
-        )
+        return _sorted_fragments_are_equal(self.sorted_copy(), other.sorted_copy())
 
     @classmethod
     def from_fragments_h5(
@@ -1690,6 +1727,7 @@ class RegionFragmentArray(FragmentArray):
         fetch_array_kwargs: dict = None,
         min_mapq: int = None,
         return_gc: bool = None,
+        check_ref: bool = True,
     ) -> "RegionFragmentArray":
         """Load the fragments overlapping `region`, in genomic order.
 
@@ -1700,11 +1738,8 @@ class RegionFragmentArray(FragmentArray):
         the consumer: call `reverse_strand()` or
         `make_data_direction_match_strand()` when you want it.
 
-        This used to auto-flip on a minus-strand region, and two defects lived
-        in that block — `fragment_strands` was neither reordered nor actually
-        swapped, and `weights` was never reversed at all. The block
-        hand-duplicated `reverse_strand()` and the copy had drifted field by
-        field. Removing it deleted both defects rather than patching them.
+        Do not add a flip here: a hand copy of `reverse_strand()` drifts from
+        it field by field (`fragment_strands`, `weights`).
 
         :param in_fragments_h5: fragments h5, as a path or an open handle. A
             path is opened and closed here; a handle is left open for the
@@ -1719,6 +1754,10 @@ class RegionFragmentArray(FragmentArray):
         :param return_gc: include per-fragment GC. Defaults to the h5's
             `has_gc` when available, else to whether a weights callback was
             supplied.
+        :param check_ref: raise ``ValueError`` if the h5's contig length for
+            ``region.chrom`` differs from ``region.ref``'s (see
+            `check_fragments_h5_ref`). ``load_fragment_arrays`` checks once
+            per h5 itself and passes False.
         """
         if isinstance(in_fragments_h5, str):
             fragments_h5 = FragmentsH5(in_fragments_h5, cache_pointers=False)
@@ -1732,6 +1771,14 @@ class RegionFragmentArray(FragmentArray):
             raise TypeError(
                 f"{type(in_fragments_h5)} must be a str or FragmentsH5 {str(type(FragmentsH5))}"
             )
+
+        if check_ref:
+            try:
+                check_fragments_h5_ref(fragments_h5, region.ref, [region.chrom])
+            except ValueError:
+                if do_close:
+                    fragments_h5.close()
+                raise
 
         return_methyl = fragments_h5.has_methyl
         include_fragment_strand = fragments_h5.has_strand
@@ -1820,69 +1867,6 @@ class RegionFragmentArray(FragmentArray):
 
         return rfa
 
-    @classmethod
-    def from_fname(
-        cls,
-        fname: str,
-        region: Region,
-        min_mapq: int = DEFAULT_MIN_MAPQ,
-        max_frag_len: int = DEFAULT_MAX_FRAG_LEN,
-        include_fragment_strand=False,
-        flip_data_to_match_region_strand=True,
-        background_model: Optional["SeqToEndpointsMultiResModel"] = None,
-        min_background_scaling_factor: float = DEFAULT_MIN_SCALING_FACTOR,
-        max_background_scaling_factor: float = DEFAULT_MAX_SCALING_FACTOR,
-    ):
-        assert fname.endswith(
-            "h5"
-        ), f"Currently only have h5 implemented for fragment array, requested parse of {fname}"
-        return cls.from_fragments_h5(
-            in_fragments_h5=fname,
-            region=region,
-            min_mapq=min_mapq,
-            max_frag_len=max_frag_len,
-            include_fragment_strand=include_fragment_strand,
-            flip_data_to_match_region_strand=flip_data_to_match_region_strand,
-            background_model=background_model,
-            min_background_scaling_factor=min_background_scaling_factor,
-            max_background_scaling_factor=max_background_scaling_factor,
-        )
-
-
-def get_start_end_densities(density_matrix):
-    # convert density to start/stop coordinates
-    (
-        density_starts,
-        density_stops,
-        density_vals,
-        length,
-        _,
-    ) = frag_len_midpoint_dense_array_to_start_stops(density_matrix)
-    density_ends = density_stops - 1
-
-    # filter out of bounds starts/ends
-    t = pandas.DataFrame(
-        dict(
-            density_starts=density_starts,
-            density_ends=density_ends,
-            density_vals=density_vals,
-        )
-    )
-    t = t.query(f"0 <= density_starts < {length} and 0 <= density_ends <= {length}")
-
-    # turn sparse into dense
-    msk = (density_starts >= 0) & (density_starts < length)
-    start_density = sparse.COO(density_starts[msk], density_vals[msk], length).todense()
-    # renormalize in case of out of bounds coordinates
-    start_density /= start_density.sum()
-
-    # turn sparse into dense
-    msk = (density_ends >= 0) & (density_ends < length)
-    end_density = sparse.COO(density_ends[msk], density_vals[msk], length).todense()
-    # renormalize in case of out of bounds coordinates
-    end_density /= end_density.sum()
-
-    return start_density, end_density
 
 
 def frag_len_midpoint_dense_array_to_start_stops(dense_array):
@@ -1949,51 +1933,40 @@ def frag_len_midpoint_dense_array_to_start_stops(dense_array):
     return starts, stops, vals, length, max_frag_len
 
 
-def unpack_starts_and_stop_vals(starts, stops, counts):
-    """
-    Unpacks duplicate entries of starts and stops, where a duplicate entry is a count greater than 1
-
-    >>> unpack_starts_and_stop_vals([1,2,3], [3,4,5], [1,3,2])
-    (array([1, 2, 2, 2, 3, 3], dtype=int32), array([3, 4, 4, 4, 5, 5], dtype=int32))
-    >>> unpack_starts_and_stop_vals([1,2,3], [3,4,5], [1,1,1])
-    (array([1, 2, 3], dtype=int32), array([3, 4, 5], dtype=int32))
-    >>> unpack_starts_and_stop_vals([], [], [])
-    (array([], dtype=int32), array([], dtype=int32))
-    """
-    starts = numpy.asarray(starts)
-    stops = numpy.asarray(stops)
-    counts = numpy.asarray(counts)
-
-    if len(starts) == 0:
-        new_starts = []
-        new_stops = []
-    else:
-        new_starts, new_stops, new_vals = zip(
-            *(
-                (start, stop, val)
-                for start, stop, val in zip(starts, stops, counts)
-                for val in range(val)
-            )
-        )
-    return (
-        numpy.array(new_starts, dtype=numpy.int32),
-        numpy.array(new_stops, dtype=numpy.int32),
-    )
-
-
 def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_fragment_array=False):
+    """Concatenate the fragments of several arrays of equal length.
+
+    With ``make_data_direction_match_strand`` set, every member on a "+" or
+    "-" region is oriented first (see
+    ``RegionFragmentArray.make_data_direction_match_strand``), whatever the
+    number of regions. Members already oriented are left as they are.
+    Strandless members and plain ``FragmentArray`` members are not touched.
+
+    Returns a ``RegionFragmentArray`` when all members share one region and
+    one ``is_flipped`` state (unless ``force_fragment_array``), else a
+    ``FragmentArray``.
+    """
     assert len(ars) > 0
     ars = list(ars)
-    regions = list(set(getattr(ar, "region", None) for ar in ars))
 
-    # only flip data if we're merging arrays across multiple regions
-    if make_data_direction_match_strand and (
-        len(regions) > 1 and regions[0] is not None
-    ):
+    if make_data_direction_match_strand:
         ars = [
-            (ar.make_data_direction_match_strand() if hasattr(ar, "strand") else ar)
+            (
+                ar.make_data_direction_match_strand()
+                if getattr(ar, "strand", None) in ("+", "-")
+                else ar
+            )
             for ar in ars
         ]
+    regions = list(set(getattr(ar, "region", None) for ar in ars))
+    flip_states = set(ar.is_flipped for ar in ars)
+
+    if len(regions) == 1 and regions[0] is not None and len(flip_states) > 1:
+        raise ValueError(
+            "Can not merge members of one region with mixed is_flipped "
+            "states: flipped (oriented) and unflipped (genomic) coordinates "
+            "are not in the same frame."
+        )
 
     region_length = ars[0].length
     if not all(ar.length == region_length for ar in ars):
@@ -2032,7 +2005,12 @@ def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_frag
     else:
         gc = None
 
-    if len(regions) == 1 and regions[0] is not None and not force_fragment_array:
+    if (
+        len(regions) == 1
+        and regions[0] is not None
+        and len(flip_states) == 1
+        and not force_fragment_array
+    ):
         region = regions.pop()
         return RegionFragmentArray(
             starts,
@@ -2041,6 +2019,7 @@ def merge_fragment_arrays(ars, make_data_direction_match_strand=True, force_frag
             weights=weights,
             max_frag_len=ars[0].max_frag_len,
             region=region,
+            is_flipped=flip_states.pop(),
             num_cpgs=num_cpgs,
             num_converted_cpgs=num_converted_cpgs,
             num_cytosines=num_cytosines,

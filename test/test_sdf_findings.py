@@ -1,4 +1,4 @@
-"""Regression tests for S4–S9 dataframe findings.
+"""Regression tests for S4–S7 and S9 dataframe findings.
 
 Each test must fail against the unfixed code and pass against the fixed code.
 """
@@ -6,12 +6,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from fragmentomics_tools.fldist import FlDist
 from fragmentomics_tools.dataframe import (
-    FlDist,
     RegionDataFrame,
     SampleDataFrame,
     SampleAndRegionDataFrame,
-    intersect_region_dataframes,
     str_concat_columns,
 )
 
@@ -115,23 +114,6 @@ class TestS7HoistedAssertion:
         assert row_a["val"].iloc[0] == "x,y"
 
 
-# ── S8: intersect_region_dataframes on empty list ────────────────────
-
-class TestS8EmptyList:
-    def test_empty_list_raises_descriptive_error(self):
-        """The old code raised IndexError; now it must raise ValueError."""
-        with pytest.raises(ValueError, match="at least one"):
-            intersect_region_dataframes([])
-
-    def test_single_element_list_works(self):
-        rdf = RegionDataFrame(
-            pd.DataFrame({"contig": ["chr1"], "start": [100], "stop": [200]}),
-            ref="hg38",
-        )
-        result = intersect_region_dataframes([rdf])
-        assert len(result) == 1
-
-
 # ── S9: close_handles closes HDF5 handles ────────────────────────────
 
 class TestS9CloseHandles:
@@ -184,56 +166,48 @@ class TestS9CloseHandles:
         assert not h5._closed
 
 
-class TestLiftOverRefusesAttachedFragmentArrays:
-    """SRDF inherits lift_over from RegionDataFrame, which knows nothing about
-    fragment arrays. Unguarded, lifting an SRDF produced new-assembly
-    coordinates carrying fragments aligned to the OLD assembly -- silently.
-
-    Unlike the resize overrides, there is nothing to recompute: the fragments
-    cannot be transformed across assemblies at all. The guard refuses instead.
-    """
+class TestLiftOverWithoutAnnotations:
+    """The refusal of annotated frames is tested in
+    test_region_dataframe_ops.py (TestLiftOverRefusesPositionalAnnotations)."""
 
     @staticmethod
-    def _srdf(with_fragment_arrays):
+    def _srdf():
         cols = {
             "contig": ["chr1", "chr1"],
-            "start": [1000, 2000],
-            "stop": [2000, 3000],
+            # hg19 chr1 near 10 Mb has a liftover chain to hg38; the first
+            # few kb do not, and would lift to an empty frame.
+            "start": [10_001_000, 10_002_000],
+            "stop": [10_002_000, 10_003_000],
             "sample_id": ["s1", "s1"],
             "frag_h5": ["/data/s1.h5", "/data/s1.h5"],
         }
-        if with_fragment_arrays:
-            cols["fragment_array"] = [np.zeros(10), np.ones(10)]
         return SampleAndRegionDataFrame(pd.DataFrame(cols), ref="hg19")
 
-    def test_raises_when_fragment_arrays_attached(self):
-        srdf = self._srdf(with_fragment_arrays=True)
-        assert srdf.has_fragment_array
-        with pytest.raises(ValueError, match="fragments were aligned to the"):
-            srdf.lift_over("hg38")
-
-    def test_error_names_the_remedy(self):
-        """A refusal that does not say what to do instead just moves the wall."""
-        srdf = self._srdf(with_fragment_arrays=True)
-        with pytest.raises(ValueError) as exc:
-            srdf.lift_over("hg38")
-        msg = str(exc.value)
-        assert "drop the fragment arrays" in msg
-        assert "re-attach" in msg
-
-    def test_guard_does_not_fire_without_fragment_arrays(self):
-        """The guard must not break the legitimate path.
-
-        Without fragment arrays the call has to get PAST the guard. It may
-        still fail downstream for want of a liftover chain in the test env --
-        that is fine and distinguishable, because only the guard mentions
-        fragment arrays.
-        """
-        srdf = self._srdf(with_fragment_arrays=False)
+    def test_frame_without_annotations_lifts(self):
+        """With no positional annotation attached, lift_over must not
+        refuse: the frame lifts to the new ref with both rows."""
+        srdf = self._srdf()
         assert not srdf.has_fragment_array
-        try:
-            srdf.lift_over("hg38")
-        except Exception as e:
-            assert "fragment array" not in str(e), (
-                f"guard fired on a frame with no fragment arrays: {e}"
-            )
+        out = srdf.lift_over("hg38")
+        assert out.ref == "hg38"
+        assert len(out) == 2
+
+
+class TestSampleDataFrameDropna:
+    """pandas' own ``dropna`` keeps the subclass through ``_constructor``."""
+
+    def test_dropna_returns_sample_dataframe(self):
+        sdf = SampleDataFrame(
+            pd.DataFrame({"sample_id": ["s1", "s2", None], "x": [1.0, np.nan, 3.0]})
+        )
+        for result in (sdf.dropna(), sdf.dropna(subset=["x"]), sdf.dropna(axis=1)):
+            assert type(result) is SampleDataFrame
+        assert list(sdf.dropna()["sample_id"]) == ["s1"]
+        assert list(sdf.dropna(subset=["x"])["sample_id"]) == ["s1", None]
+        assert list(sdf.dropna(axis=1).columns) == []
+
+    def test_dropna_inplace(self):
+        sdf = SampleDataFrame(pd.DataFrame({"sample_id": ["s1", None]}))
+        assert sdf.dropna(inplace=True) is None
+        assert type(sdf) is SampleDataFrame
+        assert list(sdf["sample_id"]) == ["s1"]

@@ -58,9 +58,11 @@ class UniformityFilter():
         return self.filter_fragment_array_from_indices(fa, first_filter_indices, last_filter_indices)
 
 
+# The merged arrays stay in genomic order: the filter indices they produce are
+# applied to each sample's own genomic-order array.
 def apply_uniformity_filter_simple(srdf):
     pos_cols = ["contig", "start", "stop", "strand"]
-    regions_grouped_srdf = srdf.df.groupby(pos_cols).progress_apply(lambda x: UniformityFilter(merge_fragment_arrays(x.fragment_array.tolist()))).rename("uniformity_filter")
+    regions_grouped_srdf = srdf.df.groupby(pos_cols).progress_apply(lambda x: UniformityFilter(merge_fragment_arrays(x.fragment_array.tolist(), make_data_direction_match_strand=False))).rename("uniformity_filter")
     srdf = type(srdf)(srdf.df.set_index(pos_cols).join(regions_grouped_srdf).reset_index(), ref=srdf.ref)
     srdf['fragment_array'] = srdf.progress_apply(lambda x: x.uniformity_filter.filter_fragment_array(x.fragment_array), axis=1).rename("fragment_array")
     return srdf
@@ -69,7 +71,7 @@ def apply_uniformity_filter_simple(srdf):
 def apply_uniformity_filter(srdf):
     srdf = srdf.copy()
     pos_cols = ["contig", "start", "stop", "strand"]
-    merged_fas = srdf.df.groupby(pos_cols).progress_apply(lambda x: merge_fragment_arrays(x.fragment_array.tolist())).rename("fragment_array")
+    merged_fas = srdf.df.groupby(pos_cols).progress_apply(lambda x: merge_fragment_arrays(x.fragment_array.tolist(), make_data_direction_match_strand=False)).rename("fragment_array")
     filter_indices = merged_fas.progress_apply(lambda fa: UniformityFilter(fa).find_filter_indices(fa)).rename("filter_indices")
     tmp = srdf.df.set_index(pos_cols).join(filter_indices).reset_index()
     srdf['fragment_array'] = type(srdf)(tmp, ref=srdf.ref).parallel_apply(lambda x: UniformityFilter.filter_fragment_array_from_indices(x.fragment_array, x.filter_indices[0], x.filter_indices[1])).iloc[:, 0] # .rename("fragment_array")

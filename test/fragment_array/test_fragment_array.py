@@ -157,15 +157,15 @@ def test_sum(frag_arr):
         length=frag_arr.length,
         max_frag_len=frag_arr.max_frag_len,
     )
-    summed = sum([frag_arr, frag_arr]).sort_in_place()
-    merged = merge_fragment_arrays([frag_arr, frag_arr]).sort_in_place()
+    summed = sum([frag_arr, frag_arr])
+    merged = merge_fragment_arrays([frag_arr, frag_arr])
     summed_downcast = sum(
         [frag_arr, additive_identity_downcast, frag_arr]
-    ).sort_in_place()
+    )
     merged_downcast = merge_fragment_arrays(
         [frag_arr, additive_identity_downcast, frag_arr]
-    ).sort_in_place()
-    added = (frag_arr + frag_arr).sort_in_place()
+    )
+    added = frag_arr + frag_arr
     assert summed == added
     assert merged == summed
     assert type(added) == type(summed)
@@ -237,6 +237,10 @@ def test_reverse_complement(input_fa: FragmentArray, expected_fa: FragmentArray)
     assert input_fa != expected_fa
     assert type(rc_input_fa) == type(expected_fa)
     assert rc_input_fa == expected_fa
+    # reverse_strand reverses the fragment order too, so the order is exact.
+    numpy.testing.assert_array_equal(rc_input_fa.starts_0, expected_fa.starts_0)
+    numpy.testing.assert_array_equal(rc_input_fa.stops_0, expected_fa.stops_0)
+    numpy.testing.assert_array_equal(rc_input_fa.weights, expected_fa.weights)
 
 
 @pytest.mark.parametrize(
@@ -572,36 +576,78 @@ def test_data_validation():
         )
 
 
-@pytest.mark.parametrize(
-    "rfa",
-    [
-        RegionFragmentArray(
-            starts_0=[-3, -2, 0, 1, 2, 3, 4],
-            stops_0=[1, 2, 2, 3, 4, 5, 6],
-            region=Region("chr1", 0, 5, strand="+"),
-            max_frag_len=100,
-        ),
-        # With explicit weights
-        RegionFragmentArray(
-            starts_0=[-2, -3, 0, 1, 2, 3, 4],
-            stops_0=[2, 1, 2, 3, 4, 5, 6],
-            weights=[1.0, 0.9, 1.0, 0.1, 1.0, 1.5, 1.0],
-            region=Region("chr1", 0, 5),
-            max_frag_len=100,
-        ),
-    ],
-)
-def test_save_load_region_fragment_array(rfa: RegionFragmentArray, tmpdir):
-    pth = tmpdir.mkdir("test_save_load_region_fragment_array").join("test.rfa.h5")
-    rfa.save(pth)
-    lrfa = rfa.load(pth)
-    assert rfa == lrfa
-
-
 def test_from_fragments_h5(small_h5_path):
     region = Region("chr6", 99118615, 99121634).resize(2048)
-    # `include_fragment_strand` is no longer a parameter — from_fragments_h5
-    # now derives it internally as `fragments_h5.has_strand`. The fixture h5 is
-    # built with read_strand=True, so strand is still included here.
+    # from_fragments_h5 derives fragment strand from `fragments_h5.has_strand`.
+    # The fixture h5 is built with read_strand=True, so strand is included.
     rfa = RegionFragmentArray.from_fragments_h5(small_h5_path, region)
     assert rfa.n_frags == 12
+
+
+# Addition refuses incompatible operands with ValueError
+
+
+def test_add_max_frag_len_mismatch_message():
+    a = FragmentArray([1, 2], [5, 6], 100, 500)
+    b = FragmentArray([1, 2], [5, 6], 100, 511)
+    with pytest.raises(
+        ValueError, match="Max fragment length mismatch: 500 != 511"
+    ):
+        a + b
+
+
+def test_add_shape_mismatch_message():
+    a = FragmentArray([1, 2], [5, 6], 100, 500)
+    b = FragmentArray([1, 2], [5, 6], 200, 500)
+    with pytest.raises(ValueError, match=r"shape mismatch"):
+        a + b
+
+
+def test_region_add_same_region_max_frag_len_mismatch_raises():
+    a = RegionFragmentArray([1, 2], [5, 6], Region("chr1", 0, 100), 500)
+    b = RegionFragmentArray([1, 2], [5, 6], Region("chr1", 0, 100), 511)
+    with pytest.raises(
+        ValueError, match="Max fragment length mismatch: 500 != 511"
+    ):
+        a + b
+
+
+def test_region_add_length_mismatch_raises():
+    a = RegionFragmentArray([1, 2], [5, 6], Region("chr1", 0, 100), 500)
+    b = RegionFragmentArray([1, 2], [5, 6], Region("chr2", 0, 200), 500)
+    with pytest.raises(ValueError, match="shape mismatch"):
+        a + b
+
+
+def test_region_add_plain_fragment_array_length_mismatch_raises():
+    a = RegionFragmentArray([1, 2], [5, 6], Region("chr1", 0, 100), 500)
+    b = FragmentArray([1, 2], [5, 6], 200, 500)
+    with pytest.raises(ValueError, match="shape mismatch"):
+        a + b
+
+
+def test_region_add_length_mismatch_raises_under_optimize():
+    """The check must survive ``python -O``, which strips asserts."""
+    import subprocess
+    import sys
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    code = (
+        "from fragmentomics_tools import RegionFragmentArray\n"
+        "from fragmentomics_tools.region import Region\n"
+        "a = RegionFragmentArray([1, 2], [5, 6], Region('chr1', 0, 100), 500)\n"
+        "b = RegionFragmentArray([1, 2], [5, 6], Region('chr2', 0, 200), 500)\n"
+        "try:\n"
+        "    a + b\n"
+        "except ValueError as e:\n"
+        "    print('ValueError', e)\n"
+        "else:\n"
+        "    print('no error')\n"
+    )
+    env = dict(os.environ, PYTHONPATH=repo_root)
+    rv = subprocess.run(
+        [sys.executable, "-O", "-c", code],
+        cwd=repo_root, env=env, capture_output=True, text=True, check=True,
+    )
+    assert rv.stdout.startswith("ValueError shape mismatch"), rv.stdout

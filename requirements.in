@@ -2,7 +2,7 @@ python
 h5py
 cython
 dacite
-pandas
+pandas>=2.2
 smart_open
 pyliftover
 matplotlib
@@ -10,6 +10,7 @@ seaborn
 scikit-learn
 bx-python
 pybigwig
+bioframe
 pybedtools
 intervaltree
 sparse
